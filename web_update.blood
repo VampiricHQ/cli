@@ -1,0 +1,142 @@
+namespace vamp
+
+// Static projects can pin a small subset of Web without the server package or
+// an application generator receipt. The checked-in list defines its ownership.
+priv const WEB_LOCK: str = "vamp-web.lock.json"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct WebModule { path: str, sha256: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct WebLock { format: u64, files: Vec<WebModule> }
+
+priv fn plan_web_modules(app: Project, local: str) -> Prepared needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let bad = plan_problem(WEB_LOCK, "Restore the Web module inventory and its original digests")
+    let original_lock = manifest_text("${app.root}/$WEB_LOCK")?
+    let record = std.json.decode<WebLock>(original_lock) ?? fail bad
+    if record.format != 1 || record.files.is_empty() { fail bad }
+    let paths: Vec<str> = [WEB_LOCK, "workspace.blood", "package.lock", "package.blood"]
+    let manifest = "vendor/vamp_web/package.blood"
+    for module in record.files {
+        let path = module.path
+        if !safe_relative(path) || !path.starts_with("vendor/vamp_web/") ||
+           !path.ends_with(".blood") || path.ends_with("_tests.blood") || paths.contains(path) { fail bad }
+        paths.push(path.clone())
+    }
+    if !paths.contains(manifest) { fail bad }
+    let state = snapshot(app.root, paths)?
+    if original(state, WEB_LOCK)? != .Some(original_lock.clone()) { fail bad }
+    let installed = runtime_version(original(state, manifest)? ?? fail bad, "vamp_web")?
+    let target = vamp_web.version()
+    let _ = release_target(installed, target)?
+    let web = std.sys.Fs.resolve(local)?
+    if runtime_version(manifest_text("$web/package.blood")?, "vamp_web")? != target {
+        fail plan_problem("--local", "Use Vampiric Web $target with this CLI")
+    }
+    let plan = Plan {}
+    for i in 0..record.files.len() {
+        let path = record.files[i].path.clone()
+        let conflict = plan_problem(path, "Missing or modified Web module. Reconcile local changes before updating")
+        let current = original(state, path)? ?? fail conflict
+        if upgrade_digest(current) != record.files[i].sha256 { fail conflict }
+        let relative = path.strip_prefix("vendor/vamp_web/") ?? fail bad
+        let next = if path == manifest {
+            // Subset manifests retain their own capabilities and dependency list.
+            let updated = current.replace("version: \"$installed\"", "version: \"$target\"")
+            if runtime_version(updated, "vamp_web")? != target { fail bad }
+            updated
+        } else {
+            if !inspect_path(web, relative, false)? { fail plan_problem(path, "Module missing from the requested Web release") }
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("$web/$relative", 4_194_304)?
+            bytes.to_str() ?? fail bad
+        }
+        if current == next { continue }
+        record.files[i].sha256 = upgrade_digest(next)
+        plan.edits.push(Edit { change: .{ path, operation: "replace", reason: "Refresh Web $target module" },
+                               before: .Some(current), after: .Some(next) })
+    }
+    if !plan.edits.is_empty() {
+        plan.edits.push(Edit { change: .{ path: WEB_LOCK, operation: "replace", reason: "Record Web module digests" },
+                               before: .Some(original_lock), after: .Some("${std.json.encode(record)}\n") })
+    }
+    Prepared { state, plan, receipt: WEB_LOCK }
+}
+
+priv fn verify_web_update(app: Project, work: Prepared)
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    // A static renderer may read a live private database or an external brand
+    // archive. Check the source graph without running a publication or copying data.
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let inputs = Vec.new<ReleaseFile>()
+    upgrade_inputs(app.root, "", mut inputs)?
+    copy_upgrade(app, temp.path(), work, inputs)?
+    let staged = locate_project(temp.path())?
+    let result = run_blood(staged, ["check", "--frozen"])?
+    if result.status != 0 || !adapt_report(staged, "check", result).body.ok {
+        fail plan_problem("vendor", "Candidate failed blood check --frozen. Review package compatibility and dependency pins")
+    }
+    let current = Vec.new<ReleaseFile>()
+    upgrade_inputs(app.root, "", mut current)?
+    if inputs != current { fail plan_problem(".", "Project changed while checking Web. Preview again") }
+    apply_plan(app.root, work)?
+}
+
+priv fn local_web_update(app: Project, local: str, preview: bool) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let generated = inspect_path(app.root, UPGRADE_RECEIPT, false)?
+    let work = if generated {
+        let base = plan_upgrade(app, true)?
+        if !base.plan.edits.is_empty() { fail plan_problem(UPGRADE_RECEIPT, "Run vamp app update to migrate the older app template first") }
+        plan_runtime(app, local, base)?
+    } else { plan_web_modules(app, local)? }
+    let changes = Vec.new<Change>()
+    for edit in work.plan.edits { changes.push(edit.change.clone()) }
+    if !preview && !changes.is_empty() { verify_web_update(app, work)? }
+    let version = vamp_web.version()
+    let label = if changes.is_empty() { "Vampiric Web $version already current." }
+        else if preview { "Would update Vampiric Web to $version." } else { "Updated Vampiric Web to $version." }
+    let reply = success("web update", Data { version, summary: label, changes })
+    if !work.plan.edits.is_empty() {
+        reply.body.next = if preview { ["vamp web update"] } else { ["blood test", "vamp build --release"] }
+    }
+    reply
+}
+
+priv fn web_update(app: Project, options: UpdateOptions) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if app.member != "." || app.pin != VAMP_BLOOD ||
+       (!inspect_path(app.root, UPGRADE_RECEIPT, false)? && !inspect_path(app.root, WEB_LOCK, false)?) {
+        fail plan_problem("package.blood", "Run inside a generated Vampiric Web app or a static site with vamp-web.lock.json")
+    }
+    if options.local is .Some(web) { return local_web_update(app, web, options.dry_run)? }
+    if options.offline {
+        let web = distribution_web() ?? fail plan_problem("--offline", "Install a complete Vamp bundle or specify --local WEB")
+        return local_web_update(app, web, options.dry_run)?
+    }
+    let release = latest_release()?
+    let newer = release_target(vamp_web.version(), release.version)?
+    if !newer && installed_distribution() is .Some(root) {
+        return local_web_update(app, "$root/web", options.dry_run)?
+    }
+    if host_spelling() != "linux-x64" { fail install_issue("Use --local WEB for this platform") }
+    // Run the verified candidate in a disposable directory. Only the project
+    // changes. The installed launcher and its active release stay untouched.
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let bytes = download_release(release, temp.path())?
+    unpack_release(bytes.view_of(), temp.path(), release.version)?
+    let _ = release_candidate(temp.path(), release.version, .None)?
+    let args: Vec<str> = ["web", "update", "--local", "${temp.path()}/web", "--json"]
+    if options.dry_run { args.push("--dry-run") }
+    let cmd = tool_command(app.root, "${temp.path()}/bin/vamp", move args)
+    cmd.timeout_ns = 3_600_000_000_000
+    let output = ToolRunner.run(cmd)?
+    let invalid = install_issue("The downloaded CLI did not return a valid Web update report")
+    let report = std.json.decode<Envelope>(output.stdout) ?? fail invalid
+    if report.v != 1 || report.command != "web update" || report.ok != (output.status == 0) { fail invalid }
+    let status: Status = if report.ok { .Success } else if output.status == 3 { .Conflict } else { .Failed }
+    Reply { status, body: report }
+}

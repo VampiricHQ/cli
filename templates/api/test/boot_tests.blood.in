@@ -18,6 +18,30 @@ test "JSON mode excludes editor flags, views and asset boot" {
     }
 }
 
+// vamp:hemocortex
+test "API workers accept embedded and standalone Hemocortex without enabling an editor" {
+    for path in ["tmp/site.hcx", "hc://127.0.0.1:4949"] {
+        let options = boot_options(["server", "--database", path.clone(), "--workers", "2"])?
+        assert options.database == path && options.limits.workers == 2
+        assert (try boot_options(["server", "--database", path.clone(), "--editor"])) is .Err(_)
+    }
+}
+
+test "the embedded API runs migrations and checks readiness without frontend routes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("api.hcx")?
+        assert database_action(.Prepare, path)?.applied == migrations().len()
+        provide { vamp_hemocortex.Open(path), ApplicationDatabase, Application(.{}, app_routes()) } {
+            assert http.call(.Get, "/ready").status == 200
+            assert http.call(.Get, "/").status == 404
+            assert http.call(.Get, "/assets/vamp.css").status == 404
+        }
+    }
+}
+
+// vamp:end-provider
 test "a fresh API only serves health probes and declared resources" {
     provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes()) } {
         assert http.call(.Get, "/up").status == 200

@@ -1,0 +1,22 @@
+// Enhance only the reading control. The page is readable before JS loads.
+(() => {
+  const main = document.querySelector("main");
+  if (!main || !window.preact) return;
+  const { h, render } = window.preact;
+  const control = document.createElement("div");
+  main.prepend(control);
+
+  function ReadingSize({ large }) {
+    return h("button", {
+      type: "button",
+      class: "btn btn-ghost",
+      "aria-pressed": String(large),
+      onClick() {
+        main.style.fontSize = large ? "" : "125%";
+        render(h(ReadingSize, { large: !large }), control);
+      }
+    }, "Larger text");
+  }
+
+  render(h(ReadingSize, { large: false }), control);
+})();

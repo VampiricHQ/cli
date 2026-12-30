@@ -1,0 +1,54 @@
+namespace vamp
+
+priv layer ToolRunner.OfflineInstall: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if !cmd.program.starts_with("/home/test/.local/bin/.vamp-releases/") ||
+           !cmd.program.ends_with("/bin/vamp") || cmd.args != ["version", "--json"] {
+            fail install_issue("Unexpected installer subprocess")
+        }
+        let report = success("version", Data { version: vamp_web.version() })
+        ChildReport { status: 0, stdout: std.json.encode(report.body) }
+    }
+}
+
+test "install discovers the complete offline bundle and retains a previous launcher" {
+    assert dispatch(["install"]).action is .Install
+    assert immediate(["help", "install"]).body.data.commands[0].mutating
+    assert exit_code(immediate(["install", "--other"]).status) == 2
+    for existing in [false, true] {
+        provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.OfflineInstall } {
+            std.sys.Env.Test.set("HOME", "/home/test")
+            let bin = "/home/test/.local/bin"
+            let version = vamp_web.version()
+            for path in ["web", "server"] {
+                std.sys.Fs.make_dir_all("/source/$path")?
+                std.sys.write_text("/source/$path/package.blood",
+                    "Package {\n    name: \"vamp_$path\"\n    version: \"$version\"\n}\n")?
+            }
+            let bytes = vamp_distribution.pack("/source", version, [1,2,3], [8,9], "MIT", "Guide")?
+            std.sys.Fs.create_dir("/bundle")?
+            vamp_distribution.unpack(bytes, "/bundle", version)?
+            if existing {
+                std.sys.Fs.make_dir_all(bin)?
+                std.sys.write_text("$bin/old", "original")?
+                std.sys.Fs.symlink("old", "$bin/vamp")?
+            }
+            let first = install_local("/bundle")?
+            assert first.body.ok && first.body.command == "install"
+            let destination = std.sys.Fs.resolve("$bin/vamp")?
+            assert destination.starts_with("$bin/.vamp-releases/")
+            let installed = destination.strip_suffix("/bin/vamp")?
+            assert vamp_distribution.installed(installed, version)
+            assert std.sys.Fs.read("$installed/bin/hc_studio")? == [8,9]
+            if existing {
+                let backup = first.body.data.summary.split_once("Previous launcher saved at ")?.after.lines()[0]
+                assert std.sys.Fs.read_text(backup)? == "original"
+            }
+            assert install_local("/bundle")?.body.data.summary.contains("already installed")
+            assert std.sys.Fs.resolve("$bin/vamp")? == destination
+            std.sys.Fs.write("/bundle/bin/hc_studio", [0,0])?
+            let failed: Option<Reply> = try install_local("/bundle")
+            assert failed is .None && std.sys.Fs.resolve("$bin/vamp")? == destination
+        }
+    }
+}

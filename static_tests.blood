@@ -23,6 +23,7 @@ test "static generation reuses normal server routes and renders the same page de
         }
         if file.path == "README.md" || file.path == "AGENTS.md" || file.path.ends_with("SKILL.md") {
             assert file.content.count(SITE_GUIDE) == 1
+            assert file.content.contains("vamp db studio") && file.content.contains("VAMP_DATABASE")
             if file.path.ends_with("SKILL.md") { assert file.content.starts_with("---\nname: vamp-app\n") }
         }
     }
@@ -51,10 +52,22 @@ priv layer ToolRunner.Site: ToolRunner needs { std.sys.Fs } {
         let unexpected = site_error("test", "Unexpected build command")
         if cmd.program == "blood" && cmd.args.contains("garden.site.main") {
             if !cmd.args.contains("--frozen") { fail unexpected }
+            for item in cmd.env ?? [] { if item.starts_with("VAMP_DATABASE=") { fail unexpected } }
             return ChildReport { status: 0, stdout: r#"{"ok":true}"# }
         }
         if cmd.program != "/app/tmp/vamp-static/render" || cmd.args.len() != 1 { fail unexpected }
         let argument = cmd.args[0]
+        for item in cmd.env ?? [] {
+            if item.starts_with("VAMP_DATABASE=") {
+                let expected = if argument == "/app/tmp/vamp-static/site" { "/app/tmp/writing.hcx" } else { "hc://127.0.0.1:9876" }
+                if item != "VAMP_DATABASE=$expected" { fail unexpected }
+                if argument == "/app/tmp/vamp-static/site" {
+                    std.sys.write_text("$argument/index.html", "published") ?? fail unexpected
+                    return ChildReport { status: 0, stdout: "" }
+                }
+                return ChildReport { status: 0, stdout: r#"[{"path":"/","markup":"published"}]"# }
+            }
+        }
         if argument == "/app/tmp/vamp-static/site" {
             std.sys.write_text("$argument/index.html", "directory") ?? fail unexpected
             std.sys.write_text("$argument/robots.txt", "public") ?? fail unexpected
@@ -141,5 +154,51 @@ test "independent directory exporters can vendor libraries without skipping chec
         std.sys.write_text("/app/.vamp/generators/new.json", std.json.encode(AppReceipt { app: "garden", outputs: [] }))?
         std.sys.Fs.remove("/app/vendor/vamp_web")?
         assert compatibility_issue(app) is .Some(_)
+    }
+}
+
+test "static build passes only the explicitly selected Hemocortex target to each renderer" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.Site } {
+        std.sys.Env.Test.set("VAMP_DATABASE", "ambient")
+        asset_fixture()?
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.Fs.make_dir_all("/app/tmp")?
+        std.sys.write_text("/app/tmp/writing.hcx", "private")?
+        let app = context_app()
+        let endpoint = "hc://127.0.0.1:9876"
+        let refused = build_project(app, .{}, true, false, .None, .Some(endpoint.clone()))?
+        assert !refused.body.ok
+        for source in [endpoint.clone(), "tmp/writing.hcx"] {
+            let .Tool(tool) = dispatch(["build", "--release", "--database", source.clone()]).action else { fail std.NotFound {} }
+            assert tool.package_release && tool.database == .Some(source.clone())
+            std.sys.write_text("/app/config/static.blood", if source == endpoint { STATIC_SOURCE } else { STATIC_DIRECTORY })?
+            let built = build_project(app, .{}, false, tool.package_release, .None, tool.database)?
+            assert built.body.ok && std.sys.Fs.read_text("/app/dist/index.html")? == "published"
+            assert !render(built).contains(source) && !std.sys.Fs.exists("/app/dist/writing.hcx")?
+        }
+        std.sys.Fs.symlink("writing.hcx", "/app/tmp/alias.hcx")?
+        for file in ["dist/books.hcx", "missing.hcx", "tmp/alias.hcx", "tmp/vamp-static/data.hcx"] {
+            let target: Option<Option<str>> = try site_database("/app", .Some(file.clone()))
+            assert target is .None
+        }
+    }
+    for bad in ["data.sqlite3", "hc://127.0.0.1:0", "hc://192.0.2.1:80", "https://host/data.hcx"] {
+        assert exit_code(immediate(["build", "--database", bad.clone()]).status) == 2
+    }
+    assert exit_code(immediate(["build", "--release", "--target", "linux-x64", "--database", "db.hcx"]).status) == 2
+}
+
+test "publication rejects journals, their metadata and renamed database files" {
+    provide { std.sys.MemFs } {
+        let stage = "/app/tmp/vamp-static"
+        std.sys.Fs.make_dir_all("$stage/site")?
+        std.sys.write_text("$stage/site/index.html", "home")?
+        for file in ["private.hcx", "private.HCX", "private.hcx.head", "backup.bin"] {
+            std.sys.write_text("$stage/site/$file", if file == "backup.bin" { "HEMOCORTEX\0\x02WAL\n" } else { "private" })?
+            assert publication_refused(stage) && !std.sys.Fs.exists("/app/dist")?
+            std.sys.Fs.remove("$stage/site/$file")?
+        }
+        std.sys.Fs.create_dir("$stage/site/private.hcx.head")?
+        assert publication_refused(stage)
     }
 }

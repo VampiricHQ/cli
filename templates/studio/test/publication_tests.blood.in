@@ -1,0 +1,69 @@
+namespace __APP__
+
+priv fn fixture_asset(marker: u8) -> str needs { sql.Db } fails { sql.Error } {
+    // The exporter validates the container and digest, not the full image codec.
+    let bytes = b"RIFF\x0c\x00\x00\x00WEBPVP8L1234".to_vec()
+    bytes[19] = marker
+    let id = std.enc.hex_str(std.crypto.sha256(bytes))
+    let _ = sql"INSERT INTO studio_assets (id, name, mime, bytes)
+        VALUES ($id, 'private-upload-name.webp', 'image/webp', $bytes)".exec()?
+    id
+}
+
+test "galleries order ties by ID, deduplicate across pages and leave draft media private" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        for statement in seed_app() { let _ = statement.exec()? }
+        let cover = fixture_asset(1)?
+        let sky = fixture_asset(2)?
+        let lake = fixture_asset(3)?
+        let draft = fixture_asset(4)?
+        let _ = sql"UPDATE posts SET cover_id = $cover, cover_alt = 'Sunrise' WHERE id = 1".exec()?
+        let _ = sql"INSERT INTO post_images (id, post_id, asset_id, position, alt) VALUES
+            (1, 1, $cover, 5, 'repeated cover'), (3, 1, $lake, 10, 'Lake'),
+            (2, 1, $sky, 10, 'Sky & snow'), (4, 2, $draft, 1, 'Private')".exec()?
+        // Span both the article window and the gallery query limit.
+        for i in 3i64..70i64 {
+            let slug = "field-$i"
+            let _ = sql"INSERT INTO posts (id, slug, title, body, published)
+                VALUES ($i, $slug, 'Field trip', 'Trail notes', TRUE)".exec()?
+            let _ = sql"INSERT INTO post_images (post_id, asset_id, position, alt)
+                VALUES ($i, $sky, 10, 'Shared sky'), (1, $sky, 20, 'duplicate')".exec()?
+        }
+        let _ = sql"INSERT INTO post_images (post_id, asset_id, position, alt)
+            VALUES (1, $draft, 30, 'Last image')".exec()?
+        publish_site("/all")?
+        let page = std.sys.Fs.read_text("/all/posts/first-frost/index.html")?
+        assert page.count("/media/$cover.webp") == 1 && page.count("/media/$sky.webp") == 1
+        assert !page.contains("duplicate") && !page.contains("private-upload-name")
+        let after = page.split_once("Sky &amp; snow")?.after
+        assert after.split_once("Lake")?.after.contains("Last image")
+        assert std.sys.Fs.read_text("/all/posts/field-69/index.html")?.contains("Shared sky")
+        assert std.sys.Fs.list("/all/media")?.len() == 4
+        let _ = sql"UPDATE posts SET published = FALSE WHERE id = 1".exec()?
+        publish_site("/withdrawn")?
+        assert std.sys.Fs.list("/withdrawn/media")?.len() == 1
+        assert std.sys.Fs.exists("/withdrawn/media/$sky.webp")?
+        assert !std.sys.Fs.exists("/withdrawn/media/$draft.webp")?
+        assert !std.sys.Fs.exists("/withdrawn/posts/first-frost")?
+    }
+}
+
+test "the publication exports visible posts only and escapes article content" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        for _ in 0..2 {
+            for statement in seed_app() { let _ = statement.exec()? }
+        }
+        let _ = sql"UPDATE posts SET body = '<draft & notes>' WHERE slug = 'first-frost'".exec()?
+        publish_site("/site")?
+        assert std.sys.Fs.read_text("/site/index.html")?.contains("/posts/first-frost/")
+        assert !std.sys.Fs.read_text("/site/posts/index.html")?.contains("field-draft")
+        assert !std.sys.Fs.exists("/site/posts/field-draft/index.html")?
+        assert std.sys.Fs.read_text("/site/posts/first-frost/index.html")?.contains("&lt;draft &amp; notes&gt;")
+        let _ = sql"UPDATE posts SET published = FALSE".exec()?
+        publish_site("/empty")?
+        assert !std.sys.Fs.exists("/empty/posts/first-frost/index.html")?
+        assert !std.sys.Fs.read_text("/empty/index.html")?.contains("first-frost")
+    }
+}

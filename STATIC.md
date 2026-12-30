@@ -1,9 +1,13 @@
 # Build a static site with Vampiric
 
-From a framework checkout, create a site with the pinned Blood 0.0.24 toolchain.
+Use the [Vamp CLI 0.0.3](README.md#install-for-your-user) and Blood
+0.0.24. Run `vamp new journal` and press Enter four times for the
+[Studio blog](#build-from-hemocortex) with Blood WebAssembly and daisyUI.
+Use `vamp new journal --yes` for the same result in a script. For fixed
+pages written in Blood, choose **Pages in code** or run
 
 ```sh
-vamp new field_notes --static --local /path/to/framework/web
+vamp new field_notes --static
 cd field_notes
 vamp build
 ```
@@ -26,15 +30,51 @@ The starter ships precompiled Tailwind CSS, daisyUI and page styles in
 `public/assets/vamp.css`. For lasting changes, edit `app/assets/vamp.css`
 and regenerate the public stylesheet with your Tailwind workflow. The static
 build fingerprints the files declared in `app/assets/manifest.json`.
-Creating the app with `--wasm` adds the portable Blood browser package and
-requires the Wasm toolchain at build time. The asset manifest lists that
-module for compatible hosts. Ordinary browsers still use HTML and CSS.
 
 Run `vamp test test/boot_tests.blood` and `vamp build` after changing a view.
 For a local preview through the app, run `vamp db prepare` and `vamp server`.
 To turn the project into a server application, remove `config/static.blood`
 and run `vamp build`. The page definitions, routes, tests and asset files stay
 in place. Server builds can then use `--release --target linux-x64`.
+
+## Choose a frontend
+
+Both `--static` and `--static --hemocortex` generate HTML and CSS when
+you omit the frontend flag. Pick one of these options at creation time.
+Either starter accepts `--style tailwind` for Tailwind alone or
+`--style daisyui` for the default Tailwind and daisyUI stylesheet.
+
+| Option | What readers get |
+| --- | --- |
+| `--no-wasm` | Prerendered pages with no browser scripts |
+| `--preact` | The same pages with a text-size button from `public/frontend/application.js` and a local copy of Preact |
+| `--wasm` | The pages load a compiled Blood rule through `clients/browser/start.js` |
+
+To try the Blood rule on fixed pages, install the
+[Wasm build tools](README.md#package-the-blood-client) and run
+
+```sh
+vamp new guide --static --wasm --style tailwind
+cd guide
+vamp doctor --browser
+blood test clients/browser
+vamp build --release
+```
+
+Serve `dist/` at the root of an HTTP site. Both Wasm starters publish
+`/assets/vamp-browser.js` and a fingerprinted `.wasm` file. The loader
+sets `data-vamp-wasm="ready"` on `<html>` and emits `vamp:ready` on
+`window`. In the browser console after loading, try
+
+```js
+window.VampBrowser.titleStatus("First frost") // 0
+window.VampBrowser.titleStatus("   ")         // 1
+window.VampBrowser.titleStatus("é".repeat(513)) // 4, over 1,024 UTF-8 bytes
+```
+
+Edit the rule in `clients/browser/main.blood`. If the loader cannot start
+the module it sets `data-vamp-wasm="unavailable"`. Readers can still use
+the page when the module fails or scripting is disabled.
 
 ## Bring an existing Blood renderer
 
@@ -43,7 +83,7 @@ second entry called `NAME.site.main` in `config/static.blood`. The CLI
 uses the presence of that file to select static builds. It runs the local
 exporter from the project root with one argument.
 
-- The generated starter receives the fingerprinted stylesheet URL and writes
+- The fixed-page starter receives the fingerprinted stylesheet URL and writes
   a JSON array of `path` and `markup` strings to stdout. The complete report
   must fit within 4 MiB. The CLI validates each path and writes the pages.
 - For a larger site, put the exact line `// vamp:static directory` in the
@@ -75,6 +115,84 @@ ASCII letters, digits, underscores, hyphens and dots in their names. Hidden
 entries and symlinks are rejected. A successful rebuild swaps in the complete
 new directory, dropping stale pages. When the contents are unchanged the CLI
 leaves `dist/` untouched.
+
+## Build from Hemocortex
+
+With access to the pinned Hemocortex Git packages, generate the
+database-backed starter. It includes a private `tmp/development.hcx` with
+one published story and one draft. New clones can recreate the data with
+`vamp db prepare` and `vamp db seed`.
+
+```sh
+vamp new myblog --static --hemocortex --no-wasm
+cd myblog
+vamp build --release
+vamp db studio
+```
+
+Edit the **posts** table. Keep a unique lowercase slug such as `first-frost`
+and check **published**. Upload a PNG, JPEG or WebP up to 512 KiB in
+**Assets**, choose it in **cover_id**, then set **cover_alt**.
+For an ordered gallery after the
+article, add one **post_images** row per picture. Set **post_id** to the
+article ID, choose **asset_id**, enter **alt** text and assign **position**.
+Links sort by position then ID. Each image appears once per article.
+The cover takes precedence, then the first link supplies the alt text.
+Upload filenames stay private. The original bytes of each shared
+image are published once, so review embedded metadata before publishing.
+
+In another terminal, pass the
+printed database address to your exporter. For example, if it reported
+port 4949, run
+
+```sh
+vamp build --release --database hc://127.0.0.1:4949
+```
+
+This builds `/`, `/posts/`, one `/posts/slug/` page per published article,
+`/assets/vamp.css` and the referenced images under `/media/`. Rebuild
+after each change. To include the [browser module](#choose-a-frontend),
+create the blog with `--static --hemocortex --wasm` or `--yes`.
+The blog renders during the build. Preview `dist/` at the root of a static
+host. The request-time routes in `vamp server` are separate.
+Run `vamp test test/publication_tests.blood`
+to check escaping and draft visibility.
+
+The exporter reads lightweight article headings first. It loads the bodies
+in batches sized by text length, reads gallery links in display order and
+validates a single image at a time. All queries share a read-only snapshot.
+Withdrawing a post drops its page and any images no longer referenced by
+published posts from the next build. Redeploy the complete directory to
+withdraw those files from the public site.
+
+To add galleries to an existing cover-only starter, generate a new sibling
+blog as a reference. Add the forward migration from
+`db/migrate/003_create_post_images.blood` and register it after the first
+two entries in `db/migrations.blood`. Use the next free migration number
+if 003 is taken. Merge the publication model, view and tests into your app,
+keeping its namespace and local edits. Run `vamp db prepare` against your
+existing database, then `vamp test` and `vamp build --release`.
+`vamp web update` updates framework libraries and leaves app templates alone.
+
+For an offline build, stop Studio and run `vamp build --release`. The blog
+uses its private development file by default. To select another existing
+database run `vamp build --release --database tmp/edition.hcx` with its
+actual path. The CLI resolves
+file paths from the app root and rejects symlink paths and files under
+`dist/` or `tmp/vamp-static/`. Only the static renderer receives the source,
+as the `VAMP_DATABASE` environment variable. This works in both exporter
+modes. The environment of the parent shell alone never selects a database.
+
+The application chooses a compatible database provider and reads
+`std.sys.Env.var("VAMP_DATABASE")`. The blog starter already does this in
+`config/static.blood`. Change its query in `app/models/publication.blood`
+and its HTML and CSS in `app/views/publication.blood`. For other data-driven routes use
+`vamp_web.static_pages` with the directory exporter. Filter out drafts,
+select only public fields and render untrusted text with typed HTML.
+Keep private attachments and database files outside the output. The CLI
+rejects `.hcx`, `.hcx.head` and files starting with a Hemocortex journal
+signature. The exporter remains responsible for the content of HTML, JSON,
+images and other assets. Publish only `dist/`. Rebuild after each change.
 
 Keep source files outside `dist/`. The CLI checks `tmp/static.sha256` before
 replacing a previous build. If the receipt is missing or files in `dist/`

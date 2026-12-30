@@ -1,0 +1,60 @@
+namespace vamp
+
+test "both static profiles include exactly one browser host only when requested" {
+    provide { std.sys.MemFs } {
+        local_fixture()?
+        for publication in [false, true] {
+            for wasm in [false, true] {
+                let request = NewRequest { app: "notes", local: "/source/web", static: true, hemocortex: publication, wasm, dry_run: true }
+                let files = app_sources("/work", request)?
+                let view = if publication { "app/views/publication.blood" } else { "app/views/pages.blood" }
+                let found = false
+                let loader = false
+                for file in files {
+                    if file.path == view {
+                        found = true
+                        assert file.content.count("/assets/vamp-browser.js") == (if wasm { 1 } else { 0 })
+                        assert file.content.count("</head>") == 1
+                        if !publication { assert file.content.contains("exported: bool = false") == wasm }
+                    }
+                    if file.path == STATIC_EXPORTER && !publication {
+                        assert file.content.contains("render_site_page(page, args[0], true)") == wasm
+                    }
+                    if file.path == BROWSER_BOOT {
+                        assert !loader
+                        loader = true
+                        assert file.content.count(BROWSER_MODULE) == 1
+                        assert file.content.contains("vamp_title_utf8_v1") && file.content.contains("vamp:ready")
+                    }
+                    if !wasm { assert !file.path.starts_with("clients/browser/") }
+                }
+                assert found && loader == wasm
+            }
+        }
+    }
+}
+
+test "static browser host uses the fingerprint and cannot overwrite an exporter asset" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/clients/browser")?
+        std.sys.Fs.make_dir_all("/stage/assets")?
+        let entry = vamp_web.fingerprint(vamp_web.CLIENT_ASSET, [0, 97, 115, 109, 1, 0, 0, 0])?
+        let module = "/assets/${entry.file}"
+        let manifest = vamp_web.AssetManifest { entries: [entry] }
+        let output = "/stage/assets/vamp-browser.js"
+        stage_browser_loader("/app", "/stage/assets", manifest)?
+        assert !std.sys.Fs.exists(output)?
+        std.sys.write_text("/app/$BROWSER_BOOT", BROWSER_LOADER)?
+        stage_browser_loader("/app", "/stage/assets", .{})?
+        assert !std.sys.Fs.exists(output)?
+        stage_browser_loader("/app", "/stage/assets", manifest)?
+        let script = std.sys.Fs.read_text(output)?
+        assert script.count(module) == 1 && !script.contains(BROWSER_MODULE)
+        let conflict: Option<()> = try stage_browser_loader("/app", "/stage/assets", manifest)
+        assert conflict is .None && std.sys.Fs.read_text(output)? == script
+        std.sys.Fs.remove(output)?
+        std.sys.write_text("/app/$BROWSER_BOOT", "missing marker")?
+        let missing: Option<()> = try stage_browser_loader("/app", "/stage/assets", manifest)
+        assert missing is .None && !std.sys.Fs.exists(output)?
+    }
+}

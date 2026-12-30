@@ -1,0 +1,91 @@
+namespace vamp
+
+test "db studio is discoverable and validates local targets before launching" {
+    let help = immediate(["db", "studio", "--help"])
+    assert help.body.ok && !help.body.data.commands[0].requires_app && help.body.data.commands[0].mutating
+    assert help.body.data.commands[0].description.contains("Vampiric Studio")
+    assert render(immediate(["docs", "db", "studio"])).contains("Vampiric Studio")
+    let plan = dispatch(["db", "studio", "--port", "5130", "--no-open", "--database", "tmp/a b.hcx", "--json"])
+    let .Studio(options) = plan.action else { fail std.NotFound {} }
+    assert plan.json && options.port == 5130 && options.no_open && options.database == .Some("tmp/a b.hcx")
+    for bad in ["tmp/development.sqlite3", "tmp/other.db", ".hcx", "hc://localhost:7", "hc://127.0.0.1:0",
+                "hc://127.0.0.1:9/schema", "hc://192.0.2.4:4949", "postgres://user:private@localhost/db"] {
+        let refused = immediate(["db", "studio", "--database", bad.clone(), "--json"])
+        assert exit_code(refused.status) == 2 && refused.body.errors[0].code == "VAMP_DATABASE_PATH"
+        assert !render(refused).contains("private")
+    }
+    assert exit_code(immediate(["db", "studio", "--port", "65536"]).status) == 2
+    assert exit_code(immediate(["db", "studio", "--environment", "production"]).status) == 2
+}
+
+test "studio runs offline from a plain directory with an isolated development path and a desktop session" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/new project")?
+        std.sys.Env.Test.set("WAYLAND_DISPLAY", "wayland-1")
+        std.sys.Env.Test.set("VAMP_SECRET_PRIVATE", "sentinel")
+        let options = cli.parse<StudioOptions>([])?
+        let cmd = studio_process("/new project", options, "/tools/hc_studio")?
+        assert cmd.cwd == "/new project" && cmd.program == "/tools/hc_studio" && cmd.timeout_ns == 0
+        assert cmd.args == ["--database", "/new project/tmp/development.hcx", "--project", "new project", "--port", "0"]
+        assert std.sys.Fs.list("/new project/tmp")?.is_empty()
+        let env = cmd.env ?? []
+        assert env.contains("WAYLAND_DISPLAY=wayland-1") && !env.contains("VAMP_SECRET_PRIVATE=sentinel")
+        std.sys.Env.Test.set("VAMP_HC_STUDIO", "./hc_studio")
+        assert (try studio_program()) is .Err(Diagnostic { code: "VAMP_STUDIO_MISSING", .. })
+    }
+}
+
+test "studio uses the same development target as the generated example and never the testing target" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        component_root()?
+        std.sys.Fs.make_dir_all("/project/.vamp")?
+        std.sys.write_text("/project/$EXAMPLE_RECEIPT", "{}")?
+        std.sys.write_text("/project/$EXAMPLE_MARKER", "namespace demo\n// vamp:database hemocortex\n")?
+        let targets = ExampleTargets { development: "tmp/stories.hcx", testing: "tmp/test.hcx" }
+        let options = cli.parse<StudioOptions>(["--port", "8111", "--no-open"])?
+        for development in ["tmp/stories.hcx", "hc://127.0.0.1:4949"] {
+            targets.development = development.clone()
+            std.sys.write_text("/project/$EXAMPLE_DATABASE", std.json.encode(targets))?
+            let default = database_target(locate_project("/project")?, .{environment: "development", database: .None})?
+            let cmd = studio_process("/project/config", options, "/bin/hc_studio")?
+            assert cmd.cwd == "/project"
+            assert cmd.args == ["--database", default, "--project", "project", "--port", "8111", "--no-open"]
+            let test_target: Option<str> = try studio_target("/project", .Some("./tmp/test.hcx"))
+            assert test_target is .None
+        }
+        assert studio_target("/project", .Some("my data.hcx"))? == "/project/my data.hcx"
+        std.sys.write_text("/project/$EXAMPLE_DATABASE", "{}")?
+        let invalid: Option<str> = try studio_target("/project", .None)
+        assert invalid is .None
+    }
+}
+
+test "studio rejects symbolic links and directories as data files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/folder.hcx")?
+        std.sys.Fs.make_dir_all("/elsewhere")?
+        std.sys.Fs.symlink("/elsewhere", "/app/tmp")?
+        std.sys.Fs.symlink("/elsewhere/dev.hcx", "/app/link.hcx")?
+        for path in ["tmp/development.hcx", "link.hcx", "folder.hcx"] {
+            let invalid: Option<str> = try studio_target("/app", .Some(path.clone()))
+            assert invalid is .None
+        }
+        assert std.sys.Fs.list("/elsewhere")?.is_empty()
+    }
+}
+
+test "Studio MCP forwards a single local target without browser flags or trailing CLI output" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Fs.create_dir("/app")?
+        for source in ["hc://127.0.0.1:9876", "/app/notes.hcx"] {
+            let plan = dispatch(["db", "studio", "--mcp", "--database", source.clone()])
+            let .Studio(options) = plan.action else { fail std.NotFound {} }
+            let cmd = studio_process("/app", options, "/bin/hc_studio")?
+            assert cmd.args == ["--mcp", "--database", source.clone()] && cmd.timeout_ns == 0
+            assert render(studio_exit(.Code(0), options.mcp)).is_empty()
+        }
+    }
+    let rejected = immediate(["db", "studio", "--mcp", "--json"])
+    assert !rejected.json && exit_code(rejected.status) == 2
+    assert exit_code(immediate(["db", "studio", "--mcp", "--port", "8080"]).status) == 2
+}

@@ -1,0 +1,126 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct StudioOptions {
+    database: Option<str>
+    @cli.Command(default: "0")
+    port: u16
+    no_open: bool = false
+    mcp: bool = false
+}
+
+priv fn studio_command() -> Command {
+    Command { handler: .Studio, info: CommandInfo {
+        path: "db studio", usage: "vamp db studio [--database PATH|URL] [--port N] [--no-open] [--mcp]",
+        description: "Open Vampiric Studio for a local Hemocortex database. Use the example's development target or tmp/development.hcx.",
+        arguments: ["[--database FILE.hcx|hc://127.0.0.1:PORT]", "[--port N]", "[--no-open]", "[--mcp]"],
+        examples: ["vamp db studio", "vamp db studio --database tmp/trial.hcx",
+                   "vamp db studio --database hc://127.0.0.1:4949 --port 54321 --no-open",
+                   "vamp db studio --mcp --database hc://127.0.0.1:4949"],
+        mutating: true,
+    } }
+}
+
+priv fn parse_studio(move options: StudioOptions) -> Action {
+    if options.mcp && (options.port != 0 || options.no_open) {
+        return .Print(usage_error("db studio", code: "VAMP_INVALID_ARGUMENT",
+            message: "MCP uses standard input and output. Omit browser options.", next: "vamp help db studio"))
+    }
+    if options.database is .Some(value) && (vamp_web.local_database(value) ?? .Sqlite) == .Sqlite {
+        return .Print(usage_error("db studio", code: "VAMP_DATABASE_PATH",
+            message: "Choose a .hcx file or hc://127.0.0.1:PORT.", next: "vamp help db studio"))
+    }
+    .Studio(options)
+}
+
+// Resolve from the installed binary, never a project's working directory.
+priv fn studio_program() -> str needs { std.sys.Env, std.sys.Fs } fails { Diagnostic } {
+    let missing = Diagnostic { code: "VAMP_STUDIO_MISSING", message: "Could not find the hc_studio executable.",
+        hint: .Some("Install hc_studio beside vamp or on PATH, or set VAMP_HC_STUDIO to its absolute path.") }
+    if std.sys.Env.var("VAMP_HC_STUDIO") is .Some(path) {
+        if !std.path.is_abs(path) { fail missing }
+        return std.sys.which(path, .BinaryOnly) ?? fail missing
+    }
+    if (try std.sys.Fs.resolve("/proc/self/exe")) is .Ok(exe) && (try std.path.parent(exe)) is .Ok(dir) {
+        if std.sys.which("$dir/hc_studio", .BinaryOnly) is .Some(sibling) { return sibling }
+    }
+    std.sys.which("hc_studio", .BinaryOnly) ?? fail missing
+}
+
+priv fn studio_target(root: str, selected: Option<str>) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, Diagnostic } {
+    let settings = load_example_targets(root)?
+    let target = selected.clone() ?? if settings is .Some(example) { example.development.clone() } else { "tmp/development.hcx" }
+    let address = if target.starts_with("hc://") { target.clone() } else { std.path.normalize(std.path.join(root, target)) }
+    if settings is .Some(example) && (address == example.testing || address == std.path.join(root, example.testing)) {
+        fail Diagnostic { code: "VAMP_DATABASE_ENVIRONMENT", message: "The example's test database is reserved for tests." }
+    }
+    if target.starts_with("hc://") { return address }
+    if std.sys.Fs.resolve(std.path.join(root, target))? != address ||
+       (std.sys.Fs.exists(address)? && std.sys.Fs.lstat(address)?.kind != .File) {
+        fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Choose a direct .hcx file path without symbolic links." }
+    }
+    let parent = std.path.parent(address) ?? fail std.sys.io(.Invalid, address)
+    if !std.sys.Fs.exists(parent)? {
+        std.sys.Fs.make_dir_all(std.path.parent(parent) ?? root)?
+        std.sys.Fs.create_dir_mode(parent, 448)?
+    }
+    address
+}
+
+priv fn studio_process(cwd: str, options: StudioOptions, program: str) -> std.sys.Command
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Diagnostic } {
+    let root = find_root(cwd, "package.blood")? ?? cwd
+    let project = std.path.file_name(root) ?? "Local"
+    let target = studio_target(root, options.database)?
+    if options.mcp {
+        let server = tool_command(root, program, ["--mcp", "--database", target])
+        server.timeout_ns = 0
+        return server
+    }
+    let args: Vec<str> = ["--database", target, "--project", project, "--port", "${options.port}"]
+    if options.no_open { args.push("--no-open") }
+    let cmd = tool_command(root, program, move args)
+    cmd.timeout_ns = 0
+    // Desktop launchers need the user's session, but not application credentials.
+    let env = cmd.env ?? []
+    for key in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP",
+                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS", "DBUS_SESSION_BUS_ADDRESS", "BROWSER", "LANG"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    cmd.env = .Some(env)
+    cmd
+}
+
+priv fn studio_exit(status: std.sys.Exit, mcp: bool) -> Reply {
+    if mcp && status == .Code(0) { return success("db studio", Data {}) }
+    if status == .Code(0) { return success("db studio", Data { summary: "Vampiric Studio stopped." }) }
+    let error = failure("db studio", Diagnostic { code: "VAMP_STUDIO_EXIT", message: "Vampiric Studio exited with an error.",
+        hint: .Some("If a server already owns the file, pass its hc://127.0.0.1:PORT address to --database.") })
+    if status is .Code(code) { error.body.data.child_status = .Some(code) }
+    error
+}
+
+priv fn run_studio(options: StudioOptions, json: bool) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    let name = "db studio"
+    try {
+        let cmd = studio_process(std.sys.Fs.resolve(".")?, options, studio_program()?)?
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close()?
+        let child = std.sys.spawn_io(cmd, stdin: if options.mcp { .Inherit } else { .Null },
+                                     stdout: if json { .Capture } else { .Inherit },
+                                     stderr: .Inherit, own_group: true, reset_sigpipe: true)?
+        defer child.abort()
+        loop {
+            if json { forward_child_stdout(mut child, 1_000_000)? }
+            if child.try_wait()? is .Some(status) { return studio_exit(status, options.mcp) }
+            if std.sys.Signals.wait(signals, .Some(100_000_000))? is .Some(signal) {
+                return studio_exit(drain(mut child, signal, 5_000)?, options.mcp)
+            }
+        }
+    } catch {
+        std.sys.IoError { path, .. } => failure(name, Diagnostic { code: "VAMP_STUDIO_IO", message: "Vampiric Studio I/O failed at $path." }),
+        diagnostic => failure(name, diagnostic),
+    }
+}

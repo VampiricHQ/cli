@@ -16,7 +16,9 @@ priv struct ServerOptions {
 
 priv fn database_path(app: Project, overrides: Option<str>, environment: str) -> str fails { Diagnostic } {
     let fallback = if app.example_targets is .Some(targets) {
-        if environment == "test" { targets.testing.clone() } else { targets.development.clone() }
+        if environment == "test" { targets.testing.clone() }
+        else if environment == "development" { targets.development.clone() }
+        else { "tmp/$environment.hcx" }
     } else { "tmp/$environment.sqlite3" }
     let path = overrides.clone() ?? fallback
     if path.trim().is_empty() || path.starts_with("-") {
@@ -38,7 +40,7 @@ priv fn standalone_database(app: Project, path: str, sqlite_only: bool = false) 
     if !path.starts_with("hc:") && !path.ends_with(".hcx") { return false }
     if sqlite_only { fail Diagnostic { code: "VAMP_DATABASE_PROVIDER", message: "This command requires a SQLite database." } }
     let invalid = Diagnostic { code: "VAMP_DATABASE_PROVIDER", message: "This app needs a Hemocortex provider in config/database.blood.",
-        hint: .Some("Use vamp new NAME --full-stack --hemocortex for a separate app.") }
+        hint: .Some("Use --hemocortex when creating the app with vamp new.") }
     let config = std.sys.Fs.read_regular_bounded_nofollow("${app.root}/config/database.blood", 65_536) ?? fail invalid
     if !(config.to_str() ?? fail invalid).lines().contains("// vamp:database hemocortex") { fail invalid }
     path.starts_with("hc://")

@@ -21,7 +21,7 @@ priv fn sample() needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 priv fn fixture() -> Vec<u8> needs { std.sys.Fs } fails { InvalidDistribution } {
-    pack("/source", "0.0.1", [1,2,3], "Copyright", "Offline")?
+    pack("/source", "0.0.1", [1,2,3], [8,9], "Copyright", "Offline")?
 }
 
 test "the exact bundled release is reproducible and installs into an empty staging directory" {
@@ -32,12 +32,16 @@ test "the exact bundled release is reproducible and installs into an empty stagi
         let json = verify(output)?
         let manifest = std.json.decode<Distribution>(json)?
         assert manifest.version == "0.0.1" && manifest.blood == "0.0.24"
-        assert manifest.files.len() == 8 && manifest.files[0].name == "bin/vamp"
+        assert manifest.files.len() == 9 && manifest.files[0].name == "bin/vamp"
         assert manifest.files[0].size == 3 && manifest.files[0].mode == 493
-        assert manifest.files[1].name == "LICENSE" && manifest.files[2].name == "README.md"
+        assert manifest.files[1].name == "bin/hc_studio" && manifest.files[1].mode == 493
+        assert manifest.bundled.contains("studio")
+        assert manifest.files[2].name == "LICENSE" && manifest.files[3].name == "README.md"
         assert !json.contains("_tests.blood") && !json.contains("config.json") && !json.contains("ignored")
         unpack(output, "/stage", "0.0.1")?
         assert std.sys.Fs.read("/stage/bin/vamp")? == [1,2,3]
+        assert std.sys.Fs.read("/stage/bin/hc_studio")? == [8,9]
+        assert repack("/stage", "0.0.1")? == output
         assert std.sys.Fs.read_text("/stage/web/views/view.blood")? == "namespace vamp_web\n"
         assert std.sys.Fs.read_text("/stage/server/package.blood")? == std.sys.Fs.read_text("/source/server/package.blood")?
         assert installed("/stage", "0.0.1") && !installed("/stage", "0.0.2")
@@ -52,6 +56,24 @@ test "the exact bundled release is reproducible and installs into an empty stagi
         assert installed("/stage", "0.0.1")
         std.sys.write_text("/stage/web/package.blood", "edited")?
         assert !installed("/stage", "0.0.1")
+    }
+}
+
+test "offline installation rejects missing or modified Studio bytes and symlinks" {
+    provide { std.sys.MemFs } {
+        sample()?
+        assert (try pack("/source", "0.0.1", [1], [], "MIT", "Guide")) is .Err
+        let archive = fixture()?
+        unpack(archive, "/stage", "0.0.1")?
+        std.sys.Fs.write("/stage/bin/hc_studio", [9,8])?
+        let modified: Option<Vec<u8>> = try repack("/stage", "0.0.1")
+        assert modified is .None
+        std.sys.Fs.remove("/stage/bin/hc_studio")?
+        assert !installed("/stage", "0.0.1")
+        std.sys.Fs.write("/elsewhere", [8,9])?
+        std.sys.Fs.symlink("/elsewhere", "/stage/bin/hc_studio")?
+        let linked: Option<Vec<u8>> = try repack("/stage", "0.0.1")
+        assert linked is .None
     }
 }
 
@@ -77,6 +99,7 @@ test "manifest validation rejects unknown layouts, modes, paths and missing pack
         let text = "${verify(fixture()?)?}\n"
         let invalid = [
             text.replace("linux-x64", "linux-arm64"),
+            text.replace("bin/hc_studio", "bin/other"),
             text.replace("493", "511"),
             text.replace("web/package.blood", "web/other.blood"),
             text.replace("server/api.blood", "server/../api.blood"),
@@ -96,8 +119,8 @@ test "release sources, destinations and manifest names reject indirect paths" {
         std.sys.Fs.symlink("/source/server", "/stage/server")?
         let occupied: Option<()> = try unpack(output, "/stage", "0.0.1")
         assert occupied is .None && !std.sys.Fs.exists("/stage/bin")?
-        assert (try pack("/source", "../night", [1], "MIT", "Usage")) is .Err(_)
-        assert (try pack("/source", "0.0.1", [], "MIT", "Usage")) is .Err(_)
+        assert (try pack("/source", "../night", [1], [1], "MIT", "Usage")) is .Err(_)
+        assert (try pack("/source", "0.0.1", [], [1], "MIT", "Usage")) is .Err(_)
         std.sys.Fs.symlink("/source/web/api.blood", "/source/server/alias.blood")?
         assert (try fixture()) is .Err(_)
         for path in ["web/../../outside.blood", "server/test/example.blood", "web/.hidden.blood", "bin/name.blood",

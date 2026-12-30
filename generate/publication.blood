@@ -1,0 +1,43 @@
+namespace vamp
+
+priv const PUBLICATION_DATABASE: str = "// vamp:publication hemocortex"
+
+priv fn install_publication(app: str, mut files: Vec<Proposal>) fails { Diagnostic } {
+    overlay_proposals(mut files, bundled_publication(app))
+    for i in 0..files.len() {
+        let path = files[i].path
+        if path == "config/database.blood" {
+            files[i].content.push("\n$PUBLICATION_DATABASE\n")
+        } else if path == "db/migrations.blood" {
+            let marker = "        // vamp:begin migrations\n"
+            if files[i].content.count(marker) != 1 { fail plan_problem(path, "Missing migration registry") }
+            files[i].content = files[i].content.replace(marker,
+                "${marker}        create_studio_assets_001(),\n        create_posts_002(),\n        create_post_images_003(),\n")
+        } else if path == ".gitignore" {
+            files[i].content.push("/dist/\n*.hcx\n*.hcx.head/\n")
+        }
+    }
+}
+
+/// Seed only the new private staging directory. Any build or database error
+/// prevents publishing the project and leaves the destination untouched.
+priv fn prepare_publication(root: str) needs { std.sys.Fs, std.sys.Env, ToolRunner }
+    fails { Diagnostic, std.sys.IoError } {
+    let app = locate_project(root)?
+    let path = database_path(app, .None, "development")?
+    if path != "$root/tmp/development.hcx" || std.sys.Fs.resolve(path)? != path ||
+       std.sys.Fs.exists(path)? || std.sys.Fs.exists("$path.head")? {
+        fail plan_problem("tmp/development.hcx", "Expected a fresh development database")
+    }
+    if !std.sys.Fs.exists("$root/tmp")? { std.sys.Fs.create_dir_mode("$root/tmp", 448)? }
+    let executable = "$root/tmp/prepare"
+    let args = build_arguments(app, executable, true, true, "vamp-publication")
+    let build = adapt_report(app, "build", run_blood(app, args)?, .{})
+    if !build.body.ok { fail build.body.errors[0].clone() }
+    defer { let _ = try std.sys.Fs.remove(executable) }
+    for verb in ["prepare", "seed"] {
+        let cmd = tool_command(root, executable, ["db", verb.clone(), "--database", path.clone()])
+        let result = database_reply("db $verb", "development", path, ToolRunner.run(cmd)?)
+        if !result.body.ok { fail result.body.errors[0].clone() }
+    }
+}

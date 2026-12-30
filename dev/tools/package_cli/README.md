@@ -3,20 +3,24 @@
 Follow [Build from source](../../../README.md#build-from-source) first. In the temporary workspace, change from `framework/` to `../tools/package_cli/`.
 
 Use Linux x64, Blood 0.0.24, a compatible Clang toolchain, the checked-in lock
-and the local Blood package store. Run these commands in the prepared copy of `tools/package_cli/`.
+and the local Blood package store. Build the matching release of Vampiric
+Studio from the [Hemocortex](https://github.com/VampiricHQ/hemocortex) checkout
+with `blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_studio"`.
+The packer requires this file. To use a separate build, set `VAMP_HC_STUDIO`
+to its absolute path. Run these commands in the prepared copy of `tools/package_cli/`.
 
 ```sh
 blood check
 blood lint
 blood test
 blood run
-blood run -- --verify tmp/vamp-0.0.2-linux-x64.tar
+blood run -- --verify tmp/vamp-0.0.3-linux-x64.tar
 ```
 
 To choose another output directory, use `blood run -- --out DIRECTORY`.
 The packer builds `vamp.main` with frozen dependencies, reads the CLI version
 and checks the CLI, web and server package versions before publishing.
-The archive contains `bin/vamp`, the matching `web/` and `server/` runtime
+The archive contains `bin/vamp`, `bin/hc_studio`, the matching `web/` and `server/` runtime
 sources, the license, the CLI guide and a manifest. The executable embeds
 the generator templates and offline recipe index. Keep the whole directory
 together when moving the installation.
@@ -35,16 +39,20 @@ Each release tagged `vX.Y.Z` supplies `vamp-X.Y.Z-linux-x64.tar`. The online
 updater performs both checks before installation.
 
 ```sh
-installation=$(mktemp -d)
-tar -xf tmp/vamp-0.0.2-linux-x64.tar -C "$installation"
-"$installation/bin/vamp" version --json
-"$installation/bin/vamp" docs scaffold
-"$installation/bin/vamp" docs compatibility
+mkdir extracted
+tar -xf tmp/vamp-0.0.3-linux-x64.tar -C extracted
+extracted/bin/vamp install
+vamp version
+vamp docs db studio
+vamp db studio
 ```
 
-The executable can move between directories on this host. Version and
-documentation lookup work without launching Blood. Run
-`"$installation/bin/vamp" new garden --full-stack --no-wasm` in the
+The installer verifies both executables and all runtime files against
+the extracted manifest before switching the launcher. The release lives
+under `~/.local/bin/.vamp-releases/`. Keep `~/.local/bin` on PATH and use
+the printed previous launcher to roll back if needed. The extracted copy
+can be removed. Studio, version and documentation lookup work without
+launching Blood. Run `vamp new garden --full-stack --no-wasm` in the
 destination parent to create an app with the bundled libraries.
 Preparing the lock, checking, running tests and
 building a release require Blood and its dependencies. Keep the compiler and
@@ -55,10 +63,18 @@ and [independent installation test](../../framework/test/distribution_smoke_test
 
 ```sh
 blood test --engine native distribution
+VAMP_TEST_STUDIO_BUNDLE="$PWD/../tools/package_cli/extracted" blood test --engine native -k "an extracted bundle installs Vamp"
+VAMP_TEST_STUDIO_CONTENT="$PWD/../tools/package_cli/extracted" blood test --engine native -k "the installed CLI publishes a Studio blog"
 blood test --engine native --show-output test/distribution_smoke_tests.blood
 ```
 
-It verifies the archive twice, rejects damaged bytes, moves the extracted
+The Studio blog exercise requires the static page and media helpers in the
+bundle, plus access to the pinned Hemocortex Git dependencies. It creates a
+fresh project, links a cover and gallery through Studio and exports the same
+large articles and public media
+from both the running server and the closed file.
+
+The distribution test verifies the archive twice, rejects damaged bytes, moves the extracted
 tree to a path containing a space and resolves the new executable first
 on a temporary PATH. It creates a fresh app, checks it, runs its tests and
 builds a release. A library version mismatch must then make `vamp doctor`

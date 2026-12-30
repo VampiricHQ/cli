@@ -11,7 +11,7 @@ priv struct DatabaseOptions {
 priv struct DatabaseRequest { name: str, options: DatabaseOptions, rollback: Option<u64> = .None, preview: bool = false }
 
 priv fn database_commands() -> Vec<Command> {
-    let entries: Vec<Command> = [rollback_command(), fixture_command()]
+    let entries: Vec<Command> = [rollback_command(), fixture_command(), studio_command()]
     for verb in ["create", "status", "migrate", "prepare", "seed", "verify", "schema dump", "schema load"] {
         let description = match verb {
             "create" => "Create a database if absent.",

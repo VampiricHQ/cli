@@ -1,0 +1,23 @@
+namespace __APP__.site
+
+// vamp:static directory
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let db = std.sys.Env.var("VAMP_DATABASE") ?? "tmp/development.hcx"
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        if !db.starts_with("hc://") && !std.sys.Fs.exists(db)? {
+            std.sys.Stdio.eprintln("Prepare the project with vamp db prepare and vamp db seed before building.")
+            return 1
+        }
+        try {
+            provide { vamp_hemocortex.Open(db) } {
+                __APP__.publish_site(args[0], std.sys.Fs.read_text("public/assets/vamp.css")?)?
+            }
+        } catch {
+            std.sys.IoError { kind, .. } => fail std.sys.io(kind, "check article slugs, referenced images and output directory"),
+            _ => fail std.sys.io(.Invalid, "check the database schema and file ownership or pass the live Studio address with --database")
+        }
+    }
+    0
+}

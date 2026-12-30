@@ -1,0 +1,74 @@
+# __APP__
+
+Write in Vampiric Studio and publish a static site. The generator prepares
+a private Hemocortex database under `tmp/` with one story and one draft.
+With Blood 0.0.24 and Vamp CLI on PATH, run
+
+```sh
+vamp build --release
+vamp db studio
+```
+
+Edit a row in **posts** and save. Use one lowercase URL slug per article,
+such as `first-frost`. Check **published** to include it. For a cover,
+upload a PNG, JPEG or WebP up to 512 KiB under **Assets**, select it in
+**cover_id** and describe it in **cover_alt**. Build again from another terminal while
+Studio runs. Replace the example port with its printed database port.
+
+```sh
+vamp build --release --database hc://127.0.0.1:4949
+```
+
+Alternatively, stop Studio with Ctrl+C and run `vamp build --release`.
+Only one process can own the file. Publish only `dist/`. The home page,
+archive, story pages, CSS and referenced images work on a plain static host.
+The authoring database and Studio session link must remain private.
+
+## Add a gallery
+
+Upload the images under **Assets**, then open **post_images** and insert
+one row per link. Set **post_id** to the article ID, select an image in
+**asset_id**, enter **alt** text and choose a **position**. For example,
+positions 10 and 20 leave room for another picture at 15. Save and rebuild.
+
+The cover stays above the article. The gallery follows the text in ascending
+position order, with the link's ID breaking ties. A repeated image appears
+once on that page. The cover takes precedence, then the first gallery link.
+Another article can reuse the original with different alt text. Only images
+referenced by published posts reach `dist/media/`. Removing a link preserves
+the original asset in Studio. The next build omits unreferenced files.
+
+CSS scales the original images to fit the page. Check the image data and
+metadata before publishing. Upload filenames stay private, but the exported
+image bytes are unchanged.
+
+## Start from a clone
+
+The app vendors Web and Server. Blood resolves the pinned Hemocortex Git
+packages on first use. The development database stays out of Git. Recreate
+the example records in a fresh checkout with these commands.
+
+```sh
+vamp db prepare
+vamp db seed
+vamp test
+vamp build --release
+```
+
+The generator and the build use `tmp/development.hcx`. To use another
+database, pass the same `--database FILE.hcx` or live loopback address to
+prepare, seed, Studio and build. Repeating the seed preserves edited rows.
+
+## Project layout
+
+| Change | Edit |
+| --- | --- |
+| Published columns, reader scope and images | `app/models/publication.blood` |
+| Markup, URL patterns and CSS | `app/views/publication.blood` |
+| Export entry point and data source | `config/static.blood` |
+| Schema and sample content | `db/migrate/`, `db/migrations.blood`, `db/seeds.blood` |
+| Publication checks | `test/publication_tests.blood` |
+
+These pages render at build time. Serve the contents of `dist/` at the site
+root to preview them. The generated server is available for additional
+request-time routes. It does not automatically serve the exported pages.

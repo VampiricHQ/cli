@@ -102,7 +102,12 @@ priv fn install_ready(launcher: Launcher, root: str, backup: str, version: str, 
 priv fn install_release(release: VampRelease, bytes: [u8], app: Option<Project>) -> Reply
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let launcher = active_launcher()?
-    let parent = launcher.dir
+    install_archive(launcher.dir, .Some(launcher.clone()), release.version, bytes, app)?
+}
+
+// Offline installs and online updates share verification, locking and rollback.
+priv fn install_archive(parent: str, prior: Option<Launcher>, version: str, bytes: [u8], app: Option<Project>) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let denied = install_issue("Install vamp in a writable bin directory before updating. The existing installation was left in place.")
     let store = "$parent/.vamp-releases"
     if !std.sys.Fs.exists(store)? { std.sys.Fs.create_dir_mode(store, 448) ?? fail denied }
@@ -110,14 +115,21 @@ priv fn install_release(release: VampRelease, bytes: [u8], app: Option<Project>)
     let fd = std.sys.Fs.open("$store/update.lock", .ReadWriteCreateNoFollow) ?? fail denied
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.lock(fd, .ExclusiveNonBlocking) ?? fail install_conflict()
-    if !still_selected(launcher) { fail install_conflict() }
+    if prior is .Some(launcher) && !still_selected(launcher) { fail install_conflict() }
     let (pid, nonce) = std.sys.Fs.temp_seed("vamp")
-    let root = "$store/${release.version}-$pid-$nonce"
+    let root = "$store/$version-$pid-$nonce"
     let backup = "$parent/.vamp-previous-$pid-$nonce"
     std.sys.Fs.create_dir_mode(root, 448) ?? fail denied
     let result = try {
-        unpack_release(bytes, root, release.version)?
-        install_ready(launcher, root, backup, release.version, app)?
+        unpack_release(bytes, root, version)?
+        if prior is .Some(launcher) {
+            install_ready(launcher, root, backup, version, app)?
+        } else {
+            let _ = release_candidate(root, version, .None)?
+            // A competing installer must never lose a new launcher.
+            std.sys.Fs.symlink("$root/bin/vamp", "$parent/vamp") ?? fail install_conflict()
+            success("install", Data { version: version.clone(), summary: "Installed vamp $version at $parent/vamp." })
+        }
     } catch {
         std.sys.IoError { .. } => {
             std.sys.Fs.remove_tree(root)?

@@ -1,0 +1,40 @@
+namespace vamp
+
+test "API provider reuses database workers and commands without the HTML startup" {
+    let api = bundled_api("ledger")
+    let full = bundled_app("ledger")
+    for file in api {
+        assert !file.content.contains("vamp_hemocortex") && !file.content.contains("vamp:database-commands")
+    }
+    install_database_provider("ledger", mut api)?
+    install_database_provider("ledger", mut full)?
+    let shared: Vec<str> = ["config/database.blood", "config/workers.blood", "config/jobs.blood",
+                           "config/tasks.blood", "db/migrations.blood", "test/provider_tests.blood"]
+    let paths: Vec<str> = []
+    for file in api {
+        assert !paths.contains(file.path)
+        paths.push(file.path.clone())
+        assert !file.path.starts_with("clients/") && !file.path.starts_with("public/") && !file.path.starts_with("app/views/")
+        assert !file.content.contains("// vamp:hemocortex") && !file.content.contains("// vamp:database-commands")
+        if file.path == "main.blood" {
+            assert file.content.contains("vamp_hemocortex.Open(path)") && file.content.contains("runtime_profile(false)")
+            assert !file.content.contains("options.editor") && !file.content.contains("--editor")
+            assert !file.content.contains("load_assets") && !file.content.contains("RELEASE_BUILD")
+            assert file.content.count("// vamp:begin job_providers") == 1
+        }
+        if file.path == "package.blood" { assert file.content.contains("vamp_hemocortex") }
+        if file.path == "config/boot.blood" { assert file.content.contains("database_provider(value)") }
+        if file.path == "config/workers.blood" {
+            assert file.content.contains(".Embedded =>") && file.content.contains(".Standalone =>")
+        }
+        if shared.contains(file.path) {
+            let matched = false
+            for item in full {
+                if item.path == file.path { matched = item.content == file.content }
+            }
+            assert matched
+        }
+    }
+    for path in shared { assert paths.contains(path) }
+    assert paths.contains("config/api_only.blood") && paths.contains("main.blood")
+}

@@ -1,0 +1,89 @@
+namespace __APP__
+
+// Keep the archive and route plan small. Read bodies only for the current
+// page of IDs, and never fetch upload filenames or draft image references.
+@derive(sql.Row)
+priv struct PublicPost { id: i64, slug: str, title: str, content_size: i64 }
+
+@derive(sql.Row)
+priv struct PostContent { id: i64, body: str, cover_id: Option<str>, cover_alt: str }
+
+@derive(sql.Row)
+priv struct PostImage { post_id: i64, asset_id: str, alt: str }
+
+@derive(sql.Row)
+priv struct ImageFile { mime: str, bytes: Vec<u8> }
+
+priv fn published_posts() -> Vec<PublicPost> needs { sql.Db } fails { sql.Error, std.sys.IoError } {
+    let entries = Vec.new<PublicPost>()
+    let before: Option<i64> = .None
+    loop {
+        let scope = sql.where_all([sql"published = TRUE", sql.opt(before, |id| sql.lt(sql.ident("id"), id))])
+        let batch = sql"SELECT id, slug, title, length(body) + length(cover_alt) AS content_size
+            FROM posts $scope ORDER BY id DESC LIMIT 128".query_as<PublicPost>()?
+        for post in batch {
+            if post.slug.is_empty() || post.slug.contains("/") || post.slug.contains(".") {
+                fail std.sys.io(.Invalid, "use one lowercase URL segment per post slug")
+            }
+            entries.push(post.clone())
+            before = .Some(post.id)
+        }
+        if batch.len() < 128 { break }
+    }
+    entries
+}
+
+// Bound each body response by row count and projected text. Allow for
+// encoding overhead and multibyte text. A large post travels by itself.
+priv fn article_window(posts: [PublicPost], first: u64) -> Vec<i64> {
+    let ids = Vec.new<i64>()
+    let total = 0i64
+    for i in first..posts.len() {
+        let size = posts[i].content_size
+        if ids.len() == 32 || (!ids.is_empty() && total + size > 131_072) { break }
+        ids.push(posts[i].id)
+        total += size
+    }
+    ids
+}
+
+priv fn post_content(ids: [i64]) -> Vec<PostContent> needs { sql.Db } fails { sql.Error } {
+    let selected = sql.in_list(sql.ident("id"), ids)
+    sql"SELECT id, body, cover_id, cover_alt FROM posts
+        WHERE published = TRUE AND $selected ORDER BY id DESC".query_as<PostContent>()?
+}
+
+// Each window contains only published IDs from the same read transaction.
+// A repeated link keeps its first description in display order.
+priv fn post_images(ids: [i64]) -> Map<i64, Vec<PostImage>> needs { sql.Db } fails { sql.Error } {
+    let selected = sql.in_list(sql.ident("post_id"), ids)
+    let grouped = Map.new<i64, Vec<PostImage>>()
+    let seen = Map.new<str, u8>()
+    let offset = 0i64
+    loop {
+        let rows = sql"SELECT post_id, asset_id, alt FROM post_images WHERE $selected
+            ORDER BY post_id, position, id LIMIT 64 OFFSET $offset".query_as<PostImage>()?
+        for image in rows {
+            let key = "${image.post_id}:${image.asset_id}"
+            if seen.contains(key) { continue }
+            seen.insert(key, 0)
+            grouped.push_entry(image.post_id, image.clone())
+        }
+        if rows.len() < 64 { break }
+        offset += 64
+    }
+    grouped
+}
+
+// A single Studio image can occupy half the wire response budget. Read at
+// most one BLOB at a time and retain only the verified public path.
+priv fn export_image(out: str, id: str, mut copied: Map<str, str>) -> str
+    needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    if copied.lookup(id) is .Some(path) { return path }
+    let image = sql"SELECT mime, bytes FROM studio_assets WHERE id = $id".query_one<ImageFile>()?
+    let path = vamp_web.static_image(id, image.mime, image.bytes) ?? fail std.sys.io(.Invalid, "invalid post image")
+    if copied.is_empty() { std.sys.Fs.make_dir_all("$out/media")? }
+    std.sys.Fs.write("$out/$path", image.bytes)?
+    copied.insert(id.clone(), path.clone())
+    path
+}

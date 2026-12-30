@@ -1,0 +1,8 @@
+namespace __APP__
+
+priv fn create_posts_002() -> sql.Migration {
+    sql.Migration {
+        version: 2, name: "create_posts",
+        up: "CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, published BOOLEAN NOT NULL DEFAULT FALSE, cover_id TEXT REFERENCES studio_assets(id), cover_alt TEXT NOT NULL DEFAULT '')"
+    }
+}

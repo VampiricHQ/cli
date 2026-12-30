@@ -1,0 +1,77 @@
+namespace vamp
+
+priv const PREACT_SCRIPTS: str = r#"<script defer src="/frontend/preact.js"></script><script defer src="/frontend/application.js"></script>"#
+
+priv const PREACT_ROUTES: str = r#"    for entry in [["preact", "/frontend/preact.js"], ["application", "/frontend/application.js"]] {
+        table.routes.push(Route {
+            method: .Get, info: vamp_web.RouteInfo {
+                method: "GET", pattern: entry[1].clone(), name: entry[0].clone(),
+                handler: "frontend_response", origin: "config/frontend.blood",
+            },
+        })
+    }
+"#
+
+priv const PREACT_HOME: str = r#"    table.routes.push(Route {
+        method: .Get, info: vamp_web.RouteInfo {
+            method: "GET", pattern: "/", name: "welcome", handler: "frontend_response", origin: "config/frontend.blood",
+        },
+    })
+"#
+
+priv fn install_preact(name: str, site: bool, mut files: Vec<Proposal>) fails { Diagnostic } {
+    overlay_proposals(mut files, bundled_preact(name))
+    let routes = if site { PREACT_ROUTES.clone() } else { "$PREACT_ROUTES$PREACT_HOME" }
+    let view = false
+    for i in 0..files.len() {
+        let path = files[i].path
+        if path == "config/routes.blood" {
+            let start = "    if realtime {"
+            let response = "    if info.name == \"up\""
+            if files[i].content.count(start) != 1 || files[i].content.count(response) != 1 {
+                fail plan_problem(path, "Expected the generated route table")
+            }
+            files[i].content = files[i].content.replace(start, "$routes$start")
+                .replace(response, "    if info.handler == \"frontend_response\" { return frontend_response(info.name, config.frontend) }\n$response")
+        } else if path == "config/app.blood" {
+            let config = "priv struct AppConfig {"
+            files[i].content = files[i].content.replace(config, "$config\n    frontend: Frontend = .{},")
+        } else if path == "main.blood" {
+            let signals = "    let signals = std.sys.Signals.open"
+            let assets = "    config.assets = assets"
+            if files[i].content.count(signals) != 1 || files[i].content.count(assets) != 1 {
+                fail plan_problem(path, "Expected the generated server boot sequence")
+            }
+            files[i].content = files[i].content.replace(signals, "    let frontend = load_frontend()?\n$signals")
+                .replace(assets, "    config.frontend = frontend\n$assets")
+        } else if path == "app/views/pages.blood" || path == "app/views/publication.blood" {
+            if files[i].content.count("</head>") != 1 { fail plan_problem(path, "Expected a generated page head") }
+            files[i].content = files[i].content.replace("</head>", "$PREACT_SCRIPTS</head>")
+            view = true
+        } else if path == "README.md" || path == "AGENTS.md" {
+            files[i].content.push("\n## Preact\n\nThe reading-size button in `public/frontend/application.js` runs alongside the pre-rendered page. Preact 10.29.1 and its MIT notice are in `public/frontend/preact.js`. No npm install or CDN is required. Rebuild static pages or restart the server after editing. Only these two scripts are published.\n")
+        }
+    }
+    if site && !view { fail plan_problem("app/views", "Expected a static page template") }
+}
+
+// Keep scripts separate from untrusted uploads and the asset manifest. Opt in
+// with a generated declaration and publish only its two exact, regular files.
+priv fn stage_frontend(root: str, destination: str) -> Vec<str>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let declaration = "config/frontend.blood"
+    if !inspect_path(root, declaration, false)? ||
+        !manifest_text("$root/$declaration")?.lines().contains("// vamp:frontend preact") { return [] }
+    std.sys.Fs.create_dir("$destination/frontend")?
+    let paths: Vec<str> = []
+    for name in ["preact.js", "application.js"] {
+        let path = "public/frontend/$name"
+        if !inspect_path(root, path, false)? { fail plan_problem(path, "Missing Preact frontend script") }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", 1_048_576)?
+        let script = bytes.to_str() ?? fail plan_problem(path, "Expected UTF-8 JavaScript")
+        if script.trim().is_empty() { fail plan_problem(path, "Empty Preact frontend script") }
+        exclusive("$destination/frontend/$name", script)?
+        paths.push(path)
+    }
+    paths
+}

@@ -1,5 +1,40 @@
 # Generator contracts
 
+## Choose a starter
+
+`vamp new journal` asks for mode, database, frontend and styling in an
+interactive terminal. JSON API asks for a database and skips frontend and styling.
+Four Enters select `--static --hemocortex --wasm --style daisyui`. Choosing
+2 throughout selects `--full-stack --preact --style tailwind` with SQLite.
+See the [project wizard](../README.md#create-an-independent-app) for all choices.
+
+Preview either project from a parent directory with an unused app name.
+
+```sh
+vamp new journal --yes --dry-run --json
+vamp new garden --full-stack --preact --style tailwind --dry-run --json
+```
+
+`--yes` selects all defaults. Explicit template flags bypass the wizard.
+A bare, noninteractive invocation uses `--yes` unless given `--local WEB`,
+which preserves the legacy HTML server profile. Spell out the mode in
+automation. `--static` alone uses fixed pages and `--full-stack` alone
+includes SQLite and the Blood browser package.
+
+In [new.blood](new.blood), `app_sources` starts with the API, fixed site
+or server template. The [Studio blog](../STATIC.md#build-from-hemocortex)
+adds the database adapter and publication files to the server template.
+Its migrations create `studio_assets`, `posts` and the ordered `post_images`
+links. Generation prepares and seeds a private `tmp/development.hcx`.
+
+The frontend step adds the Blood client (`--wasm`) or local Preact scripts
+(`--preact`). A static Blood client also receives `clients/browser/start.js`.
+Use `--no-wasm` for plain HTML and CSS. The optional `--style tailwind`
+step runs last so it can update classes in generated views and controls
+along with the stylesheet recipe and precompiled CSS.
+
+## Resource fields
+
 Pass a resource name in PascalCase followed by ordered `field:type[=value]` arguments.
 For example, `Post title:str body:str published:bool=false` yields a model at
 `app/models/post.blood`, the reader path `/posts` and a false storage default.

@@ -137,6 +137,11 @@ priv fn render_terminal(reply: Reply, color: bool) -> str {
     }
     if !body.data.version.is_empty() { text.push("${tint(color, LILAC, "vamp")} ${tint(color, PINK, body.data.version)}\n") }
     if !body.data.summary.is_empty() { text.push("${body.data.summary}\n") }
+    if body.ok && body.command == "new" && !body.next.is_empty() && body.next[0].starts_with("cd ") {
+        text.push("\n${tint(color, LILAC, "Next steps")}\n")
+        for step in body.next { text.push("  $step\n") }
+        return text
+    }
     if body.data.api is .Some(contract) { text.push("${std.json.encode(contract)}\n") }
     if body.data.database is .Some(report) {
         for row in report.migrations { text.push("${row.id}  ${row.state}  ${row.name}\n") }

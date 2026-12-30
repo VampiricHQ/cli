@@ -29,9 +29,20 @@ priv struct ExampleReceipt { source: ExampleSource, files: Vec<ReleaseFile> }
 @std.Json(deny_unknown_fields)
 priv struct ExampleTargets { development: str, testing: str }
 
+priv const HEMOCORTEX_DEFAULT: str = "// vamp:database-default hemocortex"
+
 priv fn load_example_targets(root: str) -> Option<ExampleTargets>
     needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
     if !std.sys.Fs.exists("$root/$EXAMPLE_RECEIPT")? && !std.sys.Fs.exists("$root/$EXAMPLE_DATABASE")? {
+        if std.sys.Fs.exists("$root/$EXAMPLE_MARKER")? && inspect_path(root, EXAMPLE_MARKER, false)? {
+            let lines = manifest_text("$root/$EXAMPLE_MARKER")?.lines()
+            if lines.contains(HEMOCORTEX_DEFAULT) && !lines.contains("// vamp:database hemocortex") {
+                fail plan_problem(EXAMPLE_MARKER, "The default database requires the Hemocortex provider")
+            }
+            if (lines.contains(PUBLICATION_DATABASE) || lines.contains(HEMOCORTEX_DEFAULT)) && lines.contains("// vamp:database hemocortex") {
+                return .Some(.{ development: "tmp/development.hcx", testing: "tmp/test.hcx" })
+            }
+        }
         return .None
     }
     let invalid = plan_problem(EXAMPLE_DATABASE, "Use distinct development and testing targets under tmp/ ending in .hcx or hc://127.0.0.1:PORT")

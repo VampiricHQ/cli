@@ -11,7 +11,7 @@ priv fn sources(root: str, folder: str, mut names: Vec<str>) needs { std.sys.Fs 
             sources(root, name, mut names)?
         } else if item.kind == .File {
             if !leaf.ends_with(".blood") { continue }
-            if !runtime_file(name) || names.len() >= MAX_FILES - 3 { fail InvalidDistribution {} }
+            if !runtime_file(name) || names.len() >= MAX_FILES - FIXED_FILES { fail InvalidDistribution {} }
             names.push(name)
         } else { fail InvalidDistribution {} }
     }
@@ -21,18 +21,19 @@ priv fn entry(mut writer: tar.Writer, mut out: Vec<u8>, file: Artifact, data: [u
     writer.write_entry(tar.Header { path: file.name.clone(), size: file.size, mode: file.mode }, data, mut out)?
 }
 
-priv fn archive(root: str, version: str, binary: [u8], license: str, guide: str) -> Vec<u8>
+priv fn archive(root: str, version: str, binary: [u8], studio: [u8], license: str, guide: str) -> Vec<u8>
     needs { std.sys.Fs } fails { tar.Error, InvalidDistribution, std.sys.IoError } {
-    if !valid_version(version) || binary.is_empty() || binary.len() > 134_217_728 ||
+    if !valid_version(version) || binary.is_empty() || studio.is_empty() || binary.len() + studio.len() > MAX_EXECUTABLE ||
        license.is_empty() || guide.is_empty() || license.len() + guide.len() > 1_048_576 { fail InvalidDistribution {} }
     let writer = tar.Writer.for_format(.Ustar, tar.Options.extract())
     let out: Vec<u8> = []
     let metadata = Distribution { version: version.clone(), files: [
-        artifact("bin/vamp", binary), artifact("LICENSE", license), artifact("README.md", guide)
+        artifact("bin/vamp", binary), artifact("bin/hc_studio", studio), artifact("LICENSE", license), artifact("README.md", guide)
     ] }
     entry(mut writer, mut out, metadata.files[0], binary)?
-    entry(mut writer, mut out, metadata.files[1], license)?
-    entry(mut writer, mut out, metadata.files[2], guide)?
+    entry(mut writer, mut out, metadata.files[1], studio)?
+    entry(mut writer, mut out, metadata.files[2], license)?
+    entry(mut writer, mut out, metadata.files[3], guide)?
     let names: Vec<str> = []
     sources(root, "web", mut names)?
     sources(root, "server", mut names)?
@@ -50,8 +51,25 @@ priv fn archive(root: str, version: str, binary: [u8], license: str, guide: str)
     out
 }
 
-pub fn pack(root: str, version: str, binary: [u8], license: str, guide: str) -> Vec<u8>
+pub fn pack(root: str, version: str, binary: [u8], studio: [u8], license: str, guide: str) -> Vec<u8>
     needs { std.sys.Fs } fails { InvalidDistribution } {
-    let bytes: Option<Vec<u8>> = try archive(root, version, binary, license, guide)
+    let bytes: Option<Vec<u8>> = try archive(root, version, binary, studio, license, guide)
     bytes ?? fail InvalidDistribution {}
+}
+
+/// Reconstruct the exact verified input for an offline install. Never copy
+/// arbitrary extra files, follow links or accept edited executable bytes.
+pub fn repack(root: str, version: str) -> Vec<u8> needs { std.sys.Fs }
+    fails { InvalidDistribution, std.sys.IoError } {
+    let bad = InvalidDistribution {}
+    let original = std.sys.Fs.read_regular_bounded_nofollow("$root/manifest.json", MAX_MANIFEST)?
+    let manifest = checked_manifest(original.to_str() ?? fail bad)?
+    if manifest.version != version || std.sys.Fs.lstat("$root/bin")?.kind != .Dir { fail bad }
+    let binary = std.sys.Fs.read_regular_bounded_nofollow("$root/bin/vamp", manifest.files[0].size)?
+    let studio = std.sys.Fs.read_regular_bounded_nofollow("$root/bin/hc_studio", manifest.files[1].size)?
+    let license = std.sys.Fs.read_regular_bounded_nofollow("$root/LICENSE", manifest.files[2].size)?
+    let guide = std.sys.Fs.read_regular_bounded_nofollow("$root/README.md", manifest.files[3].size)?
+    let bytes = pack(root, version, binary.view_of(), studio.view_of(), license.to_str() ?? fail bad, guide.to_str() ?? fail bad)?
+    if "${verify(bytes)?}\n" != (original.to_str() ?? fail bad) { fail bad }
+    bytes
 }

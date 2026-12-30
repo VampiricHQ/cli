@@ -1,0 +1,8 @@
+---
+name: vamp-app
+description: Change the __APP__ publication and verify the generated pages.
+---
+
+Read README.md and AGENTS.md. Edit the model for data access and the view for
+presentation. Test publication and withdrawal, inspect the emitted files and
+keep private database contents and credentials out of the build.

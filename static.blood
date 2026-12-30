@@ -70,6 +70,15 @@ workflow. Run `vamp test test/boot_tests.blood` and `vamp build`.
 Publish only `dist/` to a static host such as Cloudflare Pages.
 Rebuild after each edit. Keep hand-written files outside `dist/`.
 
+## Publish from Hemocortex
+
+The starter uses fixed pages. To use a database, add a Hemocortex provider
+and read `std.sys.Env.var("VAMP_DATABASE")` in `config/static.blood`.
+Run `vamp db studio` to edit data, then `vamp build --release --database ADDRESS`
+using its printed `hc://` address. For an offline build, stop Studio and
+pass the existing `.hcx` path instead. Render only published records and
+their public assets. Keep the database and its metadata outside `dist/`.
+
 ## Add server features
 
 `config/routes.blood` already serves the same views. Run `vamp db prepare`
@@ -150,6 +159,10 @@ priv fn site_inventory(root: str, prefix: str, mut inventory: SiteInventory)
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     for entry in std.sys.Fs.list("$root/$prefix")? {
         let path = "$prefix${entry.name}"
+        let lower = entry.name.ascii_lower_str()
+        if lower.ends_with(".hcx") || lower.ends_with(".hcx.head") {
+            fail site_error("dist", "Keep Hemocortex databases and their commit metadata outside public files.")
+        }
         if !safe_relative(path) || entry.name.starts_with(".") || (entry.kind != .Dir && entry.kind != .File) {
             fail site_error("dist", "Use plain public filenames and directories without symlinks.")
         }
@@ -162,6 +175,9 @@ priv fn site_inventory(root: str, prefix: str, mut inventory: SiteInventory)
             inventory.files += 1
             if inventory.files > 25_000 { fail site_error("dist", "Static output exceeds 25000 files.") }
             let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", 209_715_200 - inventory.bytes)?
+            if bytes.len() >= 11 && (std.text.from_utf8_slice(bytes.view_range(0, 11)) ?? "") == "HEMOCORTEX\0" {
+                fail site_error("dist", "A public file contains a Hemocortex journal. Export only published content.")
+            }
             if path == "index.html" && bytes.len() == 0 {
                 fail site_error(STATIC_EXPORTER, "The home page is empty.")
             }
@@ -220,8 +236,34 @@ priv fn publish_site(root: str, stage: str) -> Data needs { std.sys.Fs }
     data
 }
 
-priv fn build_site(app: Project, options: ReportOptions, frozen: bool) -> Reply
+priv fn site_database(root: str, source: Option<str>) -> Option<str>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let .Some(value) = source else { return .None }
+    if value.starts_with("hc://") { return .Some(value.clone()) }
+    let raw = std.path.join(root, value)
+    let path = std.path.normalize(raw)
+    if path.starts_with("$root/dist/") || path.starts_with("$root/tmp/vamp-static/") ||
+       std.sys.Fs.resolve(raw)? != path || !std.sys.Fs.exists(path)? || std.sys.Fs.lstat(path)?.kind != .File {
+        fail site_error(STATIC_EXPORTER, "Choose an existing .hcx file outside dist/ and staging, without symbolic links.")
+    }
+    .Some(path)
+}
+
+// Pass only the requested source to the renderer. The compiler, asset
+// builder and application release process never inherit database settings.
+priv fn site_command(root: str, executable: str, argument: str, database: Option<str>) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = tool_command(root, executable, [argument.clone()])
+    if database is .Some(source) {
+        let env = cmd.env ?? []
+        env.push("VAMP_DATABASE=$source")
+        cmd.env = .Some(env)
+    }
+    cmd
+}
+
+priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: Option<str>) -> Reply
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let database = site_database(app.root, source)?
     if !inspect_path(app.root, "tmp", true)? { std.sys.Fs.create_dir("${app.root}/tmp")? }
     let stage = "${app.root}/tmp/vamp-static"
     std.sys.Fs.create_dir_mode(stage, 448)?
@@ -237,16 +279,50 @@ priv fn build_site(app: Project, options: ReportOptions, frozen: bool) -> Reply
     if config.lines().contains(STATIC_DIRECTORY) {
         // Existing Blood sites can emit binary assets and large documents
         // directly. They share the starter's validation and publication.
-        let render = tool_command(app.root, executable, ["$stage/site"])
+        let render = site_command(app.root, executable, "$stage/site", database)
         render.timeout_ns = 600_000_000_000
         if ToolRunner.run(render)?.status != 0 {
             fail site_error(STATIC_EXPORTER, "The static directory exporter failed. Check the site entry point.")
         }
-    } else { render_site_pages(app, executable, stage)? }
+        if starter_wasm(app.root)? { stage_directory_browser(app, "$stage/site")? }
+    } else { render_site_pages(app, executable, stage, database)? }
+    let _ = stage_frontend(app.root, "$stage/site")?
     success("build", publish_site(app.root, stage)?)
 }
 
-priv fn render_site_pages(app: Project, executable: str, stage: str)
+// Both static profiles publish the same loader. Resolve the fingerprint
+// at build time so the browser needs only the script and Wasm requests.
+priv fn stage_browser_loader(root: str, assets: str, manifest: vamp_web.AssetManifest)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let .Some(module) = manifest.url(vamp_web.CLIENT_ASSET) else { return }
+    // A project generated before the starter host can supply its own loader.
+    if !inspect_path(root, BROWSER_BOOT, false)? { return }
+    let source = asset_text(root, BROWSER_BOOT)?
+    if !source.contains(BROWSER_MODULE) {
+        fail asset_problem(BROWSER_BOOT, "Keep the $BROWSER_MODULE placeholder for the compiled client")
+    }
+    exclusive("$assets/vamp-browser.js", source.replace(BROWSER_MODULE, module))?
+}
+
+priv fn stage_directory_browser(app: Project, site: str)
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let assets = "$site/assets"
+    if !inspect_path(site, "assets", true)? { std.sys.Fs.create_dir(assets)? }
+    let client = compile_client(app)?
+    let emitted = Vec.new<str>()
+    let entry = try {
+        stage_asset(app.root, assets, .None, mut emitted, vamp_web.CLIENT_ASSET, client.view_of())?
+    } catch {
+        vamp_web.AssetError.Declaration | vamp_web.AssetError.Manifest | vamp_web.AssetError.Limit =>
+            fail asset_problem(BROWSER_MANIFEST, "Check the compiled browser module"),
+        _ => ?,
+    }
+    let manifest = vamp_web.AssetManifest { entries: [entry] }
+    exclusive("$assets/manifest.json", "${std.json.encode(manifest)}\n")?
+    stage_browser_loader(app.root, assets, manifest)?
+}
+
+priv fn render_site_pages(app: Project, executable: str, stage: str, database: Option<str>)
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let assets = "$stage/site/assets"
     std.sys.Fs.make_dir_all(assets)?
@@ -262,8 +338,9 @@ priv fn render_site_pages(app: Project, executable: str, stage: str)
         _ => ?,
     }
     exclusive("$assets/manifest.json", "${std.json.encode(manifest)}\n")?
+    stage_browser_loader(app.root, assets, manifest)?
     let css = manifest.url("vamp.css") ?? fail asset_problem(ASSET_DECLARATION, "Missing vamp.css")
-    let rendered = ToolRunner.run(tool_command(app.root, executable, [css]))?
+    let rendered = ToolRunner.run(site_command(app.root, executable, css, database))?
     let invalid = site_error(STATIC_EXPORTER, "Could not render static pages. Check site_pages and render_site_page.")
     if rendered.status != 0 { fail invalid }
     let pages = std.json.decode<Vec<SiteDocument>>(rendered.stdout) ?? fail invalid

@@ -20,6 +20,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             } else { provide { std.tasks.PoolTasks, Progress(width, tool.name) } { execute_tool(tool) } }
         },
         .Server(request) => provide { std.sys.Signals.Live } { run_server(request, plan.json) },
+        .Studio(options) => provide { std.sys.Signals.Live } { run_studio(options, plan.json) },
         .Database(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_database(request) },
         .Assets(request) => provide { ToolRunner.Local } { execute_assets(request) },
         .Credentials(name) => execute_credentials(name),
@@ -29,6 +30,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .Inspect(request) => provide { ToolRunner.Local } { execute_inspect(request) },
         .Expand(request) => provide { ToolRunner.Local } { execute_expand(request) },
         .Add(options) => provide { std.tasks.PoolTasks, Progress(width, "add") } { execute_add(options) },
+        .Install => provide { ToolRunner.Local } { execute_install() },
         .Update(request) => provide { ToolRunner.Local } { execute_update(request) },
         .New(request) => provide { std.tasks.PoolTasks, Progress(width, "new") } { execute_new(request) },
         .Destroy(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_destroy(request) },

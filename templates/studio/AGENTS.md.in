@@ -1,0 +1,13 @@
+# Working on __APP__
+
+Use Blood 0.0.24. Read README.md for the content workflow. The directory
+exporter lives in `config/static.blood`. Query public fields in
+`app/models/publication.blood` and render typed HTML in
+`app/views/publication.blood`. Keep draft text and unreferenced images out
+of the entire build. Add a forward migration for schema changes.
+
+Use `vamp test test/publication_tests.blood`, `vamp check --lint` and
+`vamp test`. Build an isolated fixture with `vamp db prepare --environment test`
+and `vamp db seed --environment test`, then run
+`vamp build --release --database tmp/test.hcx`. The build replaces the
+generated `dist/` tree. Never commit the database, session URL or build tree.

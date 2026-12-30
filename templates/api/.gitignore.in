@@ -11,3 +11,7 @@
 *.sqlite3-*
 *.db
 *.db-*
+// vamp:hemocortex
+*.hcx
+*.hcx.head/
+// vamp:end-provider

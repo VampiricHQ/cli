@@ -1,0 +1,47 @@
+    // vamp:hemocortex
+    if args[0] == "tasks" {
+        if args.len() != 1 { return task_error(2, "usage")? }
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(app_tasks())}\n")?
+        return 0
+    }
+    if args[0] == "jobs" || args[0] == "runner" {
+        let jobs = args[0] == "jobs"
+        if args.len() != (if jobs { 5 } else { 6 }) { return task_error(2, "usage")? }
+        let path = if jobs { args[2] } else { args[3] }
+        provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.SystemProcess, std.sys.Random.Live,
+            // vamp:begin job_providers
+            // vamp:end job_providers
+            std.sys.Signals.Live } {
+            try {
+                if !database_present(path)? { return task_error(1, "prepare")? }
+                if database_provider(path)? == .Sqlite {
+                    provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+                        if jobs { return dispatch_jobs(args)? }
+                        return dispatch_task(args)?
+                    }
+                } else {
+                    provide { vamp_hemocortex.Open(path), ApplicationDatabase } {
+                        if jobs { return dispatch_jobs(args)? }
+                        return dispatch_task(args)?
+                    }
+                }
+            } catch {
+                sql.Error.Usage => return task_error(2, "usage")?,
+                _ => return task_error(1, "database")?,
+            }
+        }
+    }
+    // vamp:otherwise
+    if args[0] == "jobs" {
+        provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live,
+            // vamp:begin job_providers
+            // vamp:end job_providers
+            std.sys.Signals.Live } {
+            return dispatch_jobs(args)?
+        }
+    }
+    if args[0] == "tasks" || args[0] == "runner" {
+        provide { std.sys.SystemFs, std.sys.Clock.Live } { return dispatch_task(args)? }
+    }
+    // vamp:end-provider

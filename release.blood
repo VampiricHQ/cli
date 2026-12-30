@@ -7,6 +7,7 @@ priv const RUNTIME_AMD64: str = "docker.io/library/ubuntu:26.04@sha256:59ece4bf6
 priv struct BuildOptions {
     release: bool = false
     target: Option<str> = .None
+    database: Option<str> = .None
     limit: Option<u64> = .None
     verbose: bool = false
 }
@@ -119,6 +120,9 @@ priv fn package_assets(root: str, payload: str, mut files: Vec<ReleaseFile>, cli
     let published = update_assets(root, false, client)?
     let current = vamp_web.AssetManifest { entries: published.entries.clone() }
     std.sys.Fs.make_dir_all("$payload/public/assets")?
+    for script in stage_frontend(root, "$payload/public")? {
+        files.push(digest_file(payload, script)?)
+    }
     let seen: Vec<str> = []
     for item in current.entries {
         let path = "public/assets/${item.file}"
@@ -136,9 +140,18 @@ priv fn package_assets(root: str, payload: str, mut files: Vec<ReleaseFile>, cli
     version
 }
 
-priv fn release_schema(payload: str, binary: str) -> i64 needs { std.sys.Env, ToolRunner, std.sys.Fs }
+priv fn release_image(binary: str, hemocortex: bool) -> ImagePlan {
+    let plan = ImagePlan { base: RUNTIME_AMD64, entry: "/app/$binary" }
+    if hemocortex {
+        plan.serve = ["server", "--port", "3000", "--database", "/data/production.hcx"]
+        plan.migrate = ["db", "migrate", "--database", "/data/production.hcx"]
+    }
+    plan
+}
+
+priv fn release_schema(payload: str, binary: str, hemocortex: bool = false) -> i64 needs { std.sys.Env, ToolRunner, std.sys.Fs }
     fails { Diagnostic, std.sys.IoError } {
-    let path = "$payload/absent.sqlite3"
+    let path = if hemocortex { "$payload/absent.hcx" } else { "$payload/absent.sqlite3" }
     let command = tool_command(payload, "$payload/$binary", ["db", "status", "--database", path.clone()])
     let output = ToolRunner.run(command)?
     let invalid = release_error("Could not read the release migration registry.")
@@ -215,8 +228,9 @@ priv fn package_release(app: Project, opts: ReportOptions, requested: Option<str
     }
     files.push(digest_file(payload, binary)?)
     let runtime: Option<BundleRuntime> = if requested is .Some { .Some(check_bundle(payload, binary, target)?) } else { .None }
-    let schema = if target == host { release_schema(payload, binary)? } else { declared_schema(sources)? }
-    let image: Option<ImagePlan> = if target == "linux-x64" { .Some(ImagePlan { base: RUNTIME_AMD64, entry: "/app/$binary" }) } else { .None }
+    let hemocortex = app.example_targets is .Some
+    let schema = if target == host { release_schema(payload, binary, hemocortex)? } else { declared_schema(sources)? }
+    let image: Option<ImagePlan> = if target == "linux-x64" { .Some(release_image(binary, hemocortex)) } else { .None }
     let release = Release {
         app: app.name.clone(), version, framework, blood: app.pin.clone(),
         target, assets, schema, files, lock: lock.sha256, revision, runtime, image,

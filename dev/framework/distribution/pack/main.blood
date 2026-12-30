@@ -20,6 +20,8 @@ priv fn package_cli(folder: str) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, vamp_distribution.InvalidDistribution } {
     if !(std.os.target() is .Linux && std.os.host_arch() == .Some(.X86_64)) { fail vamp_distribution.InvalidDistribution {} }
     let root = std.sys.Fs.resolve(".")?
+    let studio_path = std.sys.Env.var("VAMP_HC_STUDIO") ?? "$root/tmp/bin/hc_studio"
+    let studio = std.sys.Fs.read_regular_bounded_nofollow(studio_path, 134_217_728)?
     std.sys.Fs.make_dir_all(folder)?
     let output = std.sys.Fs.resolve(folder)?
     let tmp = std.r#test.TempDir.new_in(output, "build")?
@@ -34,7 +36,7 @@ priv fn package_cli(folder: str) -> str
         let source = std.sys.Fs.read_text("$root/$path/package.blood")?
         if source.count("version: \"$tag\"") != 1 { fail vamp_distribution.InvalidDistribution {} }
     }
-    let bytes = vamp_distribution.pack(root, tag, std.sys.Fs.read(binary)?,
+    let bytes = vamp_distribution.pack(root, tag, std.sys.Fs.read(binary)?, studio.view_of(),
                                        std.sys.Fs.read_text("../LICENSE")?,
                                        std.sys.Fs.read_text("$root/vamp/README.md")?)?
     let checked = vamp_distribution.verify(bytes)?
@@ -71,6 +73,6 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.St
         std.sys.Stdio.write_out_no_sigpipe("$name\n")?
         return 0
     }
-    std.sys.Stdio.write_err_bytes_no_sigpipe("Cannot build local release. Check Linux x64, pinned Blood, package versions and frozen lock.\n")?
+    std.sys.Stdio.write_err_bytes_no_sigpipe("Cannot build local release. Check Linux x64, pinned Blood, package versions, frozen lock and VAMP_HC_STUDIO (default framework/tmp/bin/hc_studio).\n")?
     1
 }

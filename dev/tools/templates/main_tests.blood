@@ -1,5 +1,24 @@
 namespace templates
 
+test "database command partial is resolved once for each API and HTML entry" {
+    let files: Vec<Input> = []
+    let provider: Vec<Input> = []
+    let commands = "// vamp:hemocortex\nstandalone\n// vamp:otherwise\nlocal\n// vamp:end-provider\n"
+    let source = Input { path: "main.blood", text: "before\n    // vamp:database-commands\nafter\n" }
+    variants(mut files, mut provider, [source.clone()], commands)?
+    assert files.len() == 1 && files[0].text == "before\nlocal\nafter\n"
+    assert provider.len() == 1 && provider[0].text == "before\nstandalone\nafter\n"
+    for text in ["missing", "${source.text}${source.text}"] {
+        assert (try variants(mut files, mut provider, [Input { path: "main.blood", text: text.clone() }], commands)) is .Err(_)
+    }
+    for path in ["db/migrations.blood", "config/workers.blood", "config/jobs.blood", "config/tasks.blood"] {
+        assert shared_api(path)
+    }
+    for path in ["main.blood", "config/boot.blood", "config/routes.blood", "app/views/pages.blood", "public/assets/vamp.css"] {
+        assert !shared_api(path)
+    }
+}
+
 test "database variants strip their markers and reject incomplete sections" {
     let input = Input { path: "app.blood", text: "before\n// vamp:hemocortex\nopt-in\n// vamp:otherwise\ndefault\n// vamp:end-provider\nafter\n" }
     assert database_variant(input, true)?.text == "before\nopt-in\nafter\n"

@@ -94,6 +94,7 @@ priv struct ToolRequest {
     name: str
     options: TestOptions
     target: Option<str> = .None
+    database: Option<str> = .None
     package_release: bool = false
     system: bool = false
     browser: bool = false
@@ -126,9 +127,9 @@ priv fn tool_commands() -> Vec<Command> {
             requires_app: true, examples: ["vamp targets --json"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "build", usage: "vamp build [--release [--target linux-x64|linux-arm64]] [--limit N] [--verbose]", description: "Export static pages to dist/, build the application or package a release.",
-            arguments: ["[--release]", "[--target linux-x64|linux-arm64]", "[--limit N]", "[--verbose]"],
-            requires_app: true, mutating: true, examples: ["vamp build"],
+            path: "build", usage: "vamp build [--release [--target linux-x64|linux-arm64]] [--database FILE.hcx|URL] [--limit N] [--verbose]", description: "Export static pages to dist/, build the application or package a release. Only static exporters receive --database as VAMP_DATABASE.",
+            arguments: ["[--release]", "[--target linux-x64|linux-arm64]", "[--database FILE.hcx|hc://127.0.0.1:PORT]", "[--limit N]", "[--verbose]"],
+            requires_app: true, mutating: true, examples: ["vamp build", "vamp build --release --database hc://127.0.0.1:4949"],
         } },
         Command { handler: .Tool, info: CommandInfo {
             path: "test", usage: "vamp test [PATH | --changed [--base REV] | --route METHOD_PATH] [-k TEXT [--exact]] [--parallel N] [--list | --watch] [--fail-fast] [--limit N] [--verbose] | vamp test --failed",
@@ -363,12 +364,13 @@ priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = fal
 /// Explicit builds and CI produce all selected artifacts. Inspector, runner
 /// and database commands can keep using just the native app.
 priv fn build_project(app: Project, options: ReportOptions, frozen: bool = false, release: bool = false,
-                      target: Option<str> = .None) -> Reply
+                      target: Option<str> = .None, database: Option<str> = .None) -> Reply
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     if inspect_path(app.root, STATIC_EXPORTER, false)? {
         if target is .Some { return failure("build", site_error(STATIC_EXPORTER, "Static pages run on any host. Omit --target.")) }
-        return build_site(app, options, frozen || release)?
+        return build_site(app, options, frozen || release, database)?
     }
+    if database is .Some { return failure("build", site_error(STATIC_EXPORTER, "Only static exporters can use --database.")) }
     if release { return release_app(app, options, target) }
     if starter_wasm(app.root)? {
         let client = compile_client(app)?
@@ -435,7 +437,7 @@ priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs
         if tool.name == "ci" { return execute_ci(app, tool.options.parallel ?? 2)? }
         let options = ReportOptions { limit: tool.options.limit, verbose: tool.options.verbose }
         if tool.name == "build" {
-            return build_project(app, options, false, tool.package_release, tool.target)?
+            return build_project(app, options, false, tool.package_release, tool.target, tool.database)?
         }
         if tool.name == "check" { return check_project(app, tool, options)? }
         if tool.options.changed || tool.options.route is .Some { return run_selection(app, tool, options)? }

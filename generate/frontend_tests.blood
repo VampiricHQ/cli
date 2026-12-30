@@ -1,0 +1,63 @@
+namespace vamp
+
+test "Preact enhances both static views and adds a server home only without a static view" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        local_fixture()?
+        for mode in ["--static", "--full-stack"] {
+            for database in [false, true] {
+                let args: Vec<str> = ["new", "blog", mode.clone(), "--preact", "--local", "/source/web"]
+                if database { args.push("--hemocortex") }
+                let .New(profile) = dispatch(args).action else { fail std.NotFound {} }
+                assert profile.preact && !profile.wasm && !profile.tailwind
+                let files = app_sources("/work", profile)?
+                assert upgrade_file(files, "public/frontend/preact.js")?.contains("MIT License")
+                assert upgrade_file(files, "public/frontend/application.js")?.contains("ReadingSize")
+                assert upgrade_file(files, "main.blood")?.contains("let frontend = load_frontend()?")
+                let routes = upgrade_file(files, "config/routes.blood")?
+                assert routes.contains("/frontend/preact.js") && routes.contains("frontend_response")
+                assert routes.contains("name: \"welcome\"") == !profile.static
+                if profile.static {
+                    let path = if database { "app/views/publication.blood" } else { "app/views/pages.blood" }
+                    let view = upgrade_file(files, path)?
+                    assert view.count(PREACT_SCRIPTS) == 1 && !view.contains("vamp-browser.js")
+                }
+            }
+        }
+    }
+}
+
+test "frontend publication requires an opt in and refuses symlinks and unrelated files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.Fs.make_dir_all("/app/public/frontend")?
+        std.sys.Fs.make_dir_all("/out")?
+        assert stage_frontend("/app", "/out")?.is_empty()
+        std.sys.write_text("/app/config/frontend.blood", "// vamp:frontend preact\n")?
+        for name in ["preact.js", "application.js", "local.txt"] {
+            std.sys.write_text("/app/public/frontend/$name", name)?
+        }
+        assert stage_frontend("/app", "/out")?.len() == 2
+        assert std.sys.Fs.read_text("/out/frontend/application.js")? == "application.js"
+        assert !std.sys.Fs.exists("/out/frontend/local.txt")?
+        std.sys.Fs.make_dir_all("/next")?
+        std.sys.Fs.remove("/app/public/frontend/preact.js")?
+        std.sys.Fs.symlink("local.txt", "/app/public/frontend/preact.js")?
+        let invalid: Option<Vec<str>> = try stage_frontend("/app", "/next")
+        assert invalid is .None
+        assert !std.sys.Fs.exists("/next/frontend/preact.js")?
+    }
+}
+
+test "completed setup prints a short next step list while preview and JSON retain the file list" {
+    let changes: Vec<Change> = [Change { operation: "create", path: "garden/main.blood", reason: "new application" }]
+    let reply = success("new", Data { summary: "Created garden", changes })
+    reply.body.next = ["cd garden", "vamp build --release"]
+    let text = render(reply)
+    assert text.contains("Created garden") && text.contains("cd garden") && text.contains("vamp build --release")
+    assert !text.contains("garden/main.blood")
+    reply.json = true
+    assert render(reply).contains("garden/main.blood")
+    reply.json = false
+    reply.body.next = ["vamp help new"]
+    assert render(reply).contains("garden/main.blood")
+}

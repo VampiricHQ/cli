@@ -1,0 +1,9 @@
+namespace __APP__
+
+/// Preserve local edits if the sample data is loaded again.
+priv fn seed_app() -> Vec<sql.Query> {
+    [
+        sql"INSERT INTO posts (id, slug, title, body, published) VALUES (1, 'first-frost', 'First frost', 'Before sunrise the whole garden turned silver. By breakfast only the north side of the fence still held a line of ice.', TRUE) ON CONFLICT DO NOTHING",
+        sql"INSERT INTO posts (id, slug, title, body, published) VALUES (2, 'field-draft', 'Field notes', 'A private draft for tomorrow.', FALSE) ON CONFLICT DO NOTHING"
+    ]
+}

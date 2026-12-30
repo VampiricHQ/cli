@@ -3,6 +3,27 @@
 This application uses Vampiric Web and Blood 0.0.24. Run commands here.
 Start with `vamp check`, `vamp db prepare`, then `vamp server`.
 
+// vamp:hemocortex
+## Hemocortex and Vampiric Studio
+
+Development uses `tmp/development.hcx`. Test commands use `tmp/test.hcx`.
+Run `vamp db prepare` after adding migrations. For an embedded database,
+start `vamp server --workers 2`. Stop it before opening the same file in
+another process.
+
+To edit records while the API is running, start `vamp db studio` first.
+Pass the printed Hemocortex address to every other process. For example,
+if Studio prints port 4949, run the following in another terminal.
+
+```sh
+vamp db status --database hc://127.0.0.1:4949
+vamp server --workers 2 --database hc://127.0.0.1:4949
+```
+
+Keep the private Studio link and the database files local. An explicit
+`--database tmp/other.sqlite3` uses a separate SQLite database.
+
+// vamp:end-provider
 ## Add a JSON resource
 
 ```sh

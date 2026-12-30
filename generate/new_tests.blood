@@ -138,14 +138,59 @@ test "new static preview shares one vendoring plan and includes only the selecte
     }
 }
 
+test "a static Hemocortex site previews a complete publishing app without opening a database" {
+    let .New(request) = dispatch(["new", "myblog", "--static", "--hemocortex", "--no-wasm",
+                                  "--local", "/source/web", "--dry-run"]).action else { fail std.NotFound {} }
+    assert request.static && request.hemocortex && !request.wasm
+    let .New(browser) = dispatch(["new", "myblog", "--static", "--hemocortex", "--wasm"]).action else { fail std.NotFound {} }
+    assert browser.static && browser.hemocortex && browser.wasm
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.NoCompiler } {
+        local_fixture()?
+        let response = create_app("/work", request)
+        assert response.body.ok && response.body == create_app("/work", request).body
+        assert std.sys.Fs.list("/work")?.is_empty()
+        let changes = std.json.encode(response.body.data.changes)
+        assert changes.contains("myblog/tmp/development.hcx")
+        let files = app_sources("/work", request)?
+        let seen = Vec.new<str>()
+        for file in files {
+            assert !seen.contains(file.path) && !file.content.contains("__APP__")
+            seen.push(file.path.clone())
+            if file.path == "config/static.blood" {
+                assert file.content.contains(STATIC_DIRECTORY) && file.content.contains("VAMP_DATABASE")
+                assert file.content.contains("myblog.publish_site")
+            }
+            if file.path == "db/migrations.blood" {
+                assert file.content.contains("create_studio_assets_001()") && file.content.contains("create_posts_002()")
+                assert file.content.contains("create_post_images_003()")
+            }
+            if file.path == "db/seeds.blood" { assert file.content.contains("first-frost") && file.content.contains("field-draft") }
+            if file.path == "config/database.blood" {
+                std.sys.Fs.make_dir_all("/trial/config")?
+                std.sys.write_text("/trial/config/database.blood", file.content)?
+            }
+        }
+        for path in ["config/static.blood", "app/models/publication.blood", "app/views/publication.blood",
+                     "db/migrate/001_create_studio_assets.blood", "db/migrate/002_create_posts.blood",
+                     "db/migrate/003_create_post_images.blood", "test/publication_tests.blood",
+                     "app/assets/vamp.css", "public/assets/vamp.css"] {
+            assert seen.contains(path)
+        }
+        let targets = load_example_targets("/trial") ?? fail std.NotFound {}
+        let db = targets ?? fail std.NotFound {}
+        assert db.development == "tmp/development.hcx" && db.testing == "tmp/test.hcx"
+        assert studio_target("/trial", .None)? == "/trial/tmp/development.hcx"
+    }
+}
+
 test "an explicit full stack opt-in adds provider configuration without editing an existing app" {
     let args: Vec<str> = ["new", "garden", "--full-stack", "--no-wasm", "--hemocortex", "--local", "/source/web", "--dry-run", "--json"]
     let invocation = dispatch(args)
     assert invocation.json
     let .New(request) = invocation.action else { fail std.NotFound {} }
-    for flag in ["--static", "--api"] {
-        assert dispatch(["new", "garden", flag.clone(), "--hemocortex"]).action is .Print(_)
-    }
+    assert dispatch(["new", "garden", "--hemocortex"]).action is .Print(_)
+    let .New(service) = dispatch(["new", "garden", "--api", "--hemocortex"]).action else { fail std.NotFound {} }
+    assert service.api && service.hemocortex && !service.wasm && !service.preact
     provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.NoCompiler } {
         local_fixture()?
         let response = create_app("/work", request)
@@ -178,5 +223,33 @@ test "an endpoint reaches the selected server verbatim only for opted in apps" {
             let invalid = cli.parse<ServerOptions>(["--database", bad.clone()])?
             assert (try server_command(app, invalid)) is .Err(_)
         }
+    }
+}
+
+test "new Hemocortex servers remember their database across CLI commands and releases" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        component_root()?
+        local_fixture()?
+        let path = "/project/config/database.blood"
+        std.sys.write_text(path, "namespace garden\n// vamp:database hemocortex\n")?
+        // A provider in an older project is not a request to switch its data.
+        let old = locate_project("/project")?
+        assert database_path(old, .None, "development")? == "/project/tmp/development.sqlite3"
+        let files = app_sources("/work", NewRequest { app: "garden", local: "/source/web",
+            dry_run: true, hemocortex: true })?
+        std.sys.write_text(path, upgrade_file(files, "config/database.blood")?)?
+        let app = locate_project("/project")?
+        assert database_target(app, .{ environment: "development", database: .None })? == "/project/tmp/development.hcx"
+        assert database_target(app, .{ environment: "test", database: .None })? == "/project/tmp/test.hcx"
+        assert database_path(app, .None, "production")? == "/project/tmp/production.hcx"
+        assert database_path(app, .Some("tmp/manual.sqlite3"), "development")? == "/project/tmp/manual.sqlite3"
+        assert database_path(app, .Some("hc://127.0.0.1:5555"), "development")? == "hc://127.0.0.1:5555"
+        std.sys.Fs.make_dir_all("/project/tmp")?
+        std.sys.write_text("/project/tmp/development.hcx", "")?
+        let command = server_command(app, cli.parse<ServerOptions>([])?)?
+        assert command.args.contains("/project/tmp/development.hcx")
+        let image = release_image("bin/garden", true)
+        assert image.serve.contains("/data/production.hcx") && image.migrate.contains("/data/production.hcx")
+        assert release_image("bin/garden", false).serve.contains("/data/production.sqlite3")
     }
 }

@@ -7,23 +7,23 @@ Use `vamp routes` to see the registered endpoints.
 // vamp:hemocortex
 ## Choose a database
 
-This app includes the experimental Hemocortex adapter. SQLite remains the
-default. Use the same explicit target on each command. For example, after
-generating a resource, try a new embedded database.
+This app uses the experimental Hemocortex adapter. Development opens
+`tmp/development.hcx` and test commands use `tmp/test.hcx`. After generating
+a resource, prepare and run the app with the default embedded database.
 
 ```sh
-vamp db prepare --database tmp/trial.hcx
-vamp db status --database tmp/trial.hcx
-vamp db seed --database tmp/trial.hcx
-vamp server --database tmp/trial.hcx --workers 2
+vamp db prepare
+vamp db status
+vamp db seed
+vamp server --workers 2
 ```
 
 Only `db seed` runs the queries you add to `db/seeds.blood`. Stop the app
 before another process opens the embedded file. For concurrent clients,
-start a compatible Hemocortex server on trusted loopback, then replace
-`tmp/trial.hcx` everywhere with its address, such as `hc://127.0.0.1:4949`.
-The server is unauthenticated. Give it a separate file. Do not expose it
-publicly or reuse a SQLite file.
+run `vamp db studio` and pass its loopback address to each command, for
+example `vamp server --database hc://127.0.0.1:4949 --workers 2`. Keep the
+unauthenticated database on loopback. To try SQLite, use a separate path
+like `--database tmp/trial.sqlite3` consistently from preparation to serving.
 
 Edit `config/database.blood` to review provider selection. Requests use
 `sql.Db` and check the live schema. Only the CLI applies migrations.

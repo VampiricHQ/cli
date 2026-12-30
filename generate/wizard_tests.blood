@@ -13,16 +13,19 @@ test "new uses the configured update source unless the caller requests a differe
 test "new prompts only for interactive choices and treats EOF as cancellation" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
-        std.sys.Stdio.Capture.feed_text("unknown\n2\n\n\n\n3\n")
+        std.sys.Stdio.Capture.feed_text("unknown\n\n\n\n\n2\n2\n2\n2\n3\n\napi\nsqlite\n")
         let args: Vec<str> = ["new", "field_notes", "--local", "/source/web"]
         let .New(site) = startup(args).action else { fail std.NotFound {} }
-        assert site.static && !site.api && !site.wasm
+        assert site.static && !site.api && site.hemocortex && site.wasm && !site.preact && !site.tailwind
         let .New(app) = startup(args).action else { fail std.NotFound {} }
-        assert !app.static && !app.api && app.wasm
+        assert !app.static && !app.api && !app.hemocortex && app.preact && !app.wasm && app.tailwind
         let .New(service) = startup(args).action else { fail std.NotFound {} }
-        assert !service.static && service.api && !service.wasm
+        assert !service.static && service.api && service.hemocortex && !service.wasm
+        let .New(sqlite) = startup(args).action else { fail std.NotFound {} }
+        assert sqlite.api && !sqlite.hemocortex && !sqlite.wasm && !sqlite.preact
         let .Print(cancel) = startup(args).action else { fail std.NotFound {} }
         assert !cancel.body.ok && std.sys.Stdio.Capture.stdout_text()?.contains("WebAssembly")
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("daisyUI (Tailwind)")
     }
 }
 
@@ -42,9 +45,42 @@ test "automation has explicit modes, deterministic defaults and silent stdin" {
         assert std.sys.Stdio.Capture.stdin_left() == 2 && std.sys.Stdio.Capture.stdout_text()? == ""
     }
     for pair in [["--api", "--static"], ["--api", "--wasm"], ["--api", "--full-stack"],
-                 ["--static", "--full-stack"], ["--wasm", "--no-wasm"]] {
+                 ["--static", "--full-stack"], ["--wasm", "--no-wasm"], ["--api", "--preact"],
+                 ["--wasm", "--preact"], ["--no-wasm", "--preact"], ["--yes", "--static"]] {
         let plan = dispatch(["new", "garden", pair[0].clone(), pair[1].clone(), "--json"])
         let .Print(problem) = plan.action else { fail std.NotFound {} }
         assert !problem.body.ok && plan.json
+    }
+}
+
+test "new default profile works unattended and never consumes CI input" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("2\n")
+        std.sys.Env.Test.set("VAMP_WEB", "/source/web")
+        std.sys.Env.Test.set("CI", "1")
+        let cases: Vec<Vec<str>> = [["new", "blog"], ["new", "blog", "--yes"], ["new", "blog", "--dry-run", "--json"]]
+        for args in cases {
+            let .New(site) = startup(args).action else { fail std.NotFound {} }
+            assert site.hemocortex && site.static && site.wasm && !site.tailwind && !site.preact
+        }
+        assert std.sys.Stdio.Capture.stdin_left() == 2 && std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "new offers typed choices with retry and treats a partial line as cancellation" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("static\nunsupported\nnone\nother\nhtml\nnone\ntailwind\nserver\ny\nwasm\ndaisyui\n1\n\n2\n1")
+        let args: Vec<str> = ["new", "notes", "--local", "/source/web"]
+        let .New(site) = startup(args).action else { fail std.NotFound {} }
+        assert site.static && !site.api && !site.hemocortex && !site.wasm && !site.preact && site.tailwind
+        let .New(server) = startup(args).action else { fail std.NotFound {} }
+        assert !server.static && !server.api && server.hemocortex && server.wasm && !server.tailwind
+        let .Print(cancel) = startup(args).action else { fail std.NotFound {} }
+        assert !cancel.body.ok
+    }
+    for args in [["--static", "--style", "unknown"], ["--api", "--style", "tailwind"]] {
+        assert dispatch(["new", "notes", args[0].clone(), args[1].clone(), args[2].clone()]).action is .Print
     }
 }

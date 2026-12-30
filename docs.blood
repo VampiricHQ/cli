@@ -48,8 +48,8 @@ priv fn recipes() -> Vec<Recipe> {
             example: "vamp generate engine Reports --dry-run --json",
             related: ["vamp context --route 'GET /reports'", "vamp test app/engines/reports/engine_tests.blood"] },
         Recipe { name: "upgrade", command: "update",
-            summary: "On Linux x64, vamp update downloads the latest GitHub release with curl, verifies it and saves the previous launcher. In a generated app it also refreshes the runtime and applies template 1 to 2 changes after frozen checks, tests and a release build. Back up the app first. Use --cli-only to skip the app, --offline for the installed runtime or --local WEB for a checkout.",
-            example: "vamp update --dry-run --json", related: ["vamp update", "vamp doctor", "vamp db status"] },
+            summary: "Run vamp web update to update just the project runtime, or vamp web update --dry-run to preview it. On Linux x64, vamp update downloads the latest GitHub release with curl, verifies it and saves the previous launcher. In a generated app it also refreshes the runtime and applies template 1 to 2 changes after frozen checks, tests and a release build. Back up the app first. Use --cli-only to skip the app, --offline for the installed runtime or --local WEB for a checkout.",
+            example: "vamp update --dry-run --json", related: ["vamp update", "vamp web update", "vamp doctor", "vamp db status"] },
         Recipe { name: "compatibility", command: "doctor", summary: compatibility_summary(), example: "vamp doctor --json" },
         Recipe { name: "templates", command: "generate view",
             summary: "Set lib/templates/vamp/reader.index.json to {\"version\":1,\"heading\":\"All {{plural}}\"}. Use app, record, singular or plural inside double braces. Preview reader_template before applying. Restore the recorded template to replay a receipt.",
@@ -70,13 +70,13 @@ priv fn recipes() -> Vec<Recipe> {
             summary: "Keep visible_posts_scope in app/models/post.blood shared. A draft must be absent from the list and return 404 by ID. If VAMP_REQUEST_STATUS persists, test both routes before editing app/controllers/posts.blood.",
             example: "vamp context Post --json", related: ["vamp test test/posts_tests.blood", "vamp docs reader"] },
         Recipe { name: "static", command: "new",
-            summary: "Set VAMP_WEB to the local framework/web directory. Edit site_pages and render_site_page in app/views/pages.blood. Run vamp build and deploy only dist/. Remove config/static.blood to build a server with the same views. Add --wasm at creation for a Blood browser module.",
-            example: "vamp new coast --static", related: ["vamp build --release", "vamp doctor --browser", "vamp docs seo"] },
+            summary: "Run vamp new coast and accept four defaults for a static Hemocortex blog, Blood WASM and daisyUI (Tailwind). Use --yes to skip prompts. Edit published posts and their images with vamp db studio. Close Studio before a file build or pass its live address with --database. Deploy only dist/. For pages in code, use --static and edit app/views/pages.blood. Remove config/static.blood in that starter to serve the same views. Choose --preact or --no-wasm and --style tailwind for alternatives.",
+            example: "vamp new coast --yes", related: ["vamp db studio", "vamp build --release", "vamp doctor --browser", "vamp docs seo"] },
         Recipe { name: "postgres", command: "add",
             summary: "Use Blood's sql.pg driver. Preview the workspace grant, manifest, lock and app/services/vamp_postgres.blood. Bind sql.pg.Open(pool) and verify the database hostname and CA. Existing SQLite migrations and data stay in place.",
             example: "vamp add postgres --dry-run --json", related: ["vamp docs databases", "vamp check", "vamp test"] },
         Recipe { name: "databases", command: "add",
-            summary: "SQLite is the default. Try the experimental vamp_hemocortex provider with a separate .hcx file or loopback server. Use Blood sql.pg for PostgreSQL, vamp_mysql for prepared sql.Db calls and vamp_mongodb for keyed documents. An adapter install never converts existing SQLite data or migrations. For blobs keep authorization in the app and bind the S3 provider in a worker.",
+            summary: "The wizard defaults to Hemocortex via vamp_hemocortex with a separate .hcx file or loopback server. Explicit --full-stack and --api use SQLite unless you add --hemocortex. Use Blood sql.pg for PostgreSQL, vamp_mysql for prepared sql.Db calls and vamp_mongodb for keyed documents. An adapter install never converts existing SQLite data or migrations. For blobs keep authorization in the app and bind the S3 provider in a worker.",
             example: "vamp add mysql --dry-run --json", related: ["vamp docs hemocortex", "vamp docs postgres", "vamp docs sqlite", "vamp docs mongodb", "vamp docs s3"] },
         Recipe { name: "testing", command: "test",
             summary: "Run vamp test once or add --watch to rerun on saves. Select a file, use -k for a name, or copy a full name from --list into -k with --exact. Use --fail-fast to stop a run at the first failure. Press Ctrl-C between runs for the last result.",
@@ -125,6 +125,10 @@ priv fn doc_index(commands: Vec<CommandInfo>, extra: Vec<Recipe>) -> Vec<DocTopi
         names.push(path.clone())
         let example = command.examples.get(0) ?? "vamp help $path"
         let page = DocTopic { name: path.clone(), version: version.clone(), summary: command.description.clone(), example }
+        if path == "db studio" {
+            page.summary = "Vampiric Studio comes with the complete Vamp bundle. Run ./bin/vamp install once after extraction. Open the example's development database or tmp/development.hcx. Use --database FILE.hcx or attach to a running server with --database hc://127.0.0.1:PORT. Keep the private browser link and both ports on your machine. Press Ctrl+C to stop Studio."
+            page.related = ["vamp help db studio", "vamp docs hemocortex", "vamp docs db prepare"]
+        }
         if path == "generate channel" {
             page.summary = "Generate authentication first. Review app/channels/posts.blood before granting owner access. The native fixture requires experimental mode. Reconnect by fetching the current reader again. No public socket or browser binding."
             page.related = ["vamp test test/posts_channel_tests.blood", "vamp docs generate authentication", "vamp docs generate stream"]

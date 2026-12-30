@@ -1,0 +1,8 @@
+namespace __APP__
+
+priv fn create_studio_assets_001() -> sql.Migration {
+    sql.Migration {
+        version: 1, name: "create_studio_assets",
+        up: "CREATE TABLE IF NOT EXISTS studio_assets (id TEXT PRIMARY KEY, name TEXT NOT NULL, mime TEXT NOT NULL, bytes BLOB NOT NULL)"
+    }
+}

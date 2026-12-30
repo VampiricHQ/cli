@@ -1,0 +1,123 @@
+namespace vamp
+
+// Transform only new project proposals. Runtime modules keep their public class
+// hooks, so vendored Web updates and later scaffold generation stay independent.
+priv fn install_tailwind(mut files: Vec<Proposal>) fails { Diagnostic } {
+    let source = false
+    let output = false
+    for i in 0..files.len() {
+        let path = files[i].path
+        if path == "app/assets/vamp.css" || path == "public/assets/vamp.css" {
+            let recipe = path == "app/assets/vamp.css"
+            let css = if recipe { TAILWIND_RECIPE.clone() } else { TAILWIND_COMPILED.clone() }
+            if files[i].content.contains(static_styles()) { css.push("\n${static_styles()}\n") }
+            files[i].content = move css
+            if recipe { source = true } else { output = true }
+        } else if path == "app/views/pages.blood" {
+            files[i].content = files[i].content.replace(" data-theme=\"light\"", "")
+        } else if path == "app/views/publication.blood" || path == "config/routes.blood" {
+            files[i].content = files[i].content.replace("class=\"link ", "class=\"underline ")
+                .replace("class=\"link\"", "class=\"underline\"")
+        } else if path == "public/frontend/application.js" {
+            files[i].content = files[i].content.replace("btn btn-ghost",
+                "inline-flex items-center rounded-lg px-4 py-2 font-semibold cursor-pointer hover:bg-slate-200 dark:hover:bg-slate-700")
+        } else if path == "README.md" || path == "AGENTS.md" || path.ends_with("/SKILL.md") {
+            files[i].content = files[i].content.replace("Tailwind CSS and daisyUI", "Tailwind CSS")
+                .replace("Tailwind and daisyUI", "Tailwind CSS")
+            if path == "README.md" { files[i].content.push(TAILWIND_GUIDE) }
+        }
+    }
+    if !source || !output { fail plan_problem("app/assets/vamp.css", "Choose a starter with HTML and a stylesheet") }
+}
+
+priv const TAILWIND_GUIDE: str = r#"
+## Tailwind CSS
+
+The starter ships a compiled Tailwind CSS 4.3.5 stylesheet. The app can build
+offline without a CSS compiler. Edit `app/assets/vamp.css` for lasting changes.
+It includes the classes used by generated forms and the Web runtime.
+To pick up new utilities, use the standalone Tailwind CLI from the app root.
+
+```sh
+tailwindcss -i app/assets/vamp.css -o public/assets/vamp.css --minify
+vamp build
+```
+"#
+
+// Regenerate the compiled constant below with the exact recipe in an empty
+// app using @tailwindcss/cli 4.3.5 and the command from TAILWIND_GUIDE.
+priv const TAILWIND_RECIPE: str = r##"@import "tailwindcss" source(none);
+@source "../views/**/*.blood";
+@source "../../public/frontend/**/*.js";
+
+/* Include utilities supplied by the runtime and later scaffold generators. */
+@source inline("mx-auto max-w-2xl px-5 py-10 sm:px-8 sm:py-16 border-b border-t pb-5 text-sm font-semibold tracking-widest uppercase mt-8 mt-6 mt-3 mb-6 wrap-anywhere whitespace-pre-wrap min-w-0 font-serif text-xl text-4xl tracking-tight leading-tight leading-relaxed underline underline-offset-4 sm:text-2xl px-0 py-5 w-full flex flex-wrap gap-3 sm:gap-4 hidden");
+@source inline("inline-flex items-center rounded-lg px-4 py-2 cursor-pointer hover:bg-slate-200 dark:hover:bg-slate-700");
+
+/* Framework form and list views share these hooks with generated resources.
+   Define them locally so a new scaffold works before the next CSS build. */
+@layer base {
+  body:has(> .max-w-2xl) { @apply bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100; }
+  :focus-visible { @apply outline-2 outline-offset-4 outline-indigo-500; }
+  input[type="checkbox"] { @apply size-4 accent-indigo-600; }
+}
+@layer components {
+  .list-row { @apply border-b border-slate-200 dark:border-slate-700; }
+  .link { @apply underline underline-offset-4 hover:decoration-2; }
+  .fieldset { @apply grid gap-3; }
+  .fieldset-legend { @apply mb-3 font-semibold; }
+  .input, .textarea { @apply rounded-md border border-slate-400 bg-transparent px-3 py-2; }
+  [aria-invalid="true"] { @apply border-red-600; }
+  .btn { @apply inline-flex items-center rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white cursor-pointer hover:bg-indigo-700; }
+  .btn-error { @apply bg-red-700 hover:bg-red-800; }
+  .text-error { @apply text-red-700 dark:text-red-300; }
+  .border-base-300 { @apply border-slate-200 dark:border-slate-700; }
+  .text-base-content\/70 { @apply text-slate-600 dark:text-slate-300; }
+}
+
+/*! MIT License
+Tailwind CSS · Copyright (c) Tailwind Labs, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+"##
+
+priv const TAILWIND_COMPILED: str = r##"/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */
+/*! MIT License
+Tailwind CSS · Copyright (c) Tailwind Labs, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+@layer properties{@supports (((-webkit-hyphens:none)) and (not (margin-trim:block))) or ((-moz-orient:inline) and (not (color:rgb(from red r g b)))){*,:before,:after,::backdrop{--tw-border-style:solid;--tw-leading:initial;--tw-font-weight:initial;--tw-tracking:initial;--tw-outline-style:solid}}}@layer theme{:root,:host{--font-sans:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";--font-serif:ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;--font-mono:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;--color-red-300:oklch(80.8% .114 19.571);--color-red-600:oklch(57.7% .245 27.325);--color-red-700:oklch(50.5% .213 27.518);--color-red-800:oklch(44.4% .177 26.899);--color-indigo-500:oklch(58.5% .233 277.117);--color-indigo-600:oklch(51.1% .262 276.966);--color-indigo-700:oklch(45.7% .24 277.023);--color-slate-100:oklch(96.8% .007 247.896);--color-slate-200:oklch(92.9% .013 255.508);--color-slate-300:oklch(86.9% .022 252.894);--color-slate-400:oklch(70.4% .04 256.788);--color-slate-600:oklch(44.6% .043 257.281);--color-slate-700:oklch(37.2% .044 257.287);--color-slate-900:oklch(20.8% .042 265.755);--color-slate-950:oklch(12.9% .042 264.695);--color-white:#fff;--spacing:.25rem;--container-2xl:42rem;--text-sm:.875rem;--text-sm--line-height:calc(1.25 / .875);--text-xl:1.25rem;--text-xl--line-height:calc(1.75 / 1.25);--text-2xl:1.5rem;--text-2xl--line-height:calc(2 / 1.5);--text-4xl:2.25rem;--text-4xl--line-height:calc(2.5 / 2.25);--font-weight-semibold:600;--tracking-tight:-.025em;--tracking-widest:.1em;--leading-tight:1.25;--leading-relaxed:1.625;--radius-md:.375rem;--radius-lg:.5rem;--default-font-family:var(--font-sans);--default-mono-font-family:var(--font-mono)}}@layer base{*,:after,:before,::backdrop{box-sizing:border-box;border:0 solid;margin:0;padding:0}::file-selector-button{box-sizing:border-box;border:0 solid;margin:0;padding:0}html,:host{-webkit-text-size-adjust:100%;tab-size:4;line-height:1.5;font-family:var(--default-font-family,-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji");font-feature-settings:var(--default-font-feature-settings,normal);font-variation-settings:var(--default-font-variation-settings,normal);-webkit-tap-highlight-color:transparent}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;-webkit-text-decoration:inherit;-webkit-text-decoration:inherit;-webkit-text-decoration:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,samp,pre{font-family:var(--default-mono-font-family,ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);font-feature-settings:var(--default-mono-font-feature-settings,normal);font-variation-settings:var(--default-mono-font-variation-settings,normal);font-size:1em}small{font-size:80%}sub,sup{vertical-align:baseline;font-size:75%;line-height:0;position:relative}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}:-moz-focusring:where(:not(iframe)){outline:auto}progress{vertical-align:baseline}summary{display:list-item}ol,ul,menu{list-style:none}img,svg,video,canvas,audio,iframe,embed,object{vertical-align:middle;display:block}img,video{max-width:100%;height:auto}button,input,select,optgroup,textarea{font:inherit;font-feature-settings:inherit;font-variation-settings:inherit;letter-spacing:inherit;color:inherit;opacity:1;background-color:#0000;border-radius:0}::file-selector-button{font:inherit;font-feature-settings:inherit;font-variation-settings:inherit;letter-spacing:inherit;color:inherit;opacity:1;background-color:#0000;border-radius:0}:where(select:is([multiple],[size])) optgroup{font-weight:bolder}:where(select:is([multiple],[size])) optgroup option{padding-inline-start:20px}::file-selector-button{margin-inline-end:4px}::placeholder{opacity:1}@supports (not ((-webkit-appearance:-apple-pay-button))) or (contain-intrinsic-size:1px){::placeholder{color:currentColor}@supports (color:color-mix(in lab, red, red)){::placeholder{color:color-mix(in oklab, currentcolor 50%, transparent)}}}textarea{resize:vertical}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-date-and-time-value{min-height:1lh;text-align:inherit}::-webkit-datetime-edit{display:inline-flex}::-webkit-datetime-edit-fields-wrapper{padding:0}::-webkit-datetime-edit{padding-block:0}::-webkit-datetime-edit-year-field{padding-block:0}::-webkit-datetime-edit-month-field{padding-block:0}::-webkit-datetime-edit-day-field{padding-block:0}::-webkit-datetime-edit-hour-field{padding-block:0}::-webkit-datetime-edit-minute-field{padding-block:0}::-webkit-datetime-edit-second-field{padding-block:0}::-webkit-datetime-edit-millisecond-field{padding-block:0}::-webkit-datetime-edit-meridiem-field{padding-block:0}::-webkit-calendar-picker-indicator{line-height:1}:-moz-ui-invalid{box-shadow:none}button,input:where([type=button],[type=reset],[type=submit]){appearance:button}::file-selector-button{appearance:button}::-webkit-inner-spin-button{height:auto}::-webkit-outer-spin-button{height:auto}[hidden]:where(:not([hidden=until-found])){display:none!important}body:has(>.max-w-2xl){background-color:var(--color-white);color:var(--color-slate-900)}@media (prefers-color-scheme:dark){body:has(>.max-w-2xl){background-color:var(--color-slate-950);color:var(--color-slate-100)}}:focus-visible{outline-style:var(--tw-outline-style);outline-offset:4px;outline-width:2px;outline-color:var(--color-indigo-500)}input[type=checkbox]{width:calc(var(--spacing) * 4);height:calc(var(--spacing) * 4);accent-color:var(--color-indigo-600)}}@layer components{.list-row{border-bottom-style:var(--tw-border-style);border-bottom-width:1px;border-color:var(--color-slate-200)}@media (prefers-color-scheme:dark){.list-row{border-color:var(--color-slate-700)}}.link{text-underline-offset:4px;text-decoration-line:underline}@media (hover:hover){.link:hover{text-decoration-thickness:2px}}.fieldset{gap:calc(var(--spacing) * 3);display:grid}.fieldset-legend{margin-bottom:calc(var(--spacing) * 3);--tw-font-weight:var(--font-weight-semibold);font-weight:var(--font-weight-semibold)}.input,.textarea{border-radius:var(--radius-md);border-style:var(--tw-border-style);border-width:1px;border-color:var(--color-slate-400);padding-inline:calc(var(--spacing) * 3);padding-block:calc(var(--spacing) * 2);background-color:#0000}[aria-invalid=true]{border-color:var(--color-red-600)}.btn{cursor:pointer;border-radius:var(--radius-lg);background-color:var(--color-indigo-600);padding-inline:calc(var(--spacing) * 4);padding-block:calc(var(--spacing) * 2);--tw-font-weight:var(--font-weight-semibold);font-weight:var(--font-weight-semibold);color:var(--color-white);align-items:center;display:inline-flex}@media (hover:hover){.btn:hover{background-color:var(--color-indigo-700)}}.btn-error{background-color:var(--color-red-700)}@media (hover:hover){.btn-error:hover{background-color:var(--color-red-800)}}.text-error{color:var(--color-red-700)}@media (prefers-color-scheme:dark){.text-error{color:var(--color-red-300)}}.border-base-300{border-color:var(--color-slate-200)}@media (prefers-color-scheme:dark){.border-base-300{border-color:var(--color-slate-700)}}.text-base-content\/70{color:var(--color-slate-600)}@media (prefers-color-scheme:dark){.text-base-content\/70{color:var(--color-slate-300)}}}@layer utilities{.mx-auto{margin-inline:auto}.mt-3{margin-top:calc(var(--spacing) * 3)}.mt-6{margin-top:calc(var(--spacing) * 6)}.mt-8{margin-top:calc(var(--spacing) * 8)}.mb-6{margin-bottom:calc(var(--spacing) * 6)}.flex{display:flex}.hidden{display:none}.inline-flex{display:inline-flex}.w-full{width:100%}.max-w-2xl{max-width:var(--container-2xl)}.min-w-0{min-width:0}.cursor-pointer{cursor:pointer}.flex-wrap{flex-wrap:wrap}.items-center{align-items:center}.gap-3{gap:calc(var(--spacing) * 3)}.rounded-lg{border-radius:var(--radius-lg)}.border-t{border-top-style:var(--tw-border-style);border-top-width:1px}.border-b{border-bottom-style:var(--tw-border-style);border-bottom-width:1px}.px-0{padding-inline:0}.px-4{padding-inline:calc(var(--spacing) * 4)}.px-5{padding-inline:calc(var(--spacing) * 5)}.py-2{padding-block:calc(var(--spacing) * 2)}.py-5{padding-block:calc(var(--spacing) * 5)}.py-10{padding-block:calc(var(--spacing) * 10)}.pb-5{padding-bottom:calc(var(--spacing) * 5)}.font-serif{font-family:var(--font-serif)}.text-4xl{font-size:var(--text-4xl);line-height:var(--tw-leading,var(--text-4xl--line-height))}.text-sm{font-size:var(--text-sm);line-height:var(--tw-leading,var(--text-sm--line-height))}.text-xl{font-size:var(--text-xl);line-height:var(--tw-leading,var(--text-xl--line-height))}.leading-relaxed{--tw-leading:var(--leading-relaxed);line-height:var(--leading-relaxed)}.leading-tight{--tw-leading:var(--leading-tight);line-height:var(--leading-tight)}.font-semibold{--tw-font-weight:var(--font-weight-semibold);font-weight:var(--font-weight-semibold)}.tracking-tight{--tw-tracking:var(--tracking-tight);letter-spacing:var(--tracking-tight)}.tracking-widest{--tw-tracking:var(--tracking-widest);letter-spacing:var(--tracking-widest)}.wrap-anywhere{overflow-wrap:anywhere}.whitespace-pre-wrap{white-space:pre-wrap}.uppercase{text-transform:uppercase}.underline{text-decoration-line:underline}.underline-offset-4{text-underline-offset:4px}@media (hover:hover){.hover\:bg-slate-200:hover{background-color:var(--color-slate-200)}}@media (min-width:40rem){.sm\:gap-4{gap:calc(var(--spacing) * 4)}.sm\:px-8{padding-inline:calc(var(--spacing) * 8)}.sm\:py-16{padding-block:calc(var(--spacing) * 16)}.sm\:text-2xl{font-size:var(--text-2xl);line-height:var(--tw-leading,var(--text-2xl--line-height))}}@media (prefers-color-scheme:dark){@media (hover:hover){.dark\:hover\:bg-slate-700:hover{background-color:var(--color-slate-700)}}}}@property --tw-border-style{syntax:"*";inherits:false;initial-value:solid}@property --tw-leading{syntax:"*";inherits:false}@property --tw-font-weight{syntax:"*";inherits:false}@property --tw-tracking{syntax:"*";inherits:false}@property --tw-outline-style{syntax:"*";inherits:false;initial-value:solid}"##

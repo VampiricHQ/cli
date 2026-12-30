@@ -1,6 +1,45 @@
 namespace vamp
 
 priv const BROWSER_MANIFEST: str = "clients/browser/package.blood"
+priv const BROWSER_BOOT: str = "clients/browser/start.js"
+priv const BROWSER_MODULE: str = "__VAMP_MODULE_URL__"
+
+// Minimal host for the isolated Blood ABI. Pages stay readable if scripting,
+// the module request or WebAssembly is unavailable in the browser.
+priv const BROWSER_LOADER: str = r#"// Vamp substitutes the verified module URL at build time.
+(async () => {
+  const root = document.documentElement
+  try {
+    const response = await fetch("__VAMP_MODULE_URL__", { credentials: "omit" })
+    if (!response.ok) throw new Error("Browser module unavailable")
+    const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {})
+    const api = instance.exports
+    api.__wasm_call_ctors()
+    if (api.vamp_client_abi_v1() !== 1) throw new Error("Unsupported Blood client")
+    const encoder = new TextEncoder()
+    function titleStatus(value) {
+      if (typeof value !== "string") throw new TypeError("Expected text")
+      if (value.length > 1024) return 4
+      const data = encoder.encode(value)
+      if (!data.length) return api.vamp_title_utf8_v1(0, 0)
+      if (data.length > 1024) return 4
+      const ptr = api.blood_alloc(data.length, 16) >>> 0
+      if (!ptr) throw new Error("Blood client allocation failed")
+      try {
+        new Uint8Array(api.memory.buffer, ptr, data.length).set(data)
+        return api.vamp_title_utf8_v1(ptr, data.length)
+      } finally {
+        api.blood_free(ptr, data.length)
+      }
+    }
+    window.VampBrowser = Object.freeze({ titleStatus })
+    root.dataset.vampWasm = "ready"
+    window.dispatchEvent(new CustomEvent("vamp:ready", { detail: window.VampBrowser }))
+  } catch {
+    root.dataset.vampWasm = "unavailable"
+  }
+})()
+"#
 
 priv const BROWSER_PACKAGE: str = """
     Package {
@@ -14,6 +53,24 @@ priv const BROWSER_PACKAGE: str = """
     """
 
 priv fn add_browser_starter(mut files: Vec<Proposal>) {
+    let site = false
+    let script = r#"<script defer src="/assets/vamp-browser.js"></script>"#
+    for i in 0..files.len() {
+        if files[i].path == "app/views/pages.blood" {
+            // Server previews reuse this view but do not serve the dist/ bundle.
+            let tag = "let browser = if exported {\n        html.strict\"\"\"\n            $script\n            \"\"\"?\n    } else { html.Html.concat([]) }"
+            files[i].content = files[i].content.replace("stylesheet: str)", "stylesheet: str, exported: bool = false)")
+                .replace("let css = ", "$tag\n    let css = ")
+                .replace("</head>", r#"$browser</head>"#)
+            site = true
+        } else if files[i].path == STATIC_EXPORTER {
+            files[i].content = files[i].content.replace("render_site_page(page, args[0])", "render_site_page(page, args[0], true)")
+        } else if files[i].path == "app/views/publication.blood" {
+            files[i].content = files[i].content.replace("</head>", "$script</head>")
+            site = true
+        }
+    }
+    if site { files.push(Proposal { path: BROWSER_BOOT, content: BROWSER_LOADER }) }
     files.push(Proposal { path: BROWSER_MANIFEST, content: BROWSER_PACKAGE })
     files.push(Proposal { path: "clients/browser/main.blood", content: r#"namespace vamp_client
 // vamp:browser v1
@@ -40,7 +97,11 @@ test "browser rule distinguishes blank input and valid UTF-8" {
 "# })
     for i in 0..files.len() {
         if files[i].path == "README.md" || files[i].path == "AGENTS.md" {
-            files[i].content.push("\n## Browser module\n\nRun `vamp doctor --browser` and `vamp assets build --wasm`. The isolated title hint lives in `clients/browser/main.blood`. Run `blood test clients/browser`. Registered editor behaviors take precedence over this example. Keep server validation authoritative.\n")
+            if site {
+                files[i].content.push("\n## Browser module\n\nUse `vamp doctor --browser`, `blood test clients/browser` and `vamp build --release`. The page loads `clients/browser/start.js` as `/assets/vamp-browser.js`. It starts the compiled Blood module, exposes `window.VampBrowser.titleStatus(text)` and emits `vamp:ready` on window. The default hint returns 0 for a title, 1 for blank text and 4 above 1,024 UTF-8 bytes. Edit the rule in `clients/browser/main.blood`. Serve `dist/` over HTTP to test it.\n")
+            } else {
+                files[i].content.push("\n## Browser module\n\nRun `vamp doctor --browser` and `vamp assets build --wasm`. The isolated title hint lives in `clients/browser/main.blood`. Run `blood test clients/browser`. Registered editor behaviors take precedence over this example. Keep server validation authoritative.\n")
+            }
         }
     }
 }

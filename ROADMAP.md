@@ -2,9 +2,11 @@
 
 We want Vamp CLI to be **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. The CLI has its own releases and brings Blood toolchains, project creation, tests, builds and deployment together under `vamp`. [Vampiric Web](https://github.com/VampiricHQ/web) is the framework for web apps. A Blood library should be able to use the toolchain manager without installing Web or signing into Cloud.
 
-## Available in 0.0.2
+## Available in 0.0.3
 
 - Create, run, test and package Vampiric Web projects. Install extensions and try the Hemocortex example apps.
+- Run `vamp new NAME` for guided setup, `vamp db studio` for local editing and `vamp web update` to upgrade project libraries.
+- Build a static publication from Hemocortex or run a full-stack server or JSON API. Choose Blood WASM, Preact or plain HTML and CSS for browser projects.
 - Discover commands with `vamp help`, `vamp commands --json` and offline `vamp docs`.
 - Inspect planned workflows with `vamp blood` and `vamp cloud`. Preview actions return `VAMP_COMING_SOON` and exit 1. They never change files, credentials or infrastructure.
 
@@ -15,9 +17,9 @@ We want Vamp CLI to be **the [Vite+](https://viteplus.dev/guide/) of the Blood e
 3. Use `vamp blood use 0.0.24` for the current shell and `vamp blood pin 0.0.24` for a project. Respect the existing workspace toolchain field. Report conflicts before changing anything.
 4. Make builds reproducible in CI. Test two projects with different pins, offline reuse and removal of an unused version.
 
-## Planned · Hemocortex and Studio
+## In development · Hemocortex and Vampiric Studio
 
-Aim for feature parity with [Supabase local development](https://supabase.com/docs/guides/local-development) and the [hosted platform](https://supabase.com/docs/guides/platform). Start with an editable visualizer. Use the same Studio interface locally and online, with the project, environment and active role always visible. Commands below are proposals.
+Vamp CLI 0.0.3 includes [`vamp db studio`](README.md#open-vampiric-studio). It runs a project database in the foreground or attaches to a compatible loopback server. The remaining commands below are proposals. Aim for feature parity with [Supabase local development](https://supabase.com/docs/guides/local-development) and the [hosted platform](https://supabase.com/docs/guides/platform). Use the same Studio interface locally and online, with the project, environment and active role always visible.
 
 ### Local development
 

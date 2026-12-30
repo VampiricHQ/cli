@@ -1,0 +1,53 @@
+namespace vamp
+
+test "Tailwind alone ships editable sources and working scaffold styles without a plugin" {
+    let files = bundled_app("garden")
+    assert upgrade_file(files, "app/assets/vamp.css")?.contains("@plugin \"./daisyui.mjs\"")
+    install_tailwind(mut files)?
+    let recipe = upgrade_file(files, "app/assets/vamp.css")?
+    let css = upgrade_file(files, "public/assets/vamp.css")?
+    assert recipe.contains("@import \"tailwindcss\"") && !recipe.contains("@plugin")
+    assert recipe.contains("@apply") && css.starts_with("/*! tailwindcss v4.3.5")
+    assert css.contains("MIT License") && !css.contains("@apply") && !css.contains("@import")
+    for hook in [".btn", ".textarea", ".fieldset", ".list-row", ".text-error", ".underline"] {
+        assert css.contains(hook)
+    }
+    assert upgrade_file(files, "README.md")?.contains("tailwindcss -i app/assets/vamp.css")
+    assert upgrade_file(files, "config/routes.blood")?.contains("class=\"underline underline-offset-4\"")
+    for file in files { assert !file.content.lower().contains("daisyui") }
+    let api = bundled_api("catalog")
+    assert (try install_tailwind(mut api)) is .Err(_)
+}
+
+test "Tailwind preserves the static illustration and translates the optional frontend button" {
+    let files = bundled_static("coast")
+    overlay_proposals(mut files, bundled_preact("coast"))
+    install_tailwind(mut files)?
+    for path in ["app/assets/vamp.css", "public/assets/vamp.css"] {
+        let css = upgrade_file(files, path)?
+        assert css.count(static_styles()) == 1 && !css.lower().contains("daisyui")
+    }
+    for path in ["README.md", "AGENTS.md", ".agents/skills/vamp-app/SKILL.md"] {
+        assert !upgrade_file(files, path)?.lower().contains("daisyui")
+    }
+    let views = upgrade_file(files, "app/views/pages.blood")?
+    assert views.contains("class=\"soundings\"") && !views.contains("data-theme=")
+    let js = upgrade_file(files, "public/frontend/application.js")?
+    assert js.contains("inline-flex") && !js.contains("btn-ghost")
+    assert upgrade_file(files, "public/assets/vamp.css")?.contains(".inline-flex")
+}
+
+test "the publication exporter consumes the selected theme without changing article markup" {
+    let files = bundled_app("notes")
+    install_database_provider("notes", mut files)?
+    install_publication("notes", mut files)?
+    let view = "app/views/publication.blood"
+    let original = upgrade_file(files, view)?
+    assert original.contains("class=\"link font-semibold\"")
+    assert upgrade_file(files, "config/static.blood")?.contains("public/assets/vamp.css")
+    install_tailwind(mut files)?
+    let styled = upgrade_file(files, view)?
+    assert styled.contains("class=\"underline font-semibold\"")
+    assert styled.split_once("<main>")?.after == original.split_once("<main>")?.after
+    assert !upgrade_file(files, "public/assets/vamp.css")?.lower().contains("daisyui")
+}

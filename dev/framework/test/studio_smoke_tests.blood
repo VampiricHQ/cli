@@ -1,0 +1,318 @@
+namespace vamp_test
+
+priv struct StudioSession { database: str, origin: str, key: str }
+
+priv fn stage_studio(root: str, binary: str) -> str
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let cli = "$root/vamp"
+    stage_cli(cli)?
+    let source = std.sys.Fs.resolve(binary)?
+    let _ = std.sys.Fs.copy_file_with(source, "$root/hc_studio", .{ overwrite: .FailIfExists })?
+    cli
+}
+
+priv fn studio_launch(cli: str, root: str, database: Option<str> = .None) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.args = ["db", "studio", "--no-open"]
+    // The copied companion must work next to vamp without a PATH or a login.
+    cmd.env = .Some([])
+    if database is .Some(target) {
+        cmd.args.push("--database")
+        cmd.args.push(target.clone())
+    }
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+}
+
+priv fn studio_ready(mut child: std.sys.IoChild) -> StudioSession
+    needs { std.r#test.Asserts } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let output = std.bytes.Bytes.new()
+    while output.len() < 4096 {
+        if child.read_stdout_within(mut output, 10_000_000_000)? == 0 { break }
+        let lines = output.to_str()?.split("\n")
+        if lines.len() < 3 { continue }
+        let database = lines[0].strip_prefix("Hemocortex")?.trim()
+        let link = lines[1].split_once("Studio")?.after.trim().split_once("/#")?
+        assert database.starts_with("hc://127.0.0.1:") && link.before.starts_with("http://127.0.0.1:")
+        assert !link.after.is_empty()
+        return StudioSession { database, origin: link.before.clone(), key: link.after.clone() }
+    }
+    fail std.NotFound {}
+}
+
+priv fn studio_api(session: StudioSession, action: str, body: str) -> str
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let request = http.ClientRequest.post("${session.origin}/api/v1/$action").with_timeout(.{ total_ms: 3_000 })
+        .with_text_body(body).with_header("Authorization", "Bearer ${session.key}")?
+        .with_header("Content-Type", "application/json")?
+    let response = http.Client.execute(request)?
+    std.r#test.assert_eq("Studio $action", response.status, 200)
+    response.text()?
+}
+
+@timeout(ms: 90_000)
+test "db studio supervises isolated projects and can detach from a shared server" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let binary = std.sys.Env.var("VAMP_TEST_HC_STUDIO")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_HC_STUDIO to a locally built hc_studio") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = stage_studio(temp.path(), binary ?? fail std.NotFound {})?
+        let first = temp.join("first project")?
+        let second = temp.join("second")?
+        std.sys.Fs.make_dir_all("$first/tmp")?
+        std.sys.Fs.create_dir(second)?
+        std.sys.write_text("$first/package.blood", "Package {}")?
+        std.sys.write_text("$second/package.blood", "Package {}")?
+        std.sys.write_text("$first/tmp/development.sqlite3", "unrelated")?
+        let a = studio_launch(cli, first)?
+        defer a.abort()
+        let primary = studio_ready(mut a)?
+        let b = studio_launch(cli, second)?
+        defer b.abort()
+        let other = studio_ready(mut b)?
+        assert primary.database != other.database && primary.origin != other.origin && primary.key != other.key
+        let shared = studio_launch(cli, first, .Some(primary.database.clone()))?
+        defer shared.abort()
+        let attached = studio_ready(mut shared)?
+        assert primary.database == attached.database && primary.key != attached.key
+        let _ = studio_api(attached, "catalog", "{}")?
+        stop(mut shared)?
+        let _ = studio_api(primary, "catalog", "{}")?
+        stop(mut a)?
+        let file = "$first/tmp/development.hcx"
+        let id = std.sys.Fs.stat(file)?.file_id()
+        let restarted = studio_launch(cli, first)?
+        defer restarted.abort()
+        let again = studio_ready(mut restarted)?
+        assert std.sys.Fs.stat(file)?.file_id() == id && again.key != primary.key
+        let _ = studio_api(again, "catalog", "{}")?
+        stop(mut restarted)?
+        let _ = studio_api(other, "catalog", "{}")?
+        stop(mut b)?
+        assert (std.sys.Fs.stat("$second/tmp")?.mode & 63) == 0
+        assert std.sys.Fs.read_text("$first/tmp/development.sqlite3")? == "unrelated"
+    }
+}
+
+@derive(std.Json)
+priv struct StudioRows { rows: Vec<Vec<Option<str>>> }
+
+@derive(std.Json)
+priv struct StudioUpload { id: str }
+
+@timeout(ms: 1_800_000)
+test "the installed CLI publishes a Studio blog with just its public articles and covers" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let bundle = std.sys.Env.var("VAMP_TEST_STUDIO_CONTENT")
+        if bundle is .None { std.r#test.skip("Set VAMP_TEST_STUDIO_CONTENT to an extracted bundle with access to the pinned adapter") }
+        let source = std.sys.Fs.resolve(bundle ?? fail std.NotFound {})?
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let create = installed_command(source, temp.path(), ["new", "myblog", "--static", "--hemocortex", "--no-wasm"])?
+        std.r#test.assert_eq(create.stderr, create.status, .Code(0))
+        let root = temp.join("myblog")?
+        assert std.sys.Fs.exists("$root/tmp/development.hcx")? && !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+        for path in ["static_media.blood", "static_site.blood"] {
+            assert std.sys.Fs.read_text("$root/vendor/vamp_web/$path")? == std.sys.Fs.read_text("$source/web/$path")?
+        }
+        let studio = studio_launch("$source/bin/vamp", root)?
+        defer studio.abort()
+        let session = studio_ready(mut studio)?
+        let data = studio_api(session, "rows", r#"{"table":"posts","sort":"id"}"#)?
+        let posts = std.json.decode<StudioRows>(data)?.rows
+        assert posts.len() == 2 && posts[0][1] == .Some("first-frost")
+        let payload = r#"{"name":"private.png","content":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}"#
+        let cover = std.json.decode<StudioUpload>(studio_api(session, "upload", payload)?)?.id
+        let original = std.json.encode(posts[0])
+        let batch = "{\"table\":\"posts\",\"changes\":[{\"op\":\"update\",\"original\":$original,\"values\":{\"title\":\"Lake & Valley\",\"cover_id\":\"$cover\",\"cover_alt\":\"Ice\"}}]}"
+        assert studio_api(session, "save", batch)? == "{\"saved\":1}"
+        // The old 32-row body query exceeded the protocol's 1 MiB reply
+        // budget with this many perfectly ordinary published articles.
+        let text = std.text.repeat("a", 33_750)
+        for group in 0..4 {
+            let changes = Vec.new<str>()
+            for i in 0..8 {
+                let id = 3 + group * 8 + i
+                changes.push("{\"op\":\"insert\",\"values\":{\"id\":\"$id\",\"title\":\"Story $id\",\"slug\":\"story-$id\",\"body\":\"$text\",\"published\":\"true\"}}")
+            }
+            let body = "{\"table\":\"posts\",\"changes\":[${std.text.join(changes, ",")}]}"
+            assert studio_api(session, "save", body)? == "{\"saved\":8}"
+        }
+        let links = "{\"table\":\"post_images\",\"changes\":[{\"op\":\"insert\",\"values\":{\"post_id\":\"3\",\"asset_id\":\"$cover\",\"position\":\"2\",\"alt\":\"Lake & sky\"}},{\"op\":\"insert\",\"values\":{\"post_id\":\"3\",\"asset_id\":\"$cover\",\"position\":\"3\",\"alt\":\"Duplicate\"}}]}"
+        assert studio_api(session, "save", links)? == "{\"saved\":2}"
+        for live in [true, false] {
+            let args: Vec<str> = ["build", "--release"]
+            if live {
+                args.push("--database")
+                args.push(session.database.clone())
+            } else { stop(mut studio)? }
+            let build = installed_command(source, root, args)?
+            std.r#test.assert_eq(build.stderr, build.status, .Code(0))
+            let page = std.sys.Fs.read_text("$root/dist/posts/first-frost/index.html")?
+            assert page.contains("Lake &amp; Valley") && page.contains("/media/$cover.png")
+            assert !page.contains("private.png") && !std.sys.Fs.exists("$root/dist/posts/field-draft")?
+            let gallery = std.sys.Fs.read_text("$root/dist/posts/story-3/index.html")?
+            assert gallery.contains(text) && gallery.contains("Lake &amp; sky")
+            assert gallery.count("/media/$cover.png") == 1 && !gallery.contains("Duplicate")
+            assert std.sys.Fs.list("$root/dist/media")?.len() == 1
+            assert std.sys.Fs.read_text("$root/dist/posts/story-34/index.html")?.contains(text)
+            let image = std.sys.Fs.read("$root/dist/media/$cover.png")?
+            assert std.enc.hex_str(std.crypto.sha256(image)) == cover
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct StudioRpc { jsonrpc: str, id: u32 }
+
+@timeout(ms: 60_000)
+test "Studio MCP keeps stdout reserved for JSON-RPC with a file or a running database" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let binary = std.sys.Env.var("VAMP_TEST_HC_STUDIO")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_HC_STUDIO to a locally built hc_studio") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = stage_studio(temp.path(), binary ?? fail std.NotFound {})?
+        std.sys.write_text(temp.join("package.blood")?, "Package {}")?
+        let studio = studio_launch(cli, temp.path())?
+        defer studio.abort()
+        let session = studio_ready(mut studio)?
+        let input = std.bytes.Bytes.new()
+        input.push_str(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}}"#)
+        input.push_str("\n")
+        input.push_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        input.push_str("\n")
+        input.push_str(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        input.push_str("\n")
+        for source in ["separate.hcx", session.database.clone()] {
+            let cmd = std.sys.command(cli)
+            cmd.cwd = temp.path()
+            cmd.env = .Some([])
+            cmd.args = ["db", "studio", "--mcp", "--database", source.clone()]
+            let child = std.sys.spawn_io(cmd, .{ stdin: .Pipe, stdout: .Capture, stderr: .Inherit,
+                own_group: true, reset_sigpipe: true })?
+            defer child.abort()
+            child.write_all(input.view_of())?
+            child.close_stdin()
+            let output = std.bytes.Bytes.new()
+            while child.read_stdout_within(mut output, 10_000_000_000)? > 0 {
+                assert output.len() <= 262144
+            }
+            assert child.wait_within(5_000_000_000)? == .Some(.Code(0))
+            let lines = output.to_str()?.strip_suffix("\n")?.split("\n")
+            assert lines.len() == 2
+            let init = std.json.decode<StudioRpc>(lines[0])?
+            let tools = std.json.decode<StudioRpc>(lines[1])?
+            assert init.jsonrpc == "2.0" && init.id == 1 && lines[0].contains("vampiric-studio")
+            assert tools.jsonrpc == "2.0" && tools.id == 2 && lines[1].contains("\"catalog\"")
+        }
+        stop(mut studio)?
+        assert std.sys.Fs.exists(temp.join("separate.hcx")?)?
+    }
+}
+
+@timeout(ms: 90_000)
+test "Nightwire renders a story edited in Studio before and after restarting both processes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let binary = std.sys.Env.var("VAMP_TEST_HC_STUDIO")
+        let nightwire = std.sys.Env.var("VAMP_TEST_NIGHTWIRE")
+        if binary is .None || nightwire is .None {
+            std.r#test.skip("Set VAMP_TEST_HC_STUDIO and VAMP_TEST_NIGHTWIRE to local executables")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = stage_studio(temp.path(), binary ?? fail std.NotFound {})?
+        let exe = std.sys.Fs.resolve(nightwire ?? fail std.NotFound {})?
+        std.sys.write_text(temp.join("package.blood")?, "Package {}")?
+        std.sys.Fs.make_dir_all(temp.join("config")?)?
+        std.sys.write_text(temp.join("config/credentials.json")?, "[]")?
+        std.sys.Fs.make_dir_all(temp.join("public/assets")?)?
+        std.sys.write_text(temp.join("public/assets/vamp.css")?, "body {}")?
+        let cookie = ""
+        let title = "Studio after midnight"
+        for first in [true, false] {
+            let studio = studio_launch(cli, temp.path())?
+            defer studio.abort()
+            let session = studio_ready(mut studio)?
+            let command = std.sys.command(exe)
+            command.cwd = temp.path()
+            command.env = .Some([])
+            command.args = ["db", "prepare", "--database", session.database.clone()]
+            let prepare = std.sys.Process.run_status(command)?
+            std.r#test.assert_eq(prepare.stderr, prepare.status, .Code(0))
+            command.args = ["server", "--port", "0", "--workers", "2", "--database", session.database.clone()]
+            let app = std.sys.spawn_io(command, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit,
+                                                    own_group: true, reset_sigpipe: true })?
+            defer app.abort()
+            let port = ready_port(mut app)?
+            let home = http.ClientRequest.get("http://127.0.0.1:$port/").with_timeout(.{ total_ms: 3_000 })
+            if first {
+                // Nightwire seeds a new private board on the first visit.
+                let initial = http.Client.execute(home)?
+                assert initial.status == 200
+                let header = initial.headers.get("Set-Cookie") ?? fail std.NotFound {}
+                cookie = header.split_once(";")?.before.clone()
+                let data = studio_api(session, "rows", r#"{"table":"stories","sort":"id"}"#)?
+                let rows = std.json.decode<StudioRows>(data)?.rows
+                assert rows.len() == 2 && rows[0][1] == .Some("7")
+                let original = std.json.encode(rows[0])
+                let batch = "{\"table\":\"stories\",\"changes\":[{\"op\":\"update\",\"original\":$original,\"values\":{\"title\":\"$title\"}}]}"
+                assert studio_api(session, "save", batch)? == "{\"saved\":1}"
+            }
+            let page = http.Client.execute(home.with_header("Cookie", cookie)?)?
+            assert page.status == 200 && page.text()?.contains(title)
+            stop(mut app)?
+            stop(mut studio)?
+        }
+    }
+}
+
+@timeout(ms: 90_000)
+test "an extracted bundle installs Vamp and Studio on the user's PATH from an unrelated directory" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let bundle = std.sys.Env.var("VAMP_TEST_STUDIO_BUNDLE")
+        if bundle is .None { std.r#test.skip("Set VAMP_TEST_STUDIO_BUNDLE to the extracted release directory") }
+        let source = std.sys.Fs.resolve(bundle ?? fail std.NotFound {})?
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let home = temp.join("new user")?
+        let root = temp.join("project")?
+        std.sys.Fs.create_dir(root)?
+        std.sys.write_text("$root/package.blood", "Package {}")?
+        let path = "$home/.local/bin"
+        let cmd = std.sys.command("$source/bin/vamp")
+        cmd.cwd = root.clone()
+        cmd.args = ["install"]
+        cmd.env = .Some(["HOME=$home", "PATH=$path"])
+        let result = std.sys.Process.run_status(cmd)?
+        std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        let patch = std.sys.EnvPatch.new().set("PATH", path)?
+        provide { std.sys.Env.Overlay(move patch) } {
+            let cli = std.sys.which("vamp", .BinaryOnly) ?? fail std.NotFound {}
+            let target = std.sys.Fs.resolve(cli)?
+            assert target.starts_with("$path/.vamp-releases/")
+            let release = target.strip_suffix("/bin/vamp")?
+            for file in ["bin/hc_studio", "web/package.blood", "server/package.blood", "manifest.json"] {
+                assert std.sys.Fs.exists("$release/$file")?
+            }
+            let again = std.sys.Process.run_status(cmd)?
+            assert again.status == .Code(0) && again.stdout.contains("already installed")
+            assert std.sys.Fs.resolve(cli)? == target
+            let studio = studio_launch(cli, root)?
+            defer studio.abort()
+            let session = studio_ready(mut studio)?
+            let _ = studio_api(session, "catalog", "{}")?
+            stop(mut studio)?
+        }
+    }
+}

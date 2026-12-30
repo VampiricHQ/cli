@@ -112,6 +112,14 @@ priv struct UpdateOptions { dry_run: bool = false, local: Option<str>, offline: 
 priv struct UpdateRequest { name: str, options: UpdateOptions }
 
 priv fn update_command(name: str) -> Command {
+    if name == "web update" {
+        return Command { handler: .Update, info: CommandInfo {
+            path: name.clone(), usage: "vamp web update [--offline | --local WEB] [--dry-run]",
+            arguments: ["[--offline | --local WEB]", "[--dry-run]"],
+            description: "Update this project's Vampiric Web runtime from the latest compatible release. Leave the global CLI and app templates alone.",
+            mutating: true, requires_app: true, examples: ["vamp web update", "vamp web update --dry-run", "vamp web update --offline"],
+        } }
+    }
     if name == "update" {
         return Command { handler: .Update, info: CommandInfo {
             path: "update", usage: "vamp update [--cli-only | --offline | --local WEB] [--dry-run]",
@@ -317,6 +325,7 @@ priv fn execute_update(request: UpdateRequest) -> Reply needs { std.sys.Fs, std.
     }
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
+        if name == "web update" { return web_update(app, request.options)? }
         update_app(app, request)?
     } catch {
         std.sys.IoError { .. } => plan_reply(name, Plan { errors: [plan_problem(".", "Check the framework source, app and temporary directories")] }),
