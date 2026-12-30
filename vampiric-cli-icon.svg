@@ -2,14 +2,15 @@
 <title>vampiric-cli-icon</title>
 <rect width="24" height="24" rx="5" fill="#201D31"/><g transform="translate(1.5 1.5) scale(.875)">
 <g transform="scale(.1875)">
-<path fill="#BD93F9" d="M37 48Q22 24 1 22Q12 36 3 62Q16 54 17 74Q26 66 34 86L43 52ZM91 48Q106 24 127 22Q116 36 125 62Q112 54 111 74Q102 66 94 86L85 52Z"/>
-<path fill="#8551D4" d="M5 26Q28 40 36 67L34 86Q26 66 17 74Q20 49 5 26ZM123 26Q100 40 92 67L94 86Q102 66 111 74Q108 49 123 26Z"/>
-<rect x="28" y="33" width="72" height="66" rx="13" fill="#120F24" stroke="#8BE9FD" stroke-width="5"/>
-<path stroke="#8BE9FD" stroke-width="3" d="M29 49H99"/>
-<path stroke="#BD93F9" stroke-linecap="round" stroke-width="4" d="M40 41H40.2M47 41H47.2M54 41H54.2"/>
-<path fill="#FF599D" d="M42 55L68 70Q72 73 68 76L52 88C43 95 34 83 44 78L55 73Q43 68 42 55Z"/>
-<path fill="#FFD3E8" d="M43 84Q43 80 50 80Q45 82 45 86Q43 86 43 84Z"/>
-<path class="vamp-cli-cursor" stroke="#8BE9FD" stroke-width="7" stroke-linecap="round" d="M72 85H86"/>
+<path fill="#BD93F9" d="M23 20H48L64 30L80 20H105L115 30V78L105 88H23L13 78V30Z"/>
+<path fill="#9063D4" d="M13 63L28 78H100L115 63V78L105 88H23L13 78Z"/>
+<path fill="#282A36" d="M21 37H107V74L101 80H27L21 74Z"/>
+<path fill="#DDC5FF" d="M23 20H48L54 24H19ZM105 20H80L74 24H109Z"/>
+<path fill="#282A36" d="M24 27H29V32H24ZM33 27H38V32H33ZM42 27H47V32H42Z"/>
+<path fill="#FF79C6" d="M36 44L56 52V60L36 54ZM92 44L72 52V60L92 54Z"/>
+<path fill="#DDC5FF" d="M46 65H82L77 77L71 70H57L51 77Z"/>
+<path class="vamp-cli-star" fill="#8BE9FD" d="M64 1Q66 15 78 17Q66 19 64 33Q62 19 50 17Q62 15 64 1Z"/>
+<path fill="#FF79C6" d="M64 93C61 99 54 106 54 111a10 10 0 0 0 20 0C74 105 67 99 64 93Z"/>
 </g>
 </g>
 </svg>
