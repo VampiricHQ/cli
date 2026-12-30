@@ -15,6 +15,47 @@ We want Vamp CLI to be **the [Vite+](https://viteplus.dev/guide/) of the Blood e
 3. Use `vamp blood use 0.0.24` for the current shell and `vamp blood pin 0.0.24` for a project. Respect the existing workspace toolchain field. Report conflicts before changing anything.
 4. Make builds reproducible in CI. Test two projects with different pins, offline reuse and removal of an unused version.
 
+## Planned · Hemocortex and Studio
+
+Aim for feature parity with [Supabase local development](https://supabase.com/docs/guides/local-development) and the [hosted platform](https://supabase.com/docs/guides/platform). Start with an editable visualizer. Use the same Studio interface locally and online, with the project, environment and active role always visible. Commands below are proposals.
+
+### Local development
+
+1. Run a standalone Hemocortex server with `vamp db start`. Bind to loopback, keep a separate data file per project and print the `hc://` address to use with `--database`. Stop the server with `vamp db stop` and preserve data across restarts.
+2. Open Studio with `vamp db studio`. Connect to the same server as the app without reopening its data file. Support offline use without a Cloud account. Show service health, ports and logs, and allow multiple projects to run side by side.
+3. Start the project's configured services together. Include a local email inbox for testing sign-ups and password resets. Rebuild a disposable database from migrations and seeds after confirming the reset target.
+
+### Studio · local and hosted
+
+- **Edit records.** Search, filter, sort and page through rows. Insert, duplicate, edit inline or in a form, and delete records. Provide typed inputs, related-record pickers and explicit choices for nulls and defaults. Import CSV with a preview and export filtered results.
+- **Review changes.** [Queue multiple edits](https://supabase.com/changelog/42460-queue-table-inserts-edits-and-deletes-on-the-table-editor), show before and after values, then discard or save the batch in one transaction. Flag stale rows and validation errors without losing drafts. Require a stable row identifier for updates and deletes. Enforce permissions on the server and confirm destructive changes.
+- **Design schemas.** Visualize relationships and manage tables, columns, keys, constraints, indexes, views, functions and triggers. Preview generated SQL and capture changes in versioned migrations.
+- **Run SQL.** Provide completion, saved queries, history, result export and query plans. Allow writes for authorized roles. Show security and performance recommendations and let developers test row-level policies as different users.
+
+Test with a Hemocortex example app. Create a record in the app, edit it in Studio and verify the app sees the change after restart. Check that a conflicting edit or denied write leaves the entire batch unchanged. Repeat against a disposable Cloud project.
+
+### From local development to production
+
+- Link a Cloud project, pull its schema, diff local changes, generate migrations and preview pending changes before pushing. Track migration history and detect drift. Keep local test records out of production.
+- Create isolated [preview branches](https://supabase.com/docs/guides/deployment/branching) for pull requests with separate credentials and seed data. Run migrations and tests in CI, promote reviewed changes through staging and production, then remove temporary environments.
+
+### Services available locally and online
+
+Track each [Supabase product area](https://supabase.com/docs) against local and hosted releases. Document unsupported operations and engine prerequisites, including SQL, transaction and access-control requirements.
+
+- **Auth and access.** Manage users, invitations, sessions, email templates, passwords, magic links, social sign-in, SSO and MFA. Manage API keys, roles, grants and row-level policies.
+- **Data APIs and realtime.** Generate REST and GraphQL APIs, interactive docs and typed clients from the schema. Support database change subscriptions, broadcast messages and presence.
+- **Storage.** Manage buckets, files, access policies, signed URLs, resumable uploads and image transformations.
+- **Functions and automation.** Develop, test and deploy server-side functions. Manage secrets, webhooks, scheduled jobs, queues, retries and execution logs.
+- **Search and extensions.** Support full-text, vector and geospatial queries, embedding workflows and an extension catalog.
+
 ## Planned · Vampiric Cloud
 
 Connect an account and project with `vamp cloud login` and `vamp cloud link`. Preview the build and target before `vamp deploy`. Follow the release with status and logs, promote a preview, attach a domain or roll back. Test each operation against a disposable project before enabling real changes.
+
+### Managed Hemocortex
+
+- Provision projects by region and compute size. Manage connection pooling, replicas, scaling, network restrictions, TLS and custom domains.
+- Schedule backups, support point-in-time recovery and test restores in isolated projects. Manage upgrades, maintenance windows, pause and resume.
+- Manage organizations, team permissions, audit logs, usage, quotas, spending limits and billing. Provide service logs, metrics, slow-query reports, alerts and log drains.
+- Expose project management through the dashboard, CLI and management API for automated provisioning and configuration.
