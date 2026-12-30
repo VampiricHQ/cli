@@ -67,7 +67,7 @@ requests the same page, so keep development fixtures within that budget.
 Before suspension clear the reader, cancel the active worker and discard
 any response. Refetch on resume. Never persist content on the client.
 From `framework/`, run `blood test --engine native test/mobile_reader_tests.blood`.
-The [host probe](../test/fixtures/scaffold/mobile_probe.blood.in) uses an empty
+The [host probe](https://github.com/VampiricHQ/web/blob/main/framework/test/fixtures/scaffold/mobile_probe.blood.in) uses an empty
 environment and two screens against one generated server. The test process
 alone holds the editor token. It publishes a draft, withdraws it while the
 reader is in the background and checks that a delayed success cannot restore
@@ -82,7 +82,7 @@ Resuming from OS suspension still requires device testing.
 
 From `framework/`, run
 `blood test --show-output --engine native test/mobile_reader_tests.blood`.
-The test repeats the [desktop exercise](../test/native_reader_tests.blood)
+The test repeats the [desktop exercise](https://github.com/VampiricHQ/web/blob/main/framework/test/native_reader_tests.blood)
 in a freshly generated project. It changes the `displayable` predicate in
 `shared/public.blood` to exclude the title `Muted`. Repeating the desktop
 and mobile generators leaves the edit intact. Neither view needs a change.
@@ -127,7 +127,7 @@ to test discovery with complete and incomplete directory fixtures on Linux.
 
 ## Inspect an unsigned Android package
 
-The [development packager](../../tools/android_package/README.md) accepts
+The [development packager](https://github.com/VampiricHQ/web/blob/main/tools/android_package/README.md) accepts
 an existing NativeActivity library. On December 27 the Linux test linked
 a manifest with Debian AAPT2 2.19 and API 33 resources. It verified the
 package ID, API 28 minimum, API 34 target, launcher, arm64 ABI and INTERNET

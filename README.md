@@ -2,9 +2,13 @@
 
 # Vamp CLI
 
-**The command-line toolkit for the Vampiric ecosystem.** Create a [Vampiric Web](https://github.com/VampiricHQ/web) project, add extensions, try a Hemocortex database and run your tests from one terminal.
+**Vamp CLI is the standalone command-line toolkit for the Blood and Vampiric ecosystems.** This repository owns the `vamp` executable, its commands, generators and releases. [Vampiric Web](https://github.com/VampiricHQ/web) is the web framework. Building a Web app is one of the things you can do with Vamp.
 
-[Download for Linux x64](https://github.com/VampiricHQ/cli/releases/latest) · [Roadmap](ROADMAP.md) · [Documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/)
+Our ambition is to make Vamp CLI **the Vite+ of the Blood ecosystem**. We want one command to take you from choosing a Blood version to creating, testing, building and deploying a project. Blood version management should work in any Blood project, even one that doesn’t use Web.
+
+**Available today** — Create and run Web apps, add extensions, try Hemocortex, run tests and build release packages. Install Blood separately. The toolchain manager and Cloud commands are previews.
+
+[Download for Linux x64](https://github.com/VampiricHQ/cli/releases/latest) · [Roadmap](ROADMAP.md) · [Web documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/)
 
 Extract the release into a writable folder. Keep the whole distribution together and put its `bin/` directory on your PATH. Users of 0.0.1 should install this release manually once. Future updates use this repository.
 
@@ -17,26 +21,30 @@ vamp test
 
 ## Coming soon
 
-Explore the plans with `vamp blood` and `vamp cloud`. Blood version management, Cloud sign-in and deployments are previews. For example, `vamp blood install 0.0.24`, `vamp cloud login` and `vamp deploy` show a short bat animation on interactive terminals and exit 1 without taking action. Use `--json` for a machine-readable response. Install Blood separately today.
+Explore the plans with `vamp blood` and `vamp cloud`. Blood version management, Cloud sign-in and deployments are previews. For example, `vamp blood install 0.0.24`, `vamp cloud login` and `vamp deploy` show a short bat animation on interactive terminals and exit 1 without taking action. Use `--json` for a machine-readable response. No compiler is installed and no deployment starts.
 
 ## Build from source
 
-The CLI lives in this repository. The Web workspace pins it as a submodule alongside the matching runtime, browser and distribution packages.
+Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.com/VampiricHQ/cli). The commands below assemble a temporary Blood workspace with a pinned copy of the Web runtime, browser library and integration fixtures. Web has no CLI submodule. The CLI supplies its own workspace manifest, lockfile, [release tools](dev/tools/package_cli/README.md) and source.
 
 ```sh
-git clone --recurse-submodules https://github.com/VampiricHQ/web.git vampiric-web
-cd vampiric-web/framework
-```
-
-Run from `framework/` with Blood 0.0.24. These commands work without a generated app.
-
-```sh
+work=$(mktemp -d)
+git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
+git -C "$work/web-src" archive 2b4e9fd13ba4580983a829e00356f0548954dbaf framework | tar -x -C "$work"
+git archive HEAD:dev | tar -x -C "$work"
+cp LICENSE "$work/"
+mkdir "$work/framework/vamp"
+cp -R *.blood docs generate templates README.md "$work/framework/vamp/"
+cd "$work/framework"
 mkdir -p tmp/bin
-blood build vamp.main -o tmp/bin/vamp
-tmp/bin/vamp --version
-tmp/bin/vamp help version
-tmp/bin/vamp commands --json
+blood build --frozen vamp.main -o tmp/bin/vamp
+export VAMP_CLI="$PWD/tmp/bin/vamp"
+"$VAMP_CLI" --version
+"$VAMP_CLI" help version
+"$VAMP_CLI" commands --json
 ```
+
+The build uses the current CLI sources and the committed files in `dev/`. Repeat the copy step after editing CLI sources. Run the tests below in the same temporary workspace. The integration tests use `VAMP_CLI` to select your build.
 
 The executable is named `vamp`. This checkout builds it under `tmp/bin/`. Run it without arguments for help. Use `vamp COMMAND --help` for one command.
 

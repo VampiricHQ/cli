@@ -1,6 +1,6 @@
 # Vamp CLI roadmap
 
-Vamp is the command-line toolkit for the Vampiric ecosystem. The goal is one consistent workflow from selecting Blood to running a local app and deploying it. Web projects are one part of the toolkit. Keep local commands usable without a Cloud account.
+We want Vamp CLI to be **the Vite+ of the Blood ecosystem**. The CLI has its own releases and brings Blood toolchains, project creation, tests, builds and deployment together under `vamp`. [Vampiric Web](https://github.com/VampiricHQ/web) is the framework for web apps. A Blood library should be able to use the toolchain manager without installing Web or signing into Cloud.
 
 ## Available in 0.0.2
 
