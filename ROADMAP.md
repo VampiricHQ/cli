@@ -1,6 +1,6 @@
 # Vamp CLI roadmap
 
-We want Vamp CLI to be **the Vite+ of the Blood ecosystem**. The CLI has its own releases and brings Blood toolchains, project creation, tests, builds and deployment together under `vamp`. [Vampiric Web](https://github.com/VampiricHQ/web) is the framework for web apps. A Blood library should be able to use the toolchain manager without installing Web or signing into Cloud.
+We want Vamp CLI to be **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. The CLI has its own releases and brings Blood toolchains, project creation, tests, builds and deployment together under `vamp`. [Vampiric Web](https://github.com/VampiricHQ/web) is the framework for web apps. A Blood library should be able to use the toolchain manager without installing Web or signing into Cloud.
 
 ## Available in 0.0.2
 

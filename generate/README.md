@@ -128,8 +128,8 @@ values are escaped and redisplayed with a validation message.
 To let readers see published posts, first test the desired policy. Edit
 `visible_posts` in `app/models/post.blood` and give the editor explicit
 publish and withdraw actions. Keep those actions out of general form binding.
-See [the executable example](../../test/scaffold_smoke_tests.blood) and
-[policy fixtures](../../test/fixtures/scaffold/) for both Post and Page.
+See [the executable example](https://github.com/VampiricHQ/web/blob/main/framework/test/scaffold_smoke_tests.blood) and
+[policy fixtures](https://github.com/VampiricHQ/web/tree/main/framework/test/fixtures/scaffold/) for both Post and Page.
 A true Boolean value alone never opens a generated reader. Run the example
 with `blood test --engine native test/scaffold_smoke_tests.blood`.
 
@@ -174,7 +174,7 @@ in two independent apps. Each run deliberately renames only the model
 field `title` to `headline`, checks that the compiler rejects stale callers
 and then repairs the views, form binding, fixture and tests.
 
-Use a [forward migration](../../test/fixtures/acceptance/rename.blood.in)
+Use a [forward migration](https://github.com/VampiricHQ/web/blob/main/framework/test/fixtures/acceptance/rename.blood.in)
 for the stored column. Retain the original migration and its checksum.
 The test migrates the existing database, adds a second resource with its own
 visibility rule and compares both apps' plans, paths, context and routes.
@@ -310,8 +310,8 @@ Adding a column never renames another.
 Create a fresh tiny_journal app. Generate a Post scaffold with `title:str`,
 `body:str` and `published:bool=false`. Opt into `published = 1` in the
 shared reader scope and run the field command above. Copy the
-[populated](../../test/cases/field/existing.blood.in) and
-[editable](../../test/cases/field/editable.blood.in) cases to
+[populated](https://github.com/VampiricHQ/web/blob/main/framework/test/cases/field/existing.blood.in) and
+[editable](https://github.com/VampiricHQ/web/blob/main/framework/test/cases/field/editable.blood.in) cases to
 `test/existing_tests.blood` and `test/summary_tests.blood`. The editor
 case should fail first. Give the maintainer the app and the field plan.
 Require a green suite without changing the two independent cases.

@@ -4,7 +4,7 @@
 
 **Vamp CLI is the standalone command-line toolkit for the Blood and Vampiric ecosystems.** This repository owns the `vamp` executable, its commands, generators and releases. [Vampiric Web](https://github.com/VampiricHQ/web) is the web framework. Building a Web app is one of the things you can do with Vamp.
 
-Our ambition is to make Vamp CLI **the Vite+ of the Blood ecosystem**. We want one command to take you from choosing a Blood version to creating, testing, building and deploying a project. Blood version management should work in any Blood project, even one that doesn’t use Web.
+Our ambition is to make Vamp CLI **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. We want one command to take you from choosing a Blood version to creating, testing, building and deploying a project. Blood version management should work in any Blood project, even one that doesn’t use Web.
 
 **Available today** — Create and run Web apps, add extensions, try Hemocortex, run tests and build release packages. Install Blood separately. The toolchain manager and Cloud commands are previews.
 
@@ -30,7 +30,7 @@ Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.co
 ```sh
 work=$(mktemp -d)
 git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
-git -C "$work/web-src" archive 2b4e9fd13ba4580983a829e00356f0548954dbaf framework | tar -x -C "$work"
+git -C "$work/web-src" archive 9edeb5263320119cc82045d497ea4e13678c97d7 framework | tar -x -C "$work"
 git archive HEAD:dev | tar -x -C "$work"
 cp LICENSE "$work/"
 mkdir "$work/framework/vamp"
