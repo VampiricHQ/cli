@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Explain, Add, Update, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials }
+priv enum Handler { Preview, Explain, Add, Update, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials }
 
 priv struct Command {
     info: CommandInfo
@@ -26,7 +26,7 @@ priv fn registry() -> Vec<Command> {
 priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     let entries: Vec<Command> = [
         Command { handler: .Version, info: CommandInfo {
-            path: "version", usage: "vamp version", description: "Print the framework version.",
+            path: "version", usage: "vamp version", description: "Print the Vamp CLI version.",
             examples: ["vamp version --json"],
         } },
         Command { handler: .Help, info: CommandInfo {
@@ -38,6 +38,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
             examples: ["vamp commands --json"],
         } },
     ]
+    for command in move preview_commands() { entries.push(command) }
     for command in move tool_commands() { entries.push(command) }
     entries.push(system_command())
     for command in move server_commands() { entries.push(command) }
@@ -147,6 +148,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
     let args = words.slice(name.split(" ").len(), words.len())
     try {
         match command.handler {
+            .Preview => .Print(command_preview(name, args)),
             .Generate => parse_generation(name, args),
             .Credentials => {
                 if !args.is_empty() {

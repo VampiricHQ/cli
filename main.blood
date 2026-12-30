@@ -34,6 +34,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .Destroy(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_destroy(request) },
     }
     reply.json = plan.json
+    if width is .Some(columns) && !reply.body.errors.is_empty() && reply.body.errors[0].code == "VAMP_COMING_SOON" {
+        provide { std.sys.Clock.Live } { coming_soon(columns) }
+    }
     let text = render_terminal(reply, color)
     try {
         if reply.json || reply.body.ok {

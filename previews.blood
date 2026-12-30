@@ -1,0 +1,58 @@
+namespace vamp
+
+priv fn preview_commands() -> Vec<Command> {
+    let commands: Vec<Command> = []
+    for (path, purpose) in [
+        ("blood", "Explore Blood version management."),
+        ("blood list", "List installed Blood toolchains."),
+        ("blood current", "Show the active compiler and its source."),
+        ("blood install", "Install a Blood version alongside existing compilers."),
+        ("blood use", "Select a Blood version for this shell."),
+        ("blood pin", "Pin the compiler version for this project."),
+        ("blood remove", "Remove an unused Blood version."),
+        ("cloud", "Explore Vampiric Cloud commands."),
+        ("cloud login", "Sign in to Vampiric Cloud."),
+        ("cloud logout", "Sign out of Vampiric Cloud."),
+        ("cloud whoami", "Show the active account."),
+        ("cloud link", "Connect an app to a Cloud project."),
+        ("cloud deploy", "Deploy the linked project."),
+        ("deploy", "Deploy the linked project with Vampiric Cloud."),
+        ("cloud status", "Check deployment status."),
+        ("cloud logs", "Read deployment logs."),
+        ("cloud promote", "Promote a preview to production."),
+        ("cloud rollback", "Restore a previous release."),
+        ("cloud domains add", "Connect a domain."),
+    ] {
+        let sample = if path == "blood install" || path == "blood pin" || path == "blood use" || path == "blood remove" { "vamp $path 0.0.24" } else { "vamp $path" }
+        let description = if path == "cloud" || path == "blood" { purpose.clone() } else { "Coming soon · $purpose" }
+        commands.push(Command { handler: .Preview, info: CommandInfo {
+            path: path.clone(), usage: "vamp $path", description, examples: [sample],
+        } })
+    }
+    commands
+}
+
+priv fn command_preview(name: str, args: Vec<str>) -> Reply {
+    if name == "cloud" || name == "blood" {
+        if !args.is_empty() {
+            return usage_error(name, code: "VAMP_UNKNOWN_COMMAND", message: "Unknown $name command.", next: "vamp $name")
+        }
+        let group: Vec<Command> = []
+        for item in move preview_commands() {
+            if item.info.path.starts_with("$name ") || (name == "cloud" && item.info.path == "deploy") { group.push(item) }
+        }
+        let title = if name == "cloud" { "Vampiric Cloud" } else { "Blood toolchains" }
+        return success(name, Data { summary: title, commands: discovery(group) })
+    }
+    failure(name, Diagnostic { code: "VAMP_COMING_SOON",
+        message: "Coming soon · vamp $name", hint: .Some("No changes made. See vamp commands for the full toolkit.") })
+}
+
+priv fn coming_soon(columns: u64) needs { std.sys.Stdio, std.sys.Clock } {
+    for tick in 0..10 {
+        let frame = progress_line(tick, "Coming soon", columns)
+        std.sys.Stdio.write_err_bytes_no_sigpipe(frame) ?? return
+        std.sys.Clock.sleep(std.time.millis(95))
+    }
+    std.sys.Stdio.write_err_bytes_no_sigpipe(CLEAR_LINE) ?? return
+}

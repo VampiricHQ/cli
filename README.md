@@ -1,4 +1,32 @@
-# vamp
+<img src="https://raw.githubusercontent.com/VampiricHQ/cli/main/vampiric-cli.svg" width="88" alt="">
+
+# Vamp CLI
+
+**The command-line toolkit for the Vampiric ecosystem.** Create a [Vampiric Web](https://github.com/VampiricHQ/web) project, add extensions, try a Hemocortex database and run your tests from one terminal.
+
+[Download for Linux x64](https://github.com/VampiricHQ/cli/releases/latest) · [Roadmap](ROADMAP.md) · [Documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/)
+
+Extract the release into a writable folder. Keep the whole distribution together and put its `bin/` directory on your PATH. Users of 0.0.1 should install this release manually once. Future updates use this repository.
+
+```sh
+vamp version
+vamp new garden --full-stack --no-wasm
+cd garden
+vamp test
+```
+
+## Coming soon
+
+Explore the plans with `vamp blood` and `vamp cloud`. Blood version management, Cloud sign-in and deployments are previews. For example, `vamp blood install 0.0.24`, `vamp cloud login` and `vamp deploy` show a short bat animation on interactive terminals and exit 1 without taking action. Use `--json` for a machine-readable response. Install Blood separately today.
+
+## Build from source
+
+The CLI lives in this repository. The Web workspace pins it as a submodule alongside the matching runtime, browser and distribution packages.
+
+```sh
+git clone --recurse-submodules https://github.com/VampiricHQ/web.git vampiric-web
+cd vampiric-web/framework
+```
 
 Run from `framework/` with Blood 0.0.24. These commands work without a generated app.
 
@@ -74,7 +102,7 @@ to its declaration when the CLI can match the source. Use
 bindings before running the linter. It stops on failure and never applies
 fixes. Plain `vamp check` retains its existing scope. `vamp ci` also runs
 the binding checks, full tests and build against frozen dependencies.
-See [the toolkit comparison](../../extensions/TOOLKIT.md) for the design.
+See [the toolkit comparison](https://github.com/VampiricHQ/web/blob/main/extensions/TOOLKIT.md) for the design.
 
 ## Add an extension
 
@@ -90,7 +118,7 @@ vamp check --lint
 
 Both `permissions` and `vamp_permissions` resolve to the same reviewed tag. Preview works offline. Installation asks Blood to resolve the dependency and type-checks a temporary copy before applying the manifest, lock and starter together. An existing starter without the corresponding package blocks setup. Once installed, rerunning preserves your edits. Conflicting pins or grants require review. The installer accepts only names in its local catalog. A site listing alone grants no access to an app.
 
-The [catalog](../../extensions/README.md) explains the setup for each package. `auth` and `sqlite` require explicit native dependencies. `daisyui` adjusts the generated CSS recipe and leaves compilation to your Tailwind workflow. No initializer loads external services automatically. See [the staff example](../../examples/staff/README.md) for sign-in, MFA and a permission-scoped admin area.
+The [catalog](https://github.com/VampiricHQ/web/blob/main/extensions/README.md) explains the setup for each package. `auth` and `sqlite` require explicit native dependencies. `daisyui` adjusts the generated CSS recipe and leaves compilation to your Tailwind workflow. No initializer loads external services automatically. See [the staff example](https://github.com/VampiricHQ/web/blob/main/examples/staff/README.md) for sign-in, MFA and a permission-scoped admin area.
 
 ### Try Hemocortex
 
@@ -275,7 +303,7 @@ scenario navigates the health routes. An explicit request fails if the
 browser or driver is missing. Ordinary `vamp test` and `vamp ci` remain
 independent of Chromium.
 
-To exercise the full [Post workflow](../test/browser/README.md#generated-app-system-checks),
+To exercise the full [Post workflow](https://github.com/VampiricHQ/web/blob/main/framework/test/browser/README.md#generated-app-system-checks),
 use an HTML app with the local editor, these generators and a
 `visible_posts` reader scoped to `sql"published = 1"`.
 
@@ -336,28 +364,28 @@ an asset. Use `--browser` and `--target NAME` in separate invocations.
 | `data.browser.validator` | Whether `wasm-validate` was found on PATH |
 | `data.browser.probe_module` | `inspected`, `invalid` or `not_built` for the disposable module |
 | `data.browser.local_browser` | `unknown` because this command does no browser testing |
-| `data.browser.reference` | The dated [Chromium observation](../probes/wasm/README.md#chromium-host-probe) on one Linux host |
-| `data.browser.opt_in_host` | The dated [dedicated WebKitGTK test](../../tools/webkit/README.md) with a native Blood extension on Linux x86-64 |
+| `data.browser.reference` | The dated [Chromium observation](https://github.com/VampiricHQ/web/blob/main/framework/probes/wasm/README.md#chromium-host-probe) on one Linux host |
+| `data.browser.opt_in_host` | The dated [dedicated WebKitGTK test](https://github.com/VampiricHQ/web/blob/main/tools/webkit/README.md) with a native Blood extension on Linux x86-64 |
 
 Exit 0 means the compiler probe passed. Check `enhancement_enabled`
 before planning client work. The browser binding remains disabled. Keep
 ordinary forms and refresh links. To test the actual loader, run the
 separate host probe linked above. From `framework/`, use
 `VAMP_TEST_WASM=1 blood test --engine native vamp/wasm_tests.blood test/target_smoke_tests.blood`
-with [the Wasm tools](../probes/wasm/README.md) active.
+with [the Wasm tools](https://github.com/VampiricHQ/web/blob/main/framework/probes/wasm/README.md) active.
 
 ## Run a local app
 
 Use `vamp server --port 0 --database PATH` with a migrated database. The app binds loopback and reports its assigned port. The default port is 3000. Add `--editor` only for the local editing demo.
 
-Try the worker pool and [public post stream](../journal/README.md) in the journal app.
+Try the worker pool and [public post stream](https://github.com/VampiricHQ/web/blob/main/framework/journal/README.md) in the journal app.
 
 ```sh
 vamp db prepare
 vamp server --editor --workers 2 --max-in-flight 8 --drain-ms 5000 --realtime sse
 ```
 
-Journal defaults to one worker, four slots, a five-second drain and `--realtime off`. Choose 1–256 slots, 1–60000 milliseconds and at most one worker per slot. The host scheduler may allow fewer workers. Read the effective settings and bound port from the readiness line. With multiple workers, eligible reads of file-backed SQLite posts and pages can use [independent readers](../../bench/http/README.md#sqlite-read-isolation-on-2026-12-27) alongside the writer.
+Journal defaults to one worker, four slots, a five-second drain and `--realtime off`. Choose 1–256 slots, 1–60000 milliseconds and at most one worker per slot. The host scheduler may allow fewer workers. Read the effective settings and bound port from the readiness line. With multiple workers, eligible reads of file-backed SQLite posts and pages can use [independent readers](https://github.com/VampiricHQ/web/blob/main/bench/http/README.md#sqlite-read-isolation-on-2026-12-27) alongside the writer.
 
 Generated HTML and API servers support the same worker and drain settings. Each HTTP worker hands a complete request to a task with its own SQLite connection. The scheduler reserves capacity for both tasks. An unavailable queue returns 503. A timed-out write may have committed, so check stored state before retrying. API-only apps serve with realtime off. The CLI forwards only requested flags and rejects a child that fails to confirm its settings.
 
@@ -398,7 +426,7 @@ to preview removal of an untouched channel.
 
 Share a `vamp_web.ChannelClient` across topics. Allocate increasing IDs,
 discard stale callbacks, and GET the authorized HTTP resource after each
-reconnection before showing any data. Use the [loopback example](../journal/app/channels/README.md)
+reconnection before showing any data. Use the [loopback example](https://github.com/VampiricHQ/web/blob/main/framework/journal/app/channels/README.md)
 for backoff, message formats and a two-topic exercise. The generator opens
 no socket and installs no public route. Browsers keep the HTML refresh link.
 
@@ -437,13 +465,13 @@ vamp db prepare --environment test
 vamp cache clear --environment test
 ```
 
-The SQLite command switches the app and environment to a new generation in one statement. Its first result is generation 2. Requests in another namespace keep their keys. A clear leaves previous entries unreachable until bounded cleanup removes them. The command refuses unknown environments and custom database paths. Install the [migration](../journal/db/migrate/004_create_fragment_cache.blood) before using it. A missing database stays absent.
+The SQLite command switches the app and environment to a new generation in one statement. Its first result is generation 2. Requests in another namespace keep their keys. A clear leaves previous entries unreachable until bounded cleanup removes them. The command refuses unknown environments and custom database paths. Install the [migration](https://github.com/VampiricHQ/web/blob/main/framework/journal/db/migrate/004_create_fragment_cache.blood) before using it. A missing database stays absent.
 
-For another public projection, start with [the Journal reader](../journal/app/controllers/public_cache.blood) and [its database operations](../journal/config/cache.blood). Capture a key after permission and publication checks. Include every contributing version and bump the template revision when the view changes. Pass the next scheduled visibility change as `FragmentLifetime.transition_ms` in Unix milliseconds. Supply a shorter TTL when needed. Skip caching when a dependency is unknown. Use the original lookup slot for a late fill. Render normally when a read or write fails.
+For another public projection, start with [the Journal reader](https://github.com/VampiricHQ/web/blob/main/framework/journal/app/controllers/public_cache.blood) and [its database operations](https://github.com/VampiricHQ/web/blob/main/framework/journal/config/cache.blood). Capture a key after permission and publication checks. Include every contributing version and bump the template revision when the view changes. Pass the next scheduled visibility change as `FragmentLifetime.transition_ms` in Unix milliseconds. Supply a shorter TTL when needed. Skip caching when a dependency is unknown. Use the original lookup slot for a late fill. Render normally when a read or write fails.
 
 Journal advances list and detail revisions in the same transaction as a public change. After commit it sends the event and evicts older revisions. An interrupted eviction leaves stale keys inaccessible. The SQLite owner serves worker requests through its bounded queue. PostgreSQL uses the same migration. Each fill stores at most 256 KiB and reclaims at most 16 expired rows.
 
-Use `MemoryFragments` with explicit clock ticks for deterministic tests. See [the cache contract](../web/cache_tests.blood) for get, put, fetch, delete and expiry and [the integration tests](../journal/test/cache_tests.blood) for visibility, rollback and shared workers.
+Use `MemoryFragments` with explicit clock ticks for deterministic tests. See [the cache contract](https://github.com/VampiricHQ/web/blob/main/framework/web/cache_tests.blood) for get, put, fetch, delete and expiry and [the integration tests](https://github.com/VampiricHQ/web/blob/main/framework/journal/test/cache_tests.blood) for visibility, rollback and shared workers.
 
 ## Verify and reproduce a SQLite schema
 
@@ -513,7 +541,7 @@ extra declarations.
 
 From the framework root, run `blood test vamp/databases_tests.blood` and
 `blood test --engine native journal/test/databases_tests.blood`. With the
-[PostgreSQL test tools](../README.md#database-adapter-checks), run
+[PostgreSQL test tools](https://github.com/VampiricHQ/web/blob/main/framework/README.md#database-adapter-checks), run
 `VAMP_TEST_PG=1 blood test --engine native web/databases_tests.blood`.
 
 ## Run a task in a generated app
@@ -667,7 +695,7 @@ from the journal so generated applications work without an asset build.
 ## Upgrade a generated application
 
 On Linux x64, run `vamp update` to install the
-[latest published release](https://github.com/VampiricHQ/web/releases/latest).
+[latest published release](https://github.com/VampiricHQ/cli/releases/latest).
 Inside a generated app this also updates its runtime and template. Commit
 or back up your app first, including `vendor/`, `package.lock` and
 `.vamp/generators/new.json`.
@@ -727,7 +755,7 @@ matching CLI.
 ### Shipping the next version
 
 Keep the CLI, web and server package versions in sync. Build and verify the
-[release archive](../../tools/package_cli/README.md) from a clean checkout.
+[release archive](https://github.com/VampiricHQ/web/blob/main/tools/package_cli/README.md) from a clean checkout.
 Publish the matching `vamp-X.Y.Z-linux-x64.tar` asset on the `vX.Y.Z`
 GitHub release before marking it latest. Use a new version for each build.
 A runtime-only
@@ -796,7 +824,7 @@ after older application instances and cached documents are retired.
 
 ### Package the Blood client
 
-`vamp assets build --wasm --json` publishes the [portable v1 client](../client/README.md)
+`vamp assets build --wasm --json` publishes the [portable v1 client](https://github.com/VampiricHQ/web/blob/main/framework/client/README.md)
 with the ordinary assets in one manifest. Journal already declares the
 required workspace members. The flag needs Blood 0.0.24, Clang with wasm32
 support, `wasm-ld` (or `BLOOD_WASM_LD`) and `wasm-validate` on PATH.
@@ -862,7 +890,7 @@ Failure leaves the previous manifest active.
 The optional file takes one of the 256 entries and shares the 16 MiB
 bundle limit. Keep `vamp.wasm` out of `app/assets/manifest.json`. Only
 the fingerprinted URL serves the module. Pages still request zero Wasm
-bytes by default. The [dedicated WebKitGTK test host](../../tools/webkit/README.md#test-the-packaged-client)
+bytes by default. The [dedicated WebKitGTK test host](https://github.com/VampiricHQ/web/blob/main/tools/webkit/README.md#test-the-packaged-client)
 recognizes Journal's opted-in Post forms. A missing or incompatible module
 leaves ordinary submission in place.
 The second command retires the module. The third removes unchanged
@@ -933,7 +961,7 @@ An application with no registered catalogs reports that explicitly.
 Declare the view keys in `config/locales/catalog.blood`, translate each key
 in the language files and return `vamp_web.check_locales(keys, catalogs)`
 as the optional `locales` field of `vamp_web.Metadata`. Read
-[locales and civil time](../web/LOCALES.md) for placeholder and timezone
+[locales and civil time](https://github.com/VampiricHQ/web/blob/main/framework/web/LOCALES.md) for placeholder and timezone
 handling.
 
 ## Find a change without reading every resource
@@ -955,7 +983,7 @@ Blood releases the file lock on exit. Empty lock files stay in
 `$XDG_CACHE_HOME/vamp` or `$HOME/.cache/vamp`, one per simultaneous reader
 at peak use. A compile error returns incomplete context without stale routes.
 Older workspaces use the ordinary entry for metadata. The
-[scale exercise](../../bench/agents/README.md#how-much-context-does-a-growing-application-return)
+[scale exercise](https://github.com/VampiricHQ/web/blob/main/bench/agents/README.md#how-much-context-does-a-growing-application-return)
 shows how to compare one resource with 100 using native Blood tests.
 
 ## Process background jobs
@@ -966,24 +994,24 @@ Stop that process with Ctrl-C or SIGTERM. Inspect the latest 50 jobs
 using `vamp jobs list --json`. Select a non-default queue with
 `--queue NAME` on work and list. After correcting the cause, return a
 parked job to the queue with `vamp jobs retry ID`. See
-[leases and replay](../web/JOBS.md#run-work-separately-from-http)
+[leases and replay](https://github.com/VampiricHQ/web/blob/main/framework/web/JOBS.md#run-work-separately-from-http)
 for the transaction boundary and duplicate delivery precautions.
 
 Run `vamp generate schedule PublishPost` for a registered job, then
 `vamp db migrate`. Review `app/jobs/publish_post_schedule.blood` and
 run `vamp jobs tick --json` once per external timer invocation. See
-[UTC schedule semantics](../web/JOBS.md#schedule-recurring-work) before
+[UTC schedule semantics](https://github.com/VampiricHQ/web/blob/main/framework/web/JOBS.md#schedule-recurring-work) before
 starting the separate `scheduled` queue.
 
 For multi-step local work, run `vamp generate workflow PublishPost`,
 then `vamp db migrate`. The generated
-[workflow](../web/JOBS.md#resume-a-job-in-bounded-batches) shares the
+[workflow](https://github.com/VampiricHQ/web/blob/main/framework/web/JOBS.md#resume-a-job-in-bounded-batches) shares the
 original handler and resumes from the last committed cursor.
 
 ## Preview a weekly email
 
 Run `vamp generate mailer Digest`, `vamp db migrate` and
-`vamp mail preview Digest weekly`. See the [mail guide](../web/MAIL.md)
+`vamp mail preview Digest weekly`. See the [mail guide](https://github.com/VampiricHQ/web/blob/main/framework/web/MAIL.md)
 for the recording provider, consent checks and queue examples.
 
 ## Mount a reader engine

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="128" height="128" role="img">
+<title>vampiric-cli</title>
+<g>
+<g transform="scale(.1875)">
+<path fill="#BD93F9" d="M37 48Q22 24 1 22Q12 36 3 62Q16 54 17 74Q26 66 34 86L43 52ZM91 48Q106 24 127 22Q116 36 125 62Q112 54 111 74Q102 66 94 86L85 52Z"/>
+<path fill="#8551D4" d="M5 26Q28 40 36 67L34 86Q26 66 17 74Q20 49 5 26ZM123 26Q100 40 92 67L94 86Q102 66 111 74Q108 49 123 26Z"/>
+<rect x="28" y="33" width="72" height="66" rx="13" fill="#120F24" stroke="#8BE9FD" stroke-width="5"/>
+<path stroke="#8BE9FD" stroke-width="3" d="M29 49H99"/>
+<path stroke="#BD93F9" stroke-linecap="round" stroke-width="4" d="M40 41H40.2M47 41H47.2M54 41H54.2"/>
+<path fill="#FF599D" d="M42 55L68 70Q72 73 68 76L52 88C43 95 34 83 44 78L55 73Q43 68 42 55Z"/>
+<path fill="#FFD3E8" d="M43 84Q43 80 50 80Q45 82 45 86Q43 86 43 84Z"/>
+<path class="vamp-cli-cursor" stroke="#8BE9FD" stroke-width="7" stroke-linecap="round" d="M72 85H86"/>
+</g>
+</g>
+</svg>

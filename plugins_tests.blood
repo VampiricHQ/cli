@@ -52,7 +52,7 @@ test "plugins cannot shadow core commands or read descriptors from paths" {
         assert generate_extension("plugin", "Reports").body.ok
         let path = "/project/config/plugins.blood"
         let source = std.sys.Fs.read_text(path)?
-        for replacement in [source.replace("0.0.1", "9.9.9"), source.replace("\"effects\":[]", "\"effects\":[\"shell\"]"),
+        for replacement in [source.replace(vamp_web.version(), "9.9.9"), source.replace("\"effects\":[]", "\"effects\":[\"shell\"]"),
                             source.replace("reports_summary", "other_summary"), "$source\n$source"] {
             assert replacement != source
             std.sys.write_text(path, replacement)?
