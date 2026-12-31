@@ -1,4 +1,4 @@
-<img src="https://raw.githubusercontent.com/VampiricHQ/cli/main/vampiric-cli.svg" width="88" alt="">
+<img src="https://raw.githubusercontent.com/VampiricHQ/cli/main/vampiric-cli-animated.svg" width="88" alt="">
 
 # Vamp CLI
 
