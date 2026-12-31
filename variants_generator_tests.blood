@@ -24,6 +24,7 @@ test "variants require storage and add one independent reversible migration and 
         let migration = "/project/database/changes/003_create_vamp_variants.blood"
         let ddl = std.sys.Fs.read_text(migration)?
         assert ddl.contains("UNIQUE (blob_id, preset, processor_version)") && ddl.contains("CREATE TABLE vamp_blob_variants")
+        assert ddl.contains("CREATE TABLE vamp_record_images") && ddl.contains("CREATE INDEX vamp_image_record")
         assert std.sys.Fs.read_text("/project/config/jobs.blood")?.contains("run_variant_job(lease, data)")
         let storage = registered_batch("/project", "blog", .{ kind: "storage", record: "Blob" })?
         assert (try inverse_batch("/project", storage)) is .Err(_)

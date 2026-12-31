@@ -5,7 +5,7 @@ priv const VARIANT_MIGRATION: str = "create_vamp_variants"
 priv fn variants_generator() -> Generator {
     Generator { info: CommandInfo {
         path: "generate variants", usage: "vamp generate variants [--dry-run]",
-        description: "Add bounded JPEG, PNG and WebP thumbnails and previews to private attachments.",
+        description: "Add bounded JPEG, PNG, WebP and AVIF thumbnails and previews to private attachments.",
         requires_app: true, mutating: true, arguments: ["[--dry-run]"],
         examples: ["vamp generate variants --dry-run --json"],
     }, plan: variant_files }

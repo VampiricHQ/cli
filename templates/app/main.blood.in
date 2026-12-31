@@ -120,8 +120,14 @@ priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, t
     config.assets = assets
     config.environment = profile.environment
     config.workers = true
+    let guarded = profile.clone()
+    for i in 0..table.routes.len() {
+        if table.routes[i].method == .Post && !table.routes[i].image_field.is_empty() {
+            guarded.image_routes.push((i + 1).to_u32())
+        }
+    }
     provide { Application(config, table), http.Exchange.FromApp,
-              vamp_server.Streams(table.streams, .{}), vamp_server.Guarded(profile), http.Ticker.None, http.PipeLane.None } {
+              vamp_server.Streams(table.streams, .{}), vamp_server.Guarded(guarded), http.Ticker.None, http.PipeLane.None } {
         serve_actions(move server, signals, pool, options, config, table)?
     }
 }

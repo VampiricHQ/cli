@@ -7,6 +7,8 @@ priv struct Endpoint {
     handler: str
     output: str = "html"
     editor: bool = false
+    // A named multipart control opts a POST action into the private image budget.
+    image_field: str = ""
 }
 
 priv fn reader_endpoint(row: vamp_web.NamedRoute) -> Endpoint {
@@ -25,6 +27,7 @@ priv struct ResourceRoutes {
 priv struct Route {
     method: http.Method
     info: vamp_web.RouteInfo
+    image_field: str = ""
 }
 
 /// Multiple outputs of the same controller share one resource in context and stats.

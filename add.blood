@@ -127,7 +127,10 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
     let paths: Vec<str> = ["workspace.blood", "package.blood", "package.lock", "config/api_only.blood",
                  "framework/vamp_web/package.blood", starter.path.clone()]
     let css = "app/assets/vamp.css"
-    if item.name == "image" { paths.push("config/image_worker.blood") }
+    if item.name == "image" {
+        paths.push("config/image_worker.blood")
+        paths.push("app/actions/vamp_images.blood")
+    }
     if item.name == "daisyui" { paths.push(css.clone()) }
     let state = snapshot(app.root, paths)?
     if original(state, "framework/vamp_web/package.blood")? is .None {
@@ -148,10 +151,11 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
         fail plan_problem(starter.path, "Move the existing app file before installing the starter")
     }
     if item.name == "image" {
-        let worker = image_worker_starter(app.name)
-        if original(state, worker.path)? is .None {
-            plan.edits.push(file_edit(state, worker.path, [worker.clone()])?)
-        } else if !installed { fail plan_problem(worker.path, "Move the existing image worker before installing") }
+        for file in [image_worker_starter(app.name), image_actions_starter(app.name)] {
+            if original(state, file.path)? is .None {
+                plan.edits.push(file_edit(state, file.path, [file.clone()])?)
+            } else if !installed { fail plan_problem(file.path, "Move the existing image file before installing") }
+        }
     }
     if item.name == "postgres" || item.name == "hemocortex" {
         let before = original(state, "workspace.blood")? ?? fail plan_problem("workspace.blood", "Restore the app workspace")

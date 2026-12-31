@@ -299,3 +299,50 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
     0
 }
 "#
+
+priv fn image_actions_starter(app: str) -> Proposal {
+    Proposal { path: "app/actions/vamp_images.blood", content: "namespace ${app}\n\n$IMAGE_ACTIONS" }
+}
+
+priv const IMAGE_ACTIONS: str = r#"// Use the same declaration for the view, the endpoint's image_field and the action.
+priv fn image_file(field: vamp_image.Field) -> html.Html fails { html.Error } {
+    vamp_web.image_input(field.slot, field.many)?
+}
+
+// Supply the configured host. Authorize the parent in this scope before staging.
+priv fn image_request(req: http.Request, host: str, field: vamp_image.Field, secure: bool = true)
+    -> (i64, vamp_web.ImageForm) needs { vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { vamp_web.SessionError } {
+    let (input, form) = vamp_server.image_session_input(req, host, field.slot, secure)?
+    let visit = vamp_web.session_request(input)?
+    let scope = vamp_web.owner_scope(visit.handle, .Write) ?? fail vamp_web.SessionError.Denied
+    let owner = vamp_web.positive_id("$scope") ?? fail vamp_web.SessionError.Denied
+    (owner, form)
+}
+
+priv fn image_binding(row: vamp_web.ImageRecord, field: vamp_image.Field) -> vamp_server.ImageBinding {
+    vamp_server.ImageBinding { record: row.clone(), name: field.slot.clone(), many: field.many }
+}
+
+// Store originals before acquiring the parent write transaction.
+priv fn stage_images(field: vamp_image.Field, form: vamp_web.ImageForm, now: i64)
+    -> Vec<vamp_server.StagedImage> needs { sql.Db, std.sys.Random, vamp_server.BlobStorage, vamp_server.VariantAccess }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    vamp_server.stage_record_images(form.files, field.many, now, vamp_image.orientation)?
+}
+
+// Call inside the parent insert/update. Dispatch pending changes after commit.
+priv fn save_record_images(tx: sql.Tx, row: vamp_web.ImageRecord, field: vamp_image.Field,
+                           files: [vamp_server.StagedImage], mut pending: vamp_web.PendingChanges)
+    -> Vec<i64> needs { sql.Db, vamp_server.VariantAccess }
+    fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    vamp_server.assign_record_images(tx, image_binding(row, field), files, mut pending)?
+}
+
+// Pass a row from vamp_server.record_images(image_binding(row, field)).
+priv fn record_image(image: vamp_server.RecordImage, alt: str, sizes: str = "100vw") -> Option<html.Html>
+    needs { sql.Db } fails { sql.Error } {
+    if !image.ready()? { return .None }
+    vamp_image.attachment(image.blob_id, image.width.to_u32(), image.height.to_u32(), alt, sizes)
+}
+"#

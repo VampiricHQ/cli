@@ -32,6 +32,10 @@ test "preview is offline, includes native access and produces a typed starter fo
                 assert starter.content.contains("attachment_image(") && starter.content.contains("vamp_image.orientation(original)")
                 assert image_worker_starter(app.name).content.contains("namespace garden.worker")
                 assert image_worker_starter(app.name).content.contains("vamp_image.resize_for_worker(")
+                assert text.contains("app/actions/vamp_images.blood")
+                let actions = image_actions_starter(app.name).content
+                assert actions.contains("vamp_server.image_session_input(") && actions.contains("vamp_web.owner_scope(")
+                assert actions.contains("vamp_server.assign_record_images(") && actions.contains("image.ready()")
                 assert starter.content.contains("vamp_web.variant_source(")
             }
             if item.name == "mysql" { assert starter.content.contains("vamp_mysql.Config") }
