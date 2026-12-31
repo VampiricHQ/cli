@@ -362,6 +362,7 @@ priv fn apply_inverse(app: Project, batch: Batch, work: Prepared)
         let path = database_target(app, options)?
         if std.sys.Fs.resolve(path)? != path { fail plan_problem(path, "Use a direct development database path") }
         std.sys.Fs.make_dir_all(std.path.join(app.root, "tmp"))?
+        prepare_database_directory(app.root, path)?
         let .Some(guard) = std.sys.Fs.try_lock_path(path)? else {
             fail plan_problem(path, "Database is busy. Retry after the other operation completes")
         }
