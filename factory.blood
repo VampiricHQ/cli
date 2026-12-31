@@ -51,7 +51,7 @@ priv fn factory_project(app: Project, files: [str]) -> bool needs { std.sys.Env 
     if std.sys.Env.var("VAMP_STATIC_CACHE") == .Some("0") || app.workspace != app.root ||
        app.member != "." || app.pin != VAMP_BLOOD ||
        (app.entry != "${app.name}.main" && app.entry != "${app.name}.site.main" &&
-        app.entry != "${app.name}.site.feed") { return false }
+        app.entry != "${app.name}.site.feed.main") { return false }
     // locate_project derives these targets from the publication marker.
     let .Some(targets) = app.example_targets else { return false }
     if targets.development != "tmp/development.hcx" || targets.testing != "tmp/test.hcx" { return false }

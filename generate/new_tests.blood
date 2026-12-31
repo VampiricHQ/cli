@@ -163,8 +163,11 @@ test "a static Hemocortex site previews a complete publishing app without openin
             if file.path == "config/static.blood" {
                 assert file.content.contains(STATIC_DIRECTORY) && file.content.contains("VAMP_DATABASE")
                 assert file.content.contains("myblog.publish_database") && file.content.contains("myblog.setup_publication")
+                assert file.content.lines().contains("// vamp:feed json site.feed.main")
+            }
+            if file.path == "config/static_feed.blood" {
+                assert file.content.contains("namespace myblog.site.feed") && file.content.contains("pub fn main()")
                 assert file.content.contains("myblog.publish_feed") && file.content.contains("VAMP_FEED")
-                assert file.content.lines().contains("// vamp:feed json site.feed") && file.content.contains("pub fn feed()")
             }
             if file.path == "db/migrations.blood" {
                 assert file.content.contains("create_studio_assets_001()") && file.content.contains("create_posts_002()")
@@ -176,7 +179,7 @@ test "a static Hemocortex site previews a complete publishing app without openin
                 std.sys.write_text("/trial/config/database.blood", file.content)?
             }
         }
-        for path in ["config/static.blood", "app/models/publication.blood", "app/views/publication.blood",
+        for path in ["config/static.blood", "config/static_feed.blood", "app/models/publication.blood", "app/views/publication.blood",
                      "db/migrate/001_create_studio_assets.blood", "db/migrate/002_create_posts.blood",
                      "db/migrate/003_create_post_images.blood", "test/publication_tests.blood",
                      "app/assets/vamp.css", "public/assets/vamp.css", "app/models/publication_feed.blood"] {

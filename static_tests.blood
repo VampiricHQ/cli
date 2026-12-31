@@ -240,7 +240,7 @@ priv layer ToolRunner.FeedEntry(expected: str): ToolRunner needs { std.sys.Fs } 
     }
 }
 
-test "only a feed build with the separate entry declaration compiles site.feed" {
+test "only a feed build with the separate entry declaration compiles site.feed.main" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
         let app = context_app()
         asset_fixture()?
@@ -250,8 +250,8 @@ test "only a feed build with the separate entry declaration compiles site.feed" 
         provide { ToolRunner.FeedEntry("garden.site.main") } {
             assert build_site(app, .{}, true, .None, .Some("posts.json"))?.body.ok
         }
-        std.sys.write_text("/app/config/static.blood", "$STATIC_DIRECTORY\n// vamp:feed json site.feed\n")?
-        provide { ToolRunner.FeedEntry("garden.site.feed") } {
+        std.sys.write_text("/app/config/static.blood", "$STATIC_DIRECTORY\n// vamp:feed json site.feed.main\n")?
+        provide { ToolRunner.FeedEntry("garden.site.feed.main") } {
             assert build_site(app, .{}, true, .None, .Some("posts.json"))?.body.ok
         }
         provide { ToolRunner.Site } {

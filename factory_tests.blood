@@ -34,7 +34,7 @@ test "factory recognizes only the exact default static publication sources and r
             std.r#test.assert_eq("locked runtime", factory_runtime_key(files), FACTORY_RUNTIME)
             assert factory_project(app, files)
             let feed = app.clone()
-            feed.entry = "post.site.feed"
+            feed.entry = "post.site.feed.main"
             assert factory_project(feed, files)
             feed.entry = "post.site.other"
             assert !factory_project(feed, files)

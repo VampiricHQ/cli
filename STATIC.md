@@ -101,8 +101,8 @@ filename and the corresponding `.png`, `.jpg` or `.webp` extension. An optional
 The same 512 KiB limit and content checks apply to each image as in Studio.
 The export contains only the referenced public files.
 
-The generated `// vamp:feed json site.feed` marker selects a dedicated
-`APP.site.feed` entry point. A feed build can compile the shared views
+The generated `// vamp:feed json site.feed.main` marker selects a dedicated
+`APP.site.feed.main` entry point. A feed build can compile the shared views
 without compiling the database engine, migrations or seeds.
 Custom directory exporters can handle both inputs in `APP.site.main` by declaring
 `// vamp:feed json` in `config/static.blood` and reading the explicit

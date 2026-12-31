@@ -298,7 +298,7 @@ priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: O
     let directory = config.lines().contains(STATIC_DIRECTORY)
     // A dedicated entry keeps setup and database code out of a feed build.
     // Older exporters handle both sources in site.main.
-    let separate_feed = input is .Some && config.lines().contains("// vamp:feed json site.feed")
+    let separate_feed = input is .Some && config.lines().contains("// vamp:feed json site.feed.main")
     let feed: Option<str> = .None
     if input is .Some(file) {
         if source is .Some || !directory || (!separate_feed && !config.lines().contains("// vamp:feed json")) {
@@ -317,7 +317,7 @@ priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: O
     defer { let _ = try std.sys.Fs.remove_tree(stage) }
     let executable = "$stage/render"
     let exporter = app.clone()
-    exporter.entry = if separate_feed { "${app.name}.site.feed" } else { "${app.name}.site.main" }
+    exporter.entry = if separate_feed { "${app.name}.site.feed.main" } else { "${app.name}.site.main" }
     let browser = directory && starter_wasm(app.root)?
     let (stock, cache) = select_exporter(exporter, frozen, directory, browser)
     if !stock {
