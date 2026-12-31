@@ -343,6 +343,7 @@ priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: O
             fail site_error(STATIC_EXPORTER, "The static directory exporter failed. Check the site entry point.")
         }
     } else { render_site_pages(app, executable, stage, database, cache)? }
+    if directory && config.lines().contains("// vamp:feed json site.feed.main") { responsive_publication(app.root, stage)? }
     if browser { stage_directory_browser(app, "$stage/site", cache, stock, images)? }
     let _ = stage_frontend(app.root, "$stage/site")?
     success("build", publish_site(app.root, stage)?)

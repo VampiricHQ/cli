@@ -26,6 +26,10 @@ test "preview is offline, includes native access and produces a typed starter fo
             assert text.contains("package.lock") && text.contains(starter.path)
             let native: Vec<str> = ["auth", "sqlite", "mysql", "mongodb"]
             assert text.contains("--allow-ffi") == native.contains(item.name)
+            if item.name == "image" {
+                assert text.contains("config/image_worker.blood") && starter.content.contains("vamp_server.attach_image")
+                assert image_worker_starter(app.name).content.contains("namespace garden.worker")
+            }
             if item.name == "mysql" { assert starter.content.contains("vamp_mysql.Config") }
             if item.name == "mongodb" { assert starter.content.contains("vamp_mongodb.get") }
             assert starter.content.contains("namespace garden") && starter.content.contains("vamp_${item.name}.")

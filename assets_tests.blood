@@ -216,3 +216,20 @@ test "only installed images produce responsive assets, shared by directory and s
         assert vamp_web.read_asset_manifest(std.sys.Fs.read_text("/app/public/assets/manifest.json")?)? == first
     }
 }
+
+test "Studio cover and gallery inline tags share responsive media without sharing priority" {
+    provide { std.sys.MemFs, ToolRunner.ImageFixture } {
+        std.sys.Fs.make_dir_all("/app/stage/site/media")?
+        std.sys.Fs.make_dir_all("/app/stage/site/posts/story")?
+        std.sys.write_text("/app/package.blood", "Dep { name: \"vamp_image\", caps: [] }")?
+        let id = std.enc.hex_str(std.crypto.sha256("image"))
+        std.sys.write_text("/app/stage/site/media/$id.png", "image")?
+        let page = "/app/stage/site/posts/story/index.html"
+        std.sys.write_text(page, "<h1>Story</h1><img src=\"/media/$id.png\" alt=\"Cover\"><div><img src=\"/media/$id.png\" alt=\"Lake\" loading=\"lazy\"></div>")?
+        responsive_publication("/app", "/app/stage")?
+        let output = std.sys.Fs.read_text(page)?
+        assert output.count("srcset=") == 2 && output.count("fetchpriority=") == 1
+        assert output.count("320w") == 2 && output.count("401w") == 2
+        assert output.contains("alt=\"Lake\" loading=\"lazy\"") && std.sys.Fs.list("/app/stage/site/media")?.len() == 3
+    }
+}

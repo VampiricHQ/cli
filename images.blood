@@ -1,13 +1,17 @@
 namespace vamp
 
-priv fn image_sources(root: str) -> Vec<str> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
-    let sources: Vec<str> = []
-    if !inspect_path(root, "package.blood", false)? { return sources }
+priv fn images_enabled(root: str) -> bool needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !inspect_path(root, "package.blood", false)? { return false }
     let enabled = false
     for line in manifest_text("$root/package.blood")?.lines() {
         if line.trim().starts_with(r#"Dep { name: "vamp_image","#) { enabled = true }
     }
-    if !enabled || !inspect_path(root, "app/images", true)? { return sources }
+    enabled
+}
+
+priv fn image_sources(root: str) -> Vec<str> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let sources: Vec<str> = []
+    if !images_enabled(root)? || !inspect_path(root, "app/images", true)? { return sources }
     let folders: Vec<str> = [""]
     let index = 0u64
     while index < folders.len() {
@@ -42,35 +46,12 @@ priv fn stage_images(root: str, stage: str, old: Option<vamp_web.AssetManifest>,
     for name in image_sources(root)? {
         let source = "app/images/$name"
         let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$source", 33_554_432)?
-        let codec = if name.ends_with(".png") { "png" } else if name.ends_with(".webp") { "webp" } else { "jpeg" }
-        // Fixed filenames inside the private stage keep user paths out of ImageMagick syntax.
-        std.sys.Fs.write("$stage/input", bytes.view_of().to_vec())?
-        let previous = 0u64
-        for width in [320u64, 640, 960, 1280, 1920] {
-            let cmd = std.sys.command("magick")
-            cmd.cwd = stage.clone()
-            cmd.timeout_ns = 30_000_000_000
-            cmd.args = ["-limit", "memory", "256MiB", "-limit", "map", "512MiB", "-limit", "disk", "0",
-                "$codec:input[0]", "-auto-orient", "-colorspace", "sRGB", "-strip", "-resize", "${width}x>",
-                "-quality", "80", "-write", "webp:variant.webp", "-format", "%w %h", "info:"]
-            let report = ToolRunner.run(cmd)?
-            let invalid = asset_problem(source, "Cannot resize image with ImageMagick 7 and WebP")
-            let dimensions = report.stdout.trim().split(" ")
-            if report.status != 0 || dimensions.len() != 2 { fail invalid }
-            let w = std.text.parse_u64(dimensions[0]) ?? fail invalid
-            let h = std.text.parse_u64(dimensions[1]) ?? fail invalid
-            if w == 0 || h == 0 || w > width { fail invalid }
-            if w == previous { break }
-            previous = w
-            let data = std.sys.Fs.read_regular_bounded_nofollow("$stage/variant.webp", vamp_web.MAX_ASSET_BYTES)?
-            total += data.len()
+        for item in convert_image(stage, source, bytes.view_of())? {
+            total += item.data.len()
             if total > vamp_web.MAX_BUNDLE_BYTES || entries.len() >= 256 { fail vamp_web.AssetError.Limit }
-            let logical = "vamp-image/$name/$w-$h.webp"
-            entries.push(stage_asset(root, stage, old, mut publish, logical, data.view_of())?)
-            if w < width { break }
+            let logical = "vamp-image/$name/${item.width}-${item.height}.webp"
+            entries.push(stage_asset(root, stage, old, mut publish, logical, item.data)?)
         }
-        std.sys.Fs.remove("$stage/input")?
-        std.sys.Fs.remove("$stage/variant.webp")?
     }
 }
 
@@ -91,5 +72,103 @@ priv fn stage_directory_images(root: str, site: str) -> vamp_web.AssetManifest
         vamp_web.AssetError.Declaration | vamp_web.AssetError.Manifest | vamp_web.AssetError.Limit =>
             fail asset_problem("app/images", "Check image names and bundle limits"),
         _ => ?,
+    }
+}
+
+priv struct ImageSize { width: u64, height: u64, data: Vec<u8> }
+
+priv fn convert_image(stage: str, source: str, bytes: [u8]) -> Vec<ImageSize>
+    needs { std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let sizes: Vec<ImageSize> = []
+    let codec = if source.ends_with(".png") { "png" } else if source.ends_with(".webp") { "webp" } else { "jpeg" }
+    // Fixed filenames inside the private stage keep user paths out of ImageMagick syntax.
+    std.sys.Fs.write("$stage/input", bytes.to_vec())?
+    let previous = 0u64
+    for width in [320u64, 640, 960, 1280, 1920] {
+        let cmd = std.sys.command("magick")
+        cmd.cwd = stage.clone()
+        cmd.timeout_ns = 30_000_000_000
+        cmd.args = ["-limit", "memory", "256MiB", "-limit", "map", "512MiB", "-limit", "disk", "0",
+            "$codec:input[0]", "-auto-orient", "-colorspace", "sRGB", "-strip", "-resize", "${width}x>",
+            "-quality", "80", "-write", "webp:variant.webp", "-format", "%w %h", "info:"]
+        let report = ToolRunner.run(cmd)?
+        let invalid = asset_problem(source, "Cannot resize image with ImageMagick 7 and WebP")
+        let dimensions = report.stdout.trim().split(" ")
+        if report.status != 0 || dimensions.len() != 2 { fail invalid }
+        let w = std.text.parse_u64(dimensions[0]) ?? fail invalid
+        let h = std.text.parse_u64(dimensions[1]) ?? fail invalid
+        if w == 0 || h == 0 || w > width { fail invalid }
+        if w == previous { break }
+        previous = w
+        let data = std.sys.Fs.read_regular_bounded_nofollow("$stage/variant.webp", vamp_web.MAX_ASSET_BYTES)?
+        sizes.push(ImageSize { width: w, height: h, data: data.view_of().to_vec() })
+        if w < width { break }
+    }
+    std.sys.Fs.remove("$stage/input")?
+    std.sys.Fs.remove("$stage/variant.webp")?
+    sizes
+}
+
+/// Only visit the exporter's public snapshot, never the database or draft records.
+/// Both the Studio and feed renderers use the same digest URLs and article tags.
+priv fn responsive_publication(root: str, stage: str)
+    needs { std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let site = "$stage/site"
+    if !images_enabled(root)? || !inspect_path(site, "media", true)? { return }
+    let inventory = SiteInventory {}
+    site_inventory(site, "", mut inventory)?
+    let scratch = "$stage/convert"
+    std.sys.Fs.create_dir_mode(scratch, 448)?
+    let attrs = Map.new<str, str>()
+    let written = std.Set.new<str>()
+    let total = inventory.bytes
+    for entry in inventory.entries {
+        let path = entry.path
+        if !path.starts_with("media/") || path.ends_with("/") { continue }
+        let mime = if path.ends_with(".png") { "image/png" } else if path.ends_with(".jpg") { "image/jpeg" } else { "image/webp" }
+        if (vamp_web.static_image_path(entry.sha256, mime) ?? "") != path { continue }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$site/$path", 524_288)?
+        let candidates = ""
+        let dimensions = ""
+        for item in convert_image(scratch, path, bytes.view_of())? {
+            let digest = std.enc.hex_str(std.crypto.sha256(item.data))
+            let file = "media/vamp-$digest.webp"
+            if written.insert(file.clone()) {
+                total += item.data.len()
+                if total > 209_715_200 { fail asset_problem(path, "Static output exceeds 200 MiB") }
+                let fd = std.sys.Fs.open("$site/$file", .CreateNew)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.write_all(fd, item.data)?
+            }
+            if !candidates.is_empty() { candidates.push(", ") }
+            candidates.push("/$file ${item.width}w")
+            dimensions = "width=\"${item.width}\" height=\"${item.height}\""
+        }
+        attrs.insert("/$path", "$dimensions srcset=\"$candidates\"")
+    }
+    for entry in inventory.entries {
+        if !entry.path.starts_with("posts/") || !entry.path.ends_with("/index.html") { continue }
+        let path = "$site/${entry.path}"
+        let markup = std.sys.Fs.read_text(path) ?? fail asset_problem(path, "Cannot read article HTML")
+        let lines: Vec<str> = []
+        for line in markup.split("<img ") {
+            if line.starts_with("src=\"/media/") {
+                let parts = line.split("\"")
+                if parts.len() >= 4 && attrs.lookup(parts[1]) is .Some(attributes) {
+                    let gallery = line.split(">")[0].contains("loading=\"lazy\"")
+                    let sizes = if gallery { "(min-width: 46rem) 22rem, 90vw" } else { "(min-width: 52rem) 46rem, 90vw" }
+                    let priority = if gallery { "" } else { "fetchpriority=\"high\" " }
+                    lines.push("$attributes sizes=\"$sizes\" $priority$line")
+                    continue
+                }
+            }
+            lines.push(line.clone())
+        }
+        let updated = std.text.join(lines, "<img ")
+        if updated != markup {
+            let tmp = "$scratch/article"
+            exclusive(tmp, updated)?
+            std.sys.Fs.rename(tmp, path)?
+        }
     }
 }

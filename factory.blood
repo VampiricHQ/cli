@@ -3,7 +3,7 @@ namespace vamp
 // The sorted vendor sources and package.lock from a clean publication
 // generated with this release. Recompute with the factory release test
 // after changing the runtime or pinned dependencies. Never consult new.json.
-priv const FACTORY_RUNTIME: str = "e98d1e2b772b2ba2eb9211294097cf0247a3562bd47827b01a604ccf016d7f0c"
+priv const FACTORY_RUNTIME: str = "54d2ad61e885749aff6d6b6f95e9711002ce9b6c51df463088c9d8e303f6029d"
 
 // A hand-renamed app can have a valid identifier but shadow a package
 // in the pinned lock. Blood refuses to compile such a workspace.
