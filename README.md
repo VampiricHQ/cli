@@ -2,6 +2,8 @@
 
 # Vamp CLI
 
+[Website](https://vampiric.dev/cli/) · [Install Vamp CLI](https://vampiric.dev/cli/#install) · [Command reference](https://vampiric.dev/docs/cli/)
+
 **Vamp CLI is the standalone command-line toolkit for the Blood and Vampiric ecosystems.** This repository owns the `vamp` executable, its commands, generators and releases. [Vampiric Web](https://github.com/VampiricHQ/web) is the web framework. Building a Web app is one of the things you can do with Vamp.
 
 Our ambition is to make Vamp CLI **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. We want one command to take you from choosing a Blood version to creating, testing, building and deploying a project. Blood version management should work in any Blood project, even one that doesn’t use Web.
@@ -18,6 +20,16 @@ inspect the generated site.
 [Download for Linux x64](https://github.com/VampiricHQ/cli/releases/latest) · [Roadmap](ROADMAP.md) · [Web documentation](https://vampiric.dev/docs/)
 
 ## Install for your user
+
+On Linux x86-64, install the latest release without sudo.
+
+```sh
+curl -fsSL https://vampiric.dev/cli/install.sh | bash
+```
+
+The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.sh) checks the archive against the release checksum, runs the bundled installer and prints the installed version. If it adds `~/.local/bin` to your Bash, Zsh or Fish configuration, open a new terminal. To skip shell changes, replace `| bash` with `| VAMP_NO_MODIFY_PATH=1 bash`.
+
+### Manual installation
 
 Download [Vamp CLI 0.0.5 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.5/vamp-0.0.5-linux-x64.tar)
 and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.5/SHA256SUMS)
@@ -37,8 +49,8 @@ Web and Server libraries under `~/.local/bin/.vamp-releases/`. It creates the
 an existing launcher. You can remove the extracted folder afterward.
 
 If `~/.local/bin` isn't already on PATH, add `export PATH="$HOME/.local/bin:$PATH"`
-to your shell profile and open a new terminal. The installer leaves shell
-profiles alone. In any project or an empty directory, run
+to your shell profile and open a new terminal. The manual installation leaves
+shell profiles alone. In any project or an empty directory, run
 
 ```sh
 vamp version
