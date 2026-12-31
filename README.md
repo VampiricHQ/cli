@@ -1039,6 +1039,10 @@ Use `vamp destroy scaffold Post --dry-run --json` in an app before applying the 
 
 Run `vamp expand PostInput --json` inside an app to see the declaration and derived members. Add `--full` to include the implementation source. `vamp_web.FormFields` reads the required string, integer and Boolean fields on the input type. It leaves authorization, storage defaults and validation to the named application functions.
 
+## Use Vampiric Icons
+
+Run `vamp add icons` in an HTML app. The generated `app/pages/vamp_icons.blood` helper returns `html.Html`. Use `extension_icon("bat")` beside text or `extension_icon("night-search", alt: "Search", size: 18)` for a named image. [Browse the catalog](https://vampiric.dev/icons/) and use names without the `vi-` prefix. Images use embedded SVG data URLs. See [vamp_icons](https://github.com/VampiricHQ/vamp_icons) for motion, content security policy and redistribution notes.
+
 ## Build responsive images
 
 Run `vamp add image` in the app. Put public JPEG, PNG, WebP and still AVIF

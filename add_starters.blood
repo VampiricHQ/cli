@@ -5,7 +5,7 @@ priv fn extension_starter(name: str, app: str) -> Proposal {
     let place = match name {
         "admin" => "admin",
         "permissions" => "permissions",
-        "daisyui" | "markdown" | "image" | "seo" => "pages",
+        "daisyui" | "markdown" | "image" | "seo" | "icons" => "pages",
         _ => "services",
     }
     let body = match name {
@@ -119,6 +119,11 @@ priv fn save_image(field: vamp_image.Field, owner: i64, file: vamp_web.Upload, n
     })?
     pending.dispatch()
     blob.id
+}
+"#,
+        "icons" => r#"// Browse https://vampiric.dev/icons. Leave alt empty beside visible text.
+priv fn extension_icon(name: str, options: vamp_icons.Options = vamp_icons.Options {}) -> html.Html {
+    vamp_icons.icon(name, options)
 }
 "#,
         "seo" => r#"// Replace this origin with the configured public site. Never derive it from request headers.
