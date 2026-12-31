@@ -10,13 +10,32 @@ priv fn extension_starter(name: str, app: str) -> Proposal {
     }
     let body = match name {
         "auth" => AUTH_ADAPTER,
-        "oidc" => r#"// Save Login on the server for this browser. Redirect only to login.url.
+        "oidc" => r#"// Configure the issuer and trusted_origins on the server. Reuse one Client per
+// configuration so logins share the discovery metadata and rotating signing keys.
+priv fn extension_oidc_discover(config: vamp_oidc.Discovery, now: u64) -> vamp_oidc.Client
+    needs { http.Client } fails { vamp_oidc.LoginError } {
+    vamp_oidc.discover(config, now)?
+}
+
+// For either flow, store Login on the server for this browser and redirect only to login.url.
+priv fn extension_oidc_begin_discovered(mut client: vamp_oidc.Client, now: u64) -> vamp_oidc.Login
+    needs { http.Client, std.sys.Random } fails { vamp_oidc.LoginError } {
+    vamp_oidc.begin_discovered(mut client, now)?
+}
+
+// Atomically take the browser transaction first. Map issuer and subject before opening a session.
+priv fn extension_oidc_finish_discovered(mut client: vamp_oidc.Client, move login: vamp_oidc.Login,
+    state: str, code: str, now: u64) -> vamp_oidc.Identity
+    needs { http.Client, vamp_oidc.Botan } fails { vamp_oidc.LoginError } {
+    vamp_oidc.finish_discovered(mut client, move login, state, code, now)?
+}
+
+// Use these two helpers together when the application pins a single RSA public key.
 priv fn extension_oidc_start(provider: vamp_oidc.Provider, now: u64) -> vamp_oidc.Login
     needs { std.sys.Random } fails { vamp_oidc.LoginError } {
     vamp_oidc.begin_login(provider, now)?
 }
 
-// Atomically take the browser transaction first. Map issuer and subject before opening a session.
 priv fn extension_oidc_finish(move login: vamp_oidc.Login, state: str, code: str, now: u64)
     -> vamp_oidc.Identity needs { http.Client, vamp_oidc.Botan } fails { vamp_oidc.LoginError } {
     vamp_oidc.finish_login(move login, state, code, now)?

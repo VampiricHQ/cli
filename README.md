@@ -221,6 +221,8 @@ Both `permissions` and `vamp_permissions` resolve to the same reviewed tag. Prev
 
 The [catalog](https://github.com/VampiricHQ/web/blob/main/extensions/README.md) explains the setup for each package. `auth` and `sqlite` require explicit native dependencies. `daisyui` adjusts the generated CSS recipe and leaves compilation to your Tailwind workflow. No initializer loads external services automatically. See [the staff example](https://github.com/VampiricHQ/web/blob/main/examples/staff/README.md) for sign-in, MFA and a permission-scoped admin area.
 
+For OpenID Connect, install Botan 3 and run `vamp add oidc`. The starter in `app/services/vamp_oidc.blood` supports [issuer discovery and automatic JWKS rotation](https://github.com/VampiricHQ/vamp_oidc/tree/v0.0.2) alongside a pinned RSA key option. Configure trusted origins on the server and reuse one client per configuration. Evaluate with `http.Client.Stub` and fictional data.
+
 ### Try Hemocortex
 
 The wizard selects Hemocortex by default for a blog, full-stack application
