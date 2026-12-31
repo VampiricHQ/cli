@@ -15,7 +15,7 @@ local JSON feed. The unmodified starter can use the built-in renderer on the
 first build. Custom Blood exporters compile locally. Run `vamp preview` to
 inspect the generated site.
 
-[Download for Linux x64](https://github.com/VampiricHQ/cli/releases/latest) · [Roadmap](ROADMAP.md) · [Web documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/)
+[Download for Linux x64](https://github.com/VampiricHQ/cli/releases/latest) · [Roadmap](ROADMAP.md) · [Web documentation](https://vampiric.dev/docs/)
 
 ## Install for your user
 
