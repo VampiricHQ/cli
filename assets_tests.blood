@@ -233,3 +233,28 @@ test "Studio cover and gallery inline tags share responsive media without sharin
         assert output.contains("alt=\"Lake\" loading=\"lazy\"") && std.sys.Fs.list("/app/stage/site/media")?.len() == 3
     }
 }
+
+test "animated WebP assets preserve every frame, respect EXIF and reject damaged animations" {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
+        // A 480 by 240 canvas with three offset rectangles.
+        let bytes = std.enc.hex_decode_vec("52494646cc00000057454250565038580a00000002000000df0100ef0000414e494d06000000ffffffff0400414e4d46300000000c00000a0000880000be0000460000035650384c170000002f88802f000750c1e6d4b9ff010045faff9f22fa9fb20500414e4d46300000005f00000a0000820000be00006e0000015650384c170000002f82802f000750c4c277a3ff010045faff9f22fa9fb60200414e4d4630000000aa00000a0000730000be0000be0000005650384c170000002f73802f000750a90656b5ff010045faff5f22fa9fbe0c00") ?? fail std.NotFound {}
+        let sizes = convert_image("/stage", "moving.webp", bytes)?
+        assert sizes.len() == 2 && sizes[0].width == 320 && sizes[1].width == 480
+        for item in sizes {
+            let info = vamp_web.image_header(item.data) ?? fail std.NotFound {}
+            assert info.animated && info.frames == 3 && info.width == info.height * 2
+            assert std.bytes.load_u16_le(item.data, 42) == 4
+        }
+        let invalid: Option<Vec<ImageSize>> = try convert_image("/stage", "moving.webp", bytes[0..bytes.len() - 1])
+        assert invalid is .None
+        let file = std.bytes.Writer.new()
+        file.push_bytes(bytes)
+        file.push_bytes(b"EXIF\x1a\0\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0")
+        file.put_u8(20, 10)
+        let length = file.len() - 8
+        file.put_u32_le(4, length.to_u32())
+        let portrait = convert_image("/stage", "moving.webp", file.view_of())?
+        assert portrait.len() == 1 && portrait[0].width == 240 && portrait[0].height == 480
+        assert vamp_image.orientation(portrait[0].data) == 1
+    }
+}

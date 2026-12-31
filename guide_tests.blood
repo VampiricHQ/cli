@@ -59,3 +59,35 @@ test "checking an API and an HTML resource together reports the missing API disp
         assert absent.code == "VAMP_REGISTRATION_CONFLICT" && absent.message.contains("app/actions/posts.blood")
     }
 }
+
+test "doctor accepts generated private storage and checks both attachment handlers before release" {
+    provide { std.sys.MemFs } {
+        storage_fixture()?
+        assert storage_install(false).body.ok
+        assert route_issue("/project") is .None
+        assert install_variants(false).body.ok
+        assert route_issue("/project") is .None
+        let path = "/project/config/routes.blood"
+        let registry = std.sys.Fs.read_text(path)?
+        for (handler, file) in [("attachment_download", "config/routes/attachments.blood"), ("attachment_variant", "config/variants.blood")] {
+            std.sys.write_text(path, registry.replace("return $handler(req)", "return stale(req)"))?
+            let issue = route_issue("/project") ?? fail std.NotFound {}
+            assert issue.code == "VAMP_REGISTRATION_CONFLICT" && issue.message.contains(file)
+        }
+        std.sys.write_text(path, registry)?
+        std.sys.Fs.remove("/project/config/variants.blood")?
+        assert route_issue("/project") is .Some
+    }
+}
+
+test "a scaffold called Attachment keeps ordinary HTML route validation" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert generate_component("scaffold", "Attachment", false).body.ok
+        assert route_issue("/project") is .None
+        let path = "/project/config/routes.blood"
+        let routes = std.sys.Fs.read_text(path)?
+        std.sys.write_text(path, routes.replace("return attachments_handle(", "return stale("))?
+        assert route_issue("/project") is .Some
+    }
+}

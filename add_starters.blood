@@ -96,6 +96,12 @@ priv fn extension_image(manifest: vamp_web.AssetManifest, source: str, alt: str,
     image.render(alt, sizes, priority)
 }
 
+// Use an authorized original after both private variants are ready.
+priv fn attachment_image(id: i64, original: [u8], alt: str, sizes: str = "100vw") -> Option<html.Html> {
+    let header = vamp_web.image_header(original) ?? return .None
+    vamp_image.attachment(id, header.width.to_u32(), header.height.to_u32(), alt, sizes, vamp_image.orientation(original))
+}
+
 // Use after authorization. For new records stage_blob before the write and
 // call attach_image inside the same transaction that creates the owner.
 priv fn save_image(field: vamp_image.Field, owner: i64, file: vamp_web.Upload, now: i64) -> i64

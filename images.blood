@@ -77,14 +77,39 @@ priv fn stage_directory_images(root: str, site: str) -> vamp_web.AssetManifest
 
 priv struct ImageSize { width: u64, height: u64, data: Vec<u8> }
 
+priv const IMAGE_WIDTHS: [u64; 5] = [320, 640, 960, 1280, 1920]
+
+// Process complete canvases so millisecond delays and partial frames survive export.
+priv fn animation_sizes(source: str, bytes: [u8]) -> Vec<ImageSize> fails { Diagnostic } {
+    let invalid = asset_problem(source, "Malformed animated WebP or animation exceeds the frame, pixel or byte limits")
+    let info = vamp_web.image_header(bytes) ?? fail invalid
+    if !info.animated { fail invalid }
+    let direction = vamp_image.orientation(bytes)
+    let display = if direction >= 5 { info.height } else { info.width }
+    let longest = if info.width > info.height { info.width } else { info.height }
+    let sizes: Vec<ImageSize> = []
+    for width in IMAGE_WIDTHS {
+        let target = if width < display { width } else { display }
+        // The worker scales the longest edge and rounds down the shorter one.
+        let edge = (target * longest + display - 1) / display
+        let data = vamp_image.resize_animation(bytes, edge.to_u32(), direction, vamp_web.MAX_ASSET_BYTES) ?? fail invalid
+        let result = vamp_web.image_header(data) ?? fail invalid
+        if !result.animated || result.frames != info.frames || result.width != target { fail invalid }
+        sizes.push(ImageSize { width: result.width, height: result.height, data: move data })
+        if target == display { break }
+    }
+    sizes
+}
+
 priv fn convert_image(stage: str, source: str, bytes: [u8]) -> Vec<ImageSize>
     needs { std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if source.ends_with(".webp") && vamp_image.animated_webp(bytes) { return animation_sizes(source, bytes)? }
     let sizes: Vec<ImageSize> = []
     let codec = if source.ends_with(".png") { "png" } else if source.ends_with(".webp") { "webp" } else { "jpeg" }
     // Fixed filenames inside the private stage keep user paths out of ImageMagick syntax.
     std.sys.Fs.write("$stage/input", bytes.to_vec())?
     let previous = 0u64
-    for width in [320u64, 640, 960, 1280, 1920] {
+    for width in IMAGE_WIDTHS {
         let cmd = std.sys.command("magick")
         cmd.cwd = stage.clone()
         cmd.timeout_ns = 30_000_000_000

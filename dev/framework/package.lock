@@ -50,6 +50,15 @@ Lock {
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     }
     LockedDep {
+      name: "image"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.24"
+      commit: "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
+      hash: "blake3:bee8780476b76997296784ad15dbf615c57e1adab89f4223d501029fb91e6af0"
+      path: "pkg/image"
+    }
+    LockedDep {
       name: "jsonrpc"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -183,6 +192,15 @@ Lock {
       hash: "blake3:e449bb65bc5698a077f9ae6671ec0efbc4ff528566b6e8032d6ec45e5248af39"
       deps: ["hc_client", "hemocortex", "sql"]
       caps: [.Clock, .Fs, .Net]
+    }
+    LockedDep {
+      name: "vamp_image"
+      url: "https://github.com/VampiricHQ/vamp_image.git"
+      version: "0.0.5"
+      ref: "refs/tags/v0.0.5"
+      commit: "81ebfa28c0aee57c36672fa00ebefae7966a6cb7"
+      hash: "blake3:2c7697f995ecfc613c26afea30086700cc354fda3371eedb304fa15b45f7f817"
+      deps: ["html", "image"]
     }
   ]
 }

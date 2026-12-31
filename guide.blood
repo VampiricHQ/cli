@@ -11,10 +11,41 @@ priv fn uncommented(text: str) -> str {
     out
 }
 
-/// Check HTML and JSON route registrations without executing the app.
+priv struct RouteRegistration { routes: str, handler: str, args: str }
+
+priv fn registration_issue(registry: str, path: str, declaration: str, route: RouteRegistration) -> Option<Diagnostic> {
+    let content = uncommented(declaration)
+    let call = "resources.push(${route.routes}())"
+    if registry.count(call) == 1 && content.count("fn ${route.routes}() -> ResourceRoutes") == 1 &&
+        registry.count("return ${route.handler}(${route.args})") == 1 && content.contains("fn ${route.handler}(") { return .None }
+    .Some(Diagnostic {
+        code: "VAMP_REGISTRATION_CONFLICT", path: .Some("config/routes.blood"),
+        message: "Registration in config/routes.blood disagrees with $path.",
+        hint: .Some("Restore one $call and its ${route.handler} dispatch from $path. Run vamp doctor again."),
+    })
+}
+
+/// Check HTML, JSON and private attachment routes without executing the app.
 priv fn route_issue(root: str) -> Option<Diagnostic> needs { std.sys.Fs } {
     let source = context_source(root, "config/routes.blood") ?? ""
     let active_source = uncommented(source)
+    // Storage uses request-only handlers. An ordinary Attachment scaffold
+    // still uses the plural HTML convention when storage isn't installed.
+    let downloads = context_source(root, "config/routes/attachments.blood") ?? ""
+    let storage = source.contains("// vamp:key handler Blob\n") || active_source.contains("resources.push(attachment_routes())") ||
+        downloads.contains("fn attachment_routes()")
+    if storage {
+        let issue = registration_issue(active_source, "config/routes/attachments.blood", downloads,
+            .{ routes: "attachment_routes", handler: "attachment_download", args: "req" })
+        if issue is .Some { return issue }
+    }
+    let variants = context_source(root, "config/variants.blood") ?? ""
+    if source.contains("// vamp:key GET /attachments/variants") || active_source.contains("resources.push(variant_routes())") ||
+        variants.contains("fn variant_routes()") {
+        let issue = registration_issue(active_source, "config/variants.blood", variants,
+            .{ routes: "variant_routes", handler: "attachment_variant", args: "req" })
+        if issue is .Some { return issue }
+    }
     for json in [false, true] {
         let dir = if json { "app/actions" } else { "config/routes" }
         let prefix = if json { "// vamp:key GET /api/v1/" } else { "// vamp:key GET /" }
@@ -33,18 +64,13 @@ priv fn route_issue(root: str) -> Option<Diagnostic> needs { std.sys.Fs } {
             if valid_identifier(key) && !names.contains(key) { names.push(key.clone()) }
         }
         for plural in names {
+            if storage && !json && plural == "attachments" { continue }
             let path = "$dir/$plural.blood"
-            let content = uncommented(context_source(root, path) ?? "")
-            let call = "resources.push($plural${suffix}_routes())"
+            let content = context_source(root, path) ?? ""
             let handler = if json { "${plural}_json" } else { "${plural}_handle" }
-            if active_source.count(call) != 1 || content.count("fn $plural${suffix}_routes() -> ResourceRoutes") != 1 ||
-                active_source.count("return $handler($args)") != 1 || !content.contains("fn $handler(") {
-                return .Some(Diagnostic {
-                    code: "VAMP_REGISTRATION_CONFLICT", path: .Some("config/routes.blood"),
-                    message: "Registration in config/routes.blood disagrees with $path.",
-                    hint: .Some("Restore one $call and its $handler dispatch from $path. Run vamp doctor again."),
-                })
-            }
+            let issue = registration_issue(active_source, path, content,
+                .{ routes: "$plural${suffix}_routes", handler: handler.clone(), args: args.clone() })
+            if issue is .Some { return issue }
         }
     }
     .None

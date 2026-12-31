@@ -1,6 +1,6 @@
 # Build a static site with Vampiric
 
-Use the [Vamp CLI 0.0.8](README.md#install-for-your-user) and Blood
+Use the [Vamp CLI 0.0.9](README.md#install-for-your-user) and Blood
 0.0.24. Run `vamp new journal` and press Enter four times for the
 [Studio blog](#build-from-hemocortex) with Blood WebAssembly and daisyUI.
 Use `vamp new journal --yes` for the same result in a script. For fixed
@@ -20,7 +20,7 @@ site with a frozen lockfile after its checks and tests.
 
 ## Preview the exported files
 
-With Vamp CLI 0.0.8, run `vamp preview` from the project
+With Vamp CLI 0.0.9, run `vamp preview` from the project
 folder after a build. Open <http://127.0.0.1:8000/> and follow a link to a
 nested page. Vamp serves only `dist/` on loopback, including exported blog
 articles and assets. It starts no application or database.
@@ -231,6 +231,12 @@ Links sort by position then ID. Each image appears once per article.
 The cover takes precedence, then the first link supplies the alt text.
 Upload filenames stay private. The original bytes of each shared
 image are published once, so review embedded metadata before publishing.
+
+Run `vamp add image` before building to generate responsive WebP candidates
+for published covers and gallery images. Stills require ImageMagick 7 on the
+build host. The Blood processor preserves animated WebP timing, loop count
+and transparency. Both paths apply EXIF orientation before reporting the
+display dimensions. See the [image limits](https://github.com/VampiricHQ/vamp_image/tree/v0.0.5#build-contract).
 
 In another terminal, pass the
 printed database address to your exporter. For example, if it reported
