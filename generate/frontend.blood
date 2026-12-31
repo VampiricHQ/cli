@@ -44,7 +44,7 @@ priv fn install_preact(name: str, site: bool, mut files: Vec<Proposal>) fails { 
             }
             files[i].content = files[i].content.replace(signals, "    let frontend = load_frontend()?\n$signals")
                 .replace(assets, "    config.frontend = frontend\n$assets")
-        } else if path == "app/views/pages.blood" || path == "app/views/publication.blood" {
+        } else if path == "app/pages/pages.blood" || path == "app/pages/publication.blood" {
             if files[i].content.count("</head>") != 1 { fail plan_problem(path, "Expected a generated page head") }
             files[i].content = files[i].content.replace("</head>", "$PREACT_SCRIPTS</head>")
             view = true
@@ -52,7 +52,7 @@ priv fn install_preact(name: str, site: bool, mut files: Vec<Proposal>) fails { 
             files[i].content.push("\n## Preact\n\nThe reading-size button in `public/frontend/application.js` runs alongside the pre-rendered page. Preact 10.29.1 and its MIT notice are in `public/frontend/preact.js`. No npm install or CDN is required. Rebuild static pages or restart the server after editing. Only these two scripts are published.\n")
         }
     }
-    if site && !view { fail plan_problem("app/views", "Expected a static page template") }
+    if site && !view { fail plan_problem("app/pages", "Expected a static page template") }
 }
 
 // Keep scripts separate from untrusted uploads and the asset manifest. Opt in

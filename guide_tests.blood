@@ -51,7 +51,11 @@ test "checking an API and an HTML resource together reports the missing API disp
         assert broken != registry
         std.sys.write_text(path, broken)?
         let issue = route_issue("/project") ?? plan_problem("", "")
-        assert issue.message.contains("app/controllers/posts.blood") && issue.message.contains("config/routes.blood")
+        assert issue.message.contains("app/actions/posts.blood") && issue.message.contains("config/routes.blood")
         assert std.sys.Fs.read_text(path)? == broken
+        std.sys.write_text(path, registry)?
+        std.sys.Fs.remove("/project/app/actions/posts.blood")?
+        let absent = route_issue("/project") ?? plan_problem("", "")
+        assert absent.code == "VAMP_REGISTRATION_CONFLICT" && absent.message.contains("app/actions/posts.blood")
     }
 }

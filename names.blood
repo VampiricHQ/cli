@@ -92,9 +92,9 @@ priv fn resource_names(record: str, irregular: Option<str>) -> ResourceNames fai
     }
     ResourceNames {
         record: record.clone(), singular, plural, path: "/$plural",
-        model: "app/models/$singular.blood",
-        controller: "app/controllers/$plural.blood",
-        view: "app/views/$plural.blood",
+        model: "app/data/$singular.blood",
+        controller: "app/actions/$plural.blood",
+        view: "app/pages/$plural.blood",
         request_test: "test/${plural}_tests.blood",
         actions: ["index", "show", "new", "create", "edit", "update", "destroy"]
     }

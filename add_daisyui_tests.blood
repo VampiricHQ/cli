@@ -11,7 +11,7 @@ test "adding daisyUI covers extension classes while keeping the generated view s
     let original = generated_daisyui_recipe()
     let updated = daisyui_stylesheet(original)?
     assert updated != original
-    assert updated.contains("@source \"../views/**/*.blood\";")
+    assert updated.contains("@source \"../pages/**/*.blood\";")
     assert updated.count("@source inline(") == 1
     for name in ["btn-primary", "btn-error", "input-error", "checkbox-error", "textarea-error",
         "alert-success", "badge-warning", "table-zebra", "overflow-x-auto", "text-error"] {
@@ -26,7 +26,7 @@ test "adding daisyUI covers extension classes while keeping the generated view s
 
 test "extending a selective daisyUI build preserves existing options, other rules and extra modules" {
     let original = r#"@import "tailwindcss" source(none);
-@source "../views/**/*.blood";
+@source "../pages/**/*.blood";
 @source inline("btn-wide");
 
 @plugin "./daisyui.mjs" {

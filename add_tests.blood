@@ -35,8 +35,10 @@ test "preview is offline, includes native access and produces a typed starter fo
                 assert starter.content.contains("vamp_server.BlobStorage") && starter.content.contains("vamp_s3.put_new")
                 assert starter.content.contains("vamp_web.storage_key") && starter.content.contains("vamp_web.MAX_UPLOAD_BYTES")
             }
+            if item.name == "seo" || item.name == "markdown" || item.name == "daisyui" {
+                assert starter.path == "app/pages/vamp_${item.name}.blood"
+            }
             if item.name == "seo" {
-                assert starter.path == "app/views/vamp_seo.blood"
                 assert starter.content.contains("vamp_seo.head") && starter.content.contains("https://journal.example")
                 assert starter.content.contains("vamp_seo.sitemap") && starter.content.contains("vamp_seo.robots")
                 assert !text.contains("--caps")

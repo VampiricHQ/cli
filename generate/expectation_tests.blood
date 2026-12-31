@@ -30,9 +30,9 @@ priv fn stale_reference(report: str, expected: ExpectedStale) needs { std.r#test
 test "a stale reference requires the field, caller, source span and a focused follow-up" {
     provide { std.sys.SystemFs } {
         let expected = std.json.decode<ExpectedStale>(acceptance_file("stale.json")?)?
-        let issue = Diagnostic { code: "VAMP_STALE_FIELD", field: "title", path: .Some("app/views/posts.blood"),
+        let issue = Diagnostic { code: "VAMP_STALE_FIELD", field: "title", path: .Some("app/pages/posts.blood"),
             message: "Blood rejected unknown_field.", line: .Some(19), column: .Some(3), compiler_code: "unknown_field" }
-        let report = Envelope { command: "check", ok: false, errors: [issue], next: ["blood check app/views/posts.blood"] }
+        let report = Envelope { command: "check", ok: false, errors: [issue], next: ["blood check app/pages/posts.blood"] }
         assert matches_stale(report, expected)
         report.errors[0].column = .None
         assert !matches_stale(report, expected)
@@ -40,9 +40,9 @@ test "a stale reference requires the field, caller, source span and a focused fo
         report.errors[0].field = "published"
         assert !matches_stale(report, expected)
         report.errors[0].field = "title"
-        report.errors[0].path = .Some("app/models/post.blood")
+        report.errors[0].path = .Some("app/data/post.blood")
         assert !matches_stale(report, expected)
-        report.errors[0].path = .Some("app/views/posts.blood")
+        report.errors[0].path = .Some("app/pages/posts.blood")
         report.next = []
         assert !matches_stale(report, expected)
     }

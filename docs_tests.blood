@@ -27,7 +27,7 @@ test "desktop instructions name the server contract, one view and one focused su
 test "controller docs distinguish JSON output from a machine-readable preview" {
     let answer = render(doc_result(["docs", "generate", "controller"]))
     assert answer.contains("vamp generate controller Post --output json --dry-run --json")
-    assert answer.contains("app/controllers/posts.blood") && answer.contains("vamp api schema")
+    assert answer.contains("app/actions/posts.blood") && answer.contains("vamp api schema")
     assert answer.contains("test/posts_api_tests.blood")
 }
 
@@ -78,8 +78,8 @@ test "docs JSON is deterministic across calls without reading the application" {
 
 test "Rails navigation and package installation are available offline in text and JSON" {
     let rails = doc_result(["docs", "rails"])
-    assert rails.body.ok && render(rails).contains("app/models/post.blood")
-    assert render(rails).contains("app/controllers/posts.blood") && render(rails).contains("app/views/posts.blood")
+    assert rails.body.ok && render(rails).contains("app/data/post.blood")
+    assert render(rails).contains("app/actions/posts.blood") && render(rails).contains("app/pages/posts.blood")
     let packages = doc_result(["docs", "extensions", "--json"])
     let body = std.json.decode<Envelope>(render(packages))?
     assert body.ok && body.data.topics.len() == 1
@@ -143,7 +143,7 @@ test "offline Hemocortex docs show the reviewed commit and both database modes" 
 
 test "offline guidance describes static promotion and built-in PostgreSQL" {
     let site = render(doc_result(["docs", "static"]))
-    assert site.contains("app/views/pages.blood") && site.contains("config/static.blood") && site.contains("dist/")
+    assert site.contains("app/pages/pages.blood") && site.contains("config/static.blood") && site.contains("dist/")
     let databases = render(doc_result(["docs", "databases"]))
     assert databases.contains("sql.pg") && databases.contains("vamp_mysql") && databases.contains("vamp_mongodb")
     assert databases.contains("vamp_hemocortex")

@@ -144,8 +144,8 @@ test "both check modes reject conflicting host paths helpers and engine namespac
 test "mounting an engine ignores a same-name host composite key" {
     provide { std.sys.MemFs } {
         engine_host()?
-        std.sys.Fs.make_dir_all("/project/app/models")?
-        let model = "/project/app/models/reports.blood"
+        std.sys.Fs.make_dir_all("/project/app/data")?
+        let model = "/project/app/data/reports.blood"
         let source = "namespace blog\npub struct ReportsKey { owner: i64, seq: i64 }\n"
         std.sys.write_text(model, source)?
         let result = execute_generation("/project", generators(), .{ name: "generate engine", args: ["Reports"], dry_run: false })

@@ -1,0 +1,31 @@
+namespace vamp
+
+test "page action and data commands use one set of files and receipts" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert generate_component("migration", "CreatePosts", false).body.ok
+        for pair in [("data", "model"), ("action", "controller"), ("page", "view")] {
+            assert immediate(["help", "generate", pair.0.clone()]).body.ok
+            let added = generate_component(pair.0, "Post", false)
+            std.r#test.assert_eq(render(added), added.body.ok, true)
+            assert added.body.command == "generate ${pair.0}"
+            let repeat = generate_component(pair.1, "Post", false)
+            assert repeat.body.ok
+            for change in repeat.body.data.changes { assert change.operation == "unchanged" }
+            assert dispatch(["destroy", pair.0.clone(), "Post"]).action is .Destroy(_)
+        }
+        for file in ["data/post", "actions/posts", "pages/posts"] {
+            assert std.sys.Fs.exists("/project/app/$file.blood")?
+        }
+        let added = execute_generation("/project", generators(), .{
+            name: "generate action", args: ["Post", "--output", "json"], dry_run: false,
+        })
+        std.r#test.assert_eq(render(added), added.body.ok, true)
+        assert generate_post_api(false).body.ok
+        let .Destroy(request) = dispatch(["destroy", "action", "Post", "--output", "json"]).action else { assert false; return }
+        let batch = registered_batch("/project", "blog", request)?
+        apply_plan("/project", inverse_batch("/project", batch)?)?
+        assert !std.sys.Fs.read_text("/project/app/actions/posts.blood")?.contains("posts_json")
+        for path in ["controllers", "models", "views"] { assert !std.sys.Fs.exists("/project/app/$path")? }
+    }
+}

@@ -45,21 +45,22 @@ vamp test test/posts_tests.blood
 ```
 
 To serve JSON alongside HTML, run `vamp generate controller Post --output json`.
-Both formats share `app/controllers/posts.blood` and the model's visibility rule.
+Both formats use the same actions file and the same rule for which posts readers can see.
 Review the public fields in `shared/posts.blood`, inspect `vamp api schema`
 and run `vamp test test/posts_api_tests.blood`.
 
-## Coming from Rails
+## Where to make changes
 
-Open the file for the change you want. Resource directories appear with
-the first generator that needs them. Blood compiles the app as one package.
+When someone opens `/posts`, a route picks an action. The action asks for
+data and renders a page or sends JSON. The generator creates each folder
+the first time you need it.
 
-| Rails responsibility | Where to work after scaffolding Post |
+| What you want to change | Where to work after scaffolding Post |
 | --- | --- |
 | Routes | `config/routes.blood` registers `config/routes/posts.blood` |
-| Controller actions and permitted inputs | `app/controllers/posts.blood` |
-| Model, SQL and who can see a row | `app/models/post.blood`, especially `visible_posts_scope` |
-| List, detail and form views | `app/views/posts.blood` |
+| What happens on a request and which inputs are allowed | `app/actions/posts.blood` |
+| What a post stores and who can see it | `app/data/post.blood`, especially `visible_posts_scope` |
+| What the list, detail and form pages look like | `app/pages/posts.blood` |
 | Migrations and seeds | `db/migrate/`, `db/migrations.blood`, `db/seeds.blood` |
 | Fixture and request tests | `test/fixtures/posts_tests.blood`, `test/posts_tests.blood` |
 | Application settings | `config/app.blood`, `config/environments/runtime.blood` |

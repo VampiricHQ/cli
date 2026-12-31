@@ -46,8 +46,8 @@ test "a second resource cannot silently reuse another resource's files" {
     let other = resource_names("Member", .Some("people"))?
     let before = person.clone()
     assert name_conflict(post, [person.clone()], []) == .None
-    assert name_conflict(other, [person.clone()], []) == .Some("app/controllers/people.blood")
-    assert name_conflict(person, [], ["App/Models/Person.BLOOD"]) == .Some("App/Models/Person.BLOOD")
+    assert name_conflict(other, [person.clone()], []) == .Some("app/actions/people.blood")
+    assert name_conflict(person, [], ["App/Data/Person.BLOOD"]) == .Some("App/Data/Person.BLOOD")
     assert name_conflict(post, [], ["test/POSTS_tests.blood"]) == .Some("test/POSTS_tests.blood")
     assert person == before
 }

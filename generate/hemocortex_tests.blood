@@ -14,7 +14,7 @@ test "API provider reuses database workers and commands without the HTML startup
     for file in api {
         assert !paths.contains(file.path)
         paths.push(file.path.clone())
-        assert !file.path.starts_with("clients/") && !file.path.starts_with("public/") && !file.path.starts_with("app/views/")
+        assert !file.path.starts_with("clients/") && !file.path.starts_with("public/") && !file.path.starts_with("app/pages/")
         assert !file.content.contains("// vamp:hemocortex") && !file.content.contains("// vamp:database-commands")
         if file.path == "main.blood" {
             assert file.content.contains("vamp_hemocortex.Open(path)") && file.content.contains("runtime_profile(false)")

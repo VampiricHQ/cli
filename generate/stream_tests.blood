@@ -23,13 +23,13 @@ test "the stream generator uses the named scaffold without inventing fields or a
         assert !plan_stream("Post", true).body.ok
         assert generate_component("scaffold", "Post", false).body.ok
         assert generate_component("scaffold", "Page", false).body.ok
-        let model = std.sys.Fs.read_text("/project/app/models/post.blood")?
+        let model = std.sys.Fs.read_text("/project/app/data/post.blood")?
         let preview = plan_stream("Post", true)
         std.r#test.assert_eq(render(preview), preview.body.ok, true)
         assert preview.body.data.changes.len() == 4
         assert !std.sys.Fs.exists("/project/app/clients")?
         assert plan_stream("Post", false).body.ok
-        assert std.sys.Fs.read_text("/project/app/models/post.blood")? == model
+        assert std.sys.Fs.read_text("/project/app/data/post.blood")? == model
         assert model.contains("1 = 0")
         let client = std.sys.Fs.read_text("/project/app/clients/posts_stream.blood")?
         assert client.contains("vamp_server.PublicReader")
@@ -40,8 +40,8 @@ test "the stream generator uses the named scaffold without inventing fields or a
         let registration = std.sys.Fs.read_text(path)?
         assert registration.count("// vamp:key stream Post") == 1
         assert !registration.contains("// vamp:key stream Page")
-        assert std.sys.Fs.read_text("/project/app/controllers/posts.blood")?.contains("save_post_with_events(")
-        assert std.sys.Fs.read_text("/project/app/views/posts.blood")?.contains("reader_refresh(")
+        assert std.sys.Fs.read_text("/project/app/actions/posts.blood")?.contains("save_post_with_events(")
+        assert std.sys.Fs.read_text("/project/app/pages/posts.blood")?.contains("reader_refresh(")
     }
 }
 

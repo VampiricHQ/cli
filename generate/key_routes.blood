@@ -12,8 +12,8 @@ priv fn key_routing(ctx: RenderContext, spec: ResourceSpec) -> str {
 priv fn __PLURAL___routes() -> ResourceRoutes {
     ResourceRoutes {
         resource: vamp_web.ResourceInfo {
-            name: "__RECORD__", reader: "visible___PLURAL__", model: "app/models/__NAME__.blood",
-            controller: "app/controllers/__PLURAL__.blood", view: "app/views/__PLURAL__.blood",
+            name: "__RECORD__", reader: "visible___PLURAL__", model: "app/data/__NAME__.blood",
+            controller: "app/actions/__PLURAL__.blood", view: "app/pages/__PLURAL__.blood",
             migrations: [migration_path(create___PLURAL_____NUMBER__())], request_test: "test/__PLURAL___tests.blood",
         },
         endpoints: [

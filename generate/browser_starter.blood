@@ -45,7 +45,7 @@ priv fn add_browser_starter(mut files: Vec<Proposal>) {
     let site = false
     let script = r#"<script defer src="/assets/vamp-browser.js"></script>"#
     for i in 0..files.len() {
-        if files[i].path == "app/views/pages.blood" {
+        if files[i].path == "app/pages/pages.blood" {
             // Server previews reuse this view but do not serve the dist/ bundle.
             let tag = "let browser = if exported {\n        html.strict\"\"\"\n            $script\n            \"\"\"?\n    } else { html.Html.concat([]) }"
             files[i].content = files[i].content.replace("stylesheet: str)", "stylesheet: str, exported: bool = false)")
@@ -54,7 +54,7 @@ priv fn add_browser_starter(mut files: Vec<Proposal>) {
             site = true
         } else if files[i].path == STATIC_EXPORTER {
             files[i].content = files[i].content.replace("render_site_page(page, args[0])", "render_site_page(page, args[0], true)")
-        } else if files[i].path == "app/views/publication.blood" {
+        } else if files[i].path == "app/pages/publication.blood" {
             files[i].content = files[i].content.replace("const PUBLICATION_BROWSER: bool = false",
                                                        "const PUBLICATION_BROWSER: bool = true")
             site = true

@@ -2,11 +2,11 @@
 
 Use Blood 0.0.24 and `vamp` from this app root. Keep all source and tests in Blood.
 Run `vamp api schema` to see the public wire contract and `vamp routes --json`
-to match a handler. Start with the target model, controller and test.
+to match a handler. Start with the data, action and request test.
 
 Use `vamp generate resource Post title:str body:str --dry-run --json` before
 applying. Then preview `vamp generate controller Post --output json --dry-run --json`.
-Edit JSON actions in `app/controllers/posts.blood`. Keep
+Edit the data query in `app/data/post.blood` and JSON actions in `app/actions/posts.blood`. Keep
 `visible_posts_scope` private until a test defines reader access. Review the
 public projection separately from all database and input types.
 

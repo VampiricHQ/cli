@@ -22,8 +22,8 @@ test "one public API drives a separate desktop package and edits block regenerat
         let record = std.sys.Fs.read_text("/project/shared/posts.blood")?
         assert record.contains("pub struct PublicPost") && !record.contains("staff_note")
         assert !record.contains("sql.") && !record.contains("vamp_web")
-        let api = std.sys.Fs.read_text("/project/app/controllers/posts.blood")?
-        let view = std.sys.Fs.read_text("/project/app/views/posts.blood")?
+        let api = std.sys.Fs.read_text("/project/app/actions/posts.blood")?
+        let view = std.sys.Fs.read_text("/project/app/pages/posts.blood")?
         assert view.count("vamp_public.displayable_for(\"posts\", item.id, item.title, item.body)") == 2
         assert api.count("vamp_public.displayable_for(\"posts\", row.id, row.title, row.body)") == 2
         assert api.contains("page_visible_posts(.None, window)") && !api.contains(".filter(")
@@ -59,7 +59,7 @@ test "one public API drives a separate desktop package and edits block regenerat
                      "clients/desktop/client.blood", "clients/desktop/view.blood", "clients/desktop/view_tests.blood",
                      "clients/desktop/AGENTS.md"] {
             let source = std.sys.Fs.read_text("/project/$file")?
-            assert !source.contains("sql.") && !source.contains("app/models") && !source.contains("staff_note")
+            assert !source.contains("sql.") && !source.contains("app/data") && !source.contains("staff_note")
         }
         let manifest = std.sys.Fs.read_text("/project/clients/desktop/package.blood")?
         assert manifest.contains("vamp_public") && !manifest.contains("blog") && !manifest.contains("vamp_server")

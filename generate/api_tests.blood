@@ -17,7 +17,7 @@ test "the API generator previews, reuses the private model and guards the projec
         std.r#test.assert_eq(render(preview), preview.body.ok, true)
         assert !std.sys.Fs.exists("/project/app/api/posts.blood")?
         assert generate_post_api(false).body.data == preview.body.data
-        let source = std.sys.Fs.read_text("/project/app/controllers/posts.blood")?
+        let source = std.sys.Fs.read_text("/project/app/actions/posts.blood")?
         assert !std.sys.Fs.exists("/project/app/api")?
         assert source.contains("fn posts_show(") && source.contains("output: \"json\"")
         assert source.count("namespace blog") == 1
@@ -33,7 +33,7 @@ test "the API generator previews, reuses the private model and guards the projec
         let repeat = generate_post_api(false)
         assert repeat.body.ok
         for change in repeat.body.data.changes { assert change.operation == "unchanged" }
-        std.sys.write_text("/project/app/controllers/posts.blood", "edited")?
+        std.sys.write_text("/project/app/actions/posts.blood", "edited")?
         assert !generate_post_api(false).body.ok
     }
 }
@@ -43,13 +43,13 @@ test "API-only mode refuses HTML generators before writing" {
         component_root()?
         std.sys.write_text("/project/config/api_only.blood", "namespace blog\npriv const API_ONLY: bool = true\n")?
         for kind in ["view", "route", "scaffold"] { assert !generate_component(kind, "Post", false).body.ok }
-        assert !std.sys.Fs.exists("/project/app/views")?
+        assert !std.sys.Fs.exists("/project/app/pages")?
         assert generate_component("model", "Post", false).body.ok
         let reply = execute_generation("/project", generators(), .{
             name: "generate controller", args: ["Post", "--output", "json"], dry_run: false,
         })
         std.r#test.assert_eq(render(reply), reply.body.ok, true)
-        assert std.sys.Fs.exists("/project/app/controllers/posts.blood")?
+        assert std.sys.Fs.exists("/project/app/actions/posts.blood")?
         assert generate_post_api(false).body.ok
         assert !execute_generation("/project", generators(), .{
             name: "generate api", args: ["Post", "published:bool"], dry_run: true,
@@ -72,7 +72,7 @@ test "API registration is reversible without touching an existing reader or its 
         assert generate_component("scaffold", "Post", false).body.ok
         let path = "/project/config/routes.blood"
         let before = std.sys.Fs.read_text(path)?
-        let controller = "/project/app/controllers/posts.blood"
+        let controller = "/project/app/actions/posts.blood"
         let original_code = std.sys.Fs.read_text(controller)?
         assert generate_post_api(false).body.ok
         assert generate_component("scaffold", "Post", false).body.ok
@@ -83,7 +83,7 @@ test "API registration is reversible without touching an existing reader or its 
         assert std.sys.Fs.read_text(path)? == before
         assert std.sys.Fs.read_text(controller)? == original_code
         assert !std.sys.Fs.exists("/project/app/api/posts.blood")?
-        assert std.sys.Fs.exists("/project/app/models/post.blood")?
+        assert std.sys.Fs.exists("/project/app/data/post.blood")?
     }
 }
 
@@ -104,6 +104,6 @@ test "only an explicit supported output can change controller generation" {
         std.sys.write_text(path, "$prior\nfn dispatch(req: http.Request, resource: str, action: str, config: AppConfig)")?
         let refused = generate_post_api(false)
         assert !refused.body.ok && refused.body.errors[0].message.contains("predates controller outputs")
-        assert !std.sys.Fs.exists("/project/app/controllers/posts.blood")?
+        assert !std.sys.Fs.exists("/project/app/actions/posts.blood")?
     }
 }

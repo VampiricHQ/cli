@@ -73,7 +73,7 @@ test "experimental mobile surfaces require an existing public reader and never o
             let adapter = mobile_adapter(system) ?? fail std.NotFound {}
             for file in adapter.files {
                 let source = std.sys.Fs.read_text("/project/$file")?
-                assert !source.contains("staff_note") && !source.contains("sql.") && !source.contains("app/models")
+                assert !source.contains("staff_note") && !source.contains("sql.") && !source.contains("app/data")
                 assert !source.contains("vamp_server") && !source.contains("credentials")
             }
             let source = std.sys.Fs.read_text("/project/clients/$system/view.blood")?

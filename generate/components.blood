@@ -11,10 +11,10 @@ priv fn component_info(kind: str, description: str) -> CommandInfo {
         arguments: ["MODEL", "[FIELD:TYPE[=DEFAULT] ...]", "[--plural NAME]", "[--dry-run]"],
         examples
     }
-    if kind == "controller" {
+    if kind == "controller" || kind == "action" {
         entry.usage.push(" [--output html|json]")
         entry.arguments.push("[--output html|json]")
-        entry.examples.push("vamp generate controller Post --output json --dry-run --json")
+        entry.examples.push("vamp generate $kind Post --output json --dry-run --json")
     }
     if kind == "resource" || kind == "scaffold" {
         entry.arguments.push("[--key FIELD,FIELD]")
@@ -52,6 +52,9 @@ priv fn component_generators() -> Vec<Generator> {
             arguments: ["MODEL", "FIELD:TYPE=DEFAULT", "[--dry-run]"],
             examples: ["vamp generate field Post summary:str=Pending --dry-run --json"],
         }, plan: field_files },
+        Generator { info: component_info("data", "Define which records the app can read and save in app/data."), plan: model_files },
+        Generator { info: component_info("action", "Handle a request in app/actions and choose HTML or JSON."), plan: controller_files },
+        Generator { info: component_info("page", "Render the list and detail pages visitors see in app/pages."), plan: view_files },
         Generator { info: component_info("model", "Generate a typed model with a private reader query."), plan: model_files },
         api_generator(),
         client_generator(),

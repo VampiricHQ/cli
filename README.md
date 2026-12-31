@@ -19,16 +19,16 @@ inspect the generated site.
 
 ## Install for your user
 
-Download [Vamp CLI 0.0.4 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.4/vamp-0.0.4-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.4/SHA256SUMS)
+Download [Vamp CLI 0.0.5 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.5/vamp-0.0.5-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.5/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.4 &&
-  tar -xf vamp-0.0.4-linux-x64.tar -C vamp-0.0.4 &&
-  ./vamp-0.0.4/bin/vamp install
+  mkdir vamp-0.0.5 &&
+  tar -xf vamp-0.0.5-linux-x64.tar -C vamp-0.0.5 &&
+  ./vamp-0.0.5/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Vampiric Studio and the matching
@@ -45,9 +45,19 @@ vamp version
 vamp db studio
 ```
 
-**Upgrading from 0.0.3?** Run `vamp update --cli-only` to update the launcher
+**Upgrading from 0.0.3 or 0.0.4?** Run `vamp update --cli-only` to update the launcher
 and its bundled libraries. Preview project changes with `vamp web update --dry-run`.
-Existing projects retain their own views and exporter entry points.
+
+**Breaking change in 0.0.5.** Vampiric Web is in alpha. Move `app/views` to
+`app/pages`, `app/controllers` to `app/actions` and `app/models` to `app/data`.
+Update paths in your routes, tests and CSS. The updater leaves those files
+in place. For apps with an older route registry, [port the controller
+registrations](generate/README.md#add-json-output-to-a-controller) before generating new actions.
+
+Choose `vamp generate page` for what a visitor sees, `vamp generate action`
+for what happens on a request and `vamp generate data` for how records are
+read and saved. The MVC spellings `view`, `controller` and `model` produce the
+same files. Use `vamp generate scaffold Post title:str` to generate all three.
 
 **Upgrading from 0.0.1 or 0.0.2?** Use the installer above once. The older
 updater cannot read the new Studio manifest. Put `~/.local/bin` ahead of
@@ -79,7 +89,7 @@ Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.co
 ```sh
 work=$(mktemp -d)
 git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
-git -C "$work/web-src" archive 2daadb0b13f12cfd81f38bcb6c3a30842a689b7b framework | tar -x -C "$work"
+git -C "$work/web-src" archive e99b9fc06525857fa8b26d044f3dbf05eb608a70 framework | tar -x -C "$work"
 git archive HEAD:dev | tar -x -C "$work"
 cp LICENSE "$work/"
 mkdir "$work/framework/vamp"
@@ -106,7 +116,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.4-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.5-linux-x64.tar -C tmp/extracted
 tmp/extracted/bin/vamp install
 ```
 
@@ -326,7 +336,7 @@ both processes. All data lives in disposable directories.
 
 #### Generate one of the three database examples
 
-Use Vamp CLI 0.0.4 with Blood 0.0.24, GitHub access,
+Use Vamp CLI 0.0.5 with Blood 0.0.24, GitHub access,
 `curl` and `tar`. Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
 it. The first argument is the destination. The application keeps its original
@@ -368,7 +378,7 @@ and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
 #### Install a starter into an existing app
 
 The experimental [Hemocortex adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
-uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.4.
+uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.5.
 
 ```sh
 vamp docs hemocortex
@@ -549,7 +559,7 @@ Journal defaults to one worker, four slots, a five-second drain and `--realtime 
 
 Generated HTML and API servers support the same worker and drain settings. Each HTTP worker hands a complete request to a task with its own SQLite connection. The scheduler reserves capacity for both tasks. An unavailable queue returns 503. A timed-out write may have committed, so check stored state before retrying. API-only apps serve with realtime off. The CLI forwards only requested flags and rejects a child that fails to confirm its settings.
 
-In a generated HTML app with a Post scaffold, inspect `visible_posts_scope` in `app/models/post.blood`. Empty reader results remain private. The generator never opens a model's reader policy.
+In a generated HTML app with a Post scaffold, inspect `visible_posts_scope` in `app/data/post.blood`. Empty reader results remain private. The generator never opens a model's reader policy.
 
 ```sh
 vamp generate stream Post --dry-run --json
@@ -627,7 +637,7 @@ vamp cache clear --environment test
 
 The SQLite command switches the app and environment to a new generation in one statement. Its first result is generation 2. Requests in another namespace keep their keys. A clear leaves previous entries unreachable until bounded cleanup removes them. The command refuses unknown environments and custom database paths. Install the [migration](https://github.com/VampiricHQ/web/blob/main/framework/journal/db/migrate/004_create_fragment_cache.blood) before using it. A missing database stays absent.
 
-For another public projection, start with [the Journal reader](https://github.com/VampiricHQ/web/blob/main/framework/journal/app/controllers/public_cache.blood) and [its database operations](https://github.com/VampiricHQ/web/blob/main/framework/journal/config/cache.blood). Capture a key after permission and publication checks. Include every contributing version and bump the template revision when the view changes. Pass the next scheduled visibility change as `FragmentLifetime.transition_ms` in Unix milliseconds. Supply a shorter TTL when needed. Skip caching when a dependency is unknown. Use the original lookup slot for a late fill. Render normally when a read or write fails.
+For another public projection, start with [the Journal reader](https://github.com/VampiricHQ/web/blob/main/framework/journal/app/actions/public_cache.blood) and [its database operations](https://github.com/VampiricHQ/web/blob/main/framework/journal/config/cache.blood). Capture a key after permission and publication checks. Include every contributing version and bump the template revision when the view changes. Pass the next scheduled visibility change as `FragmentLifetime.transition_ms` in Unix milliseconds. Supply a shorter TTL when needed. Skip caching when a dependency is unknown. Use the original lookup slot for a late fill. Render normally when a read or write fails.
 
 Journal advances list and detail revisions in the same transaction as a public change. After commit it sends the event and evicts older revisions. An interrupted eviction leaves stale keys inaccessible. The SQLite owner serves worker requests through its bounded queue. PostgreSQL uses the same migration. Each fill stores at most 256 KiB and reclaims at most 16 expired rows.
 
@@ -771,7 +781,7 @@ Both `vamp check` and `vamp check --changed` verify registered bindings after
 the Blood check. They read the generated registration and declaration
 without executing application code. For `VAMP_BEHAVIOR_BINDING`, follow the
 reported path. Keep one keyed entry per editor in `config/behaviors.blood`.
-In `app/views/posts.blood`, restore `let binding = editor_behavior("Post")`.
+In `app/pages/posts.blood`, restore `let binding = editor_behavior("Post")`.
 Pass `local` as the fifth argument of the matching text control. Keep
 `$attrs` on the form and `$feedback` inside it. Both local target names
 come from the registered binding. If the generator
@@ -1106,11 +1116,11 @@ with the build tools and Wasmtime installed.
 
 A controller route with JSON output is an API endpoint. In a full-stack
 app with a Post scaffold, run `vamp generate controller Post --output json`.
-The HTML and JSON actions live in `app/controllers/posts.blood`, use the
+The HTML and JSON actions live in `app/actions/posts.blood`, use the
 same model scope and run in the same `vamp server` process. For a preview,
 append `--dry-run --json`. The `--json` flag formats the CLI response.
 
-Use the [source build](#build-from-source) for controller output selection.
+For apps created before 0.0.5, [review the routing changes](generate/README.md#add-json-output-to-a-controller) before adding an output.
 The older command `vamp generate api Post` remains a shortcut.
 
 For an app that only serves JSON, start with the slim `--api` preset.
@@ -1129,8 +1139,8 @@ vamp server --port 3000
 ```
 
 Try `curl http://127.0.0.1:3000/api/v1/posts`. Readers start private.
-Define the publication rule in `app/models/post.blood` and review the public
-fields in `app/controllers/posts.blood`. This example uses SQLite. Choose
+Define the publication rule in `app/data/post.blood` and review the public
+fields in `app/actions/posts.blood`. This example uses SQLite. Choose
 `vamp new catalog --api --hemocortex` to serve JSON from Hemocortex
 and edit records with `vamp db studio`. Run a single owner of an embedded
 file at a time. When Studio is open, pass its loopback `hc://` address

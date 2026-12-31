@@ -329,7 +329,7 @@ priv fn migration_path(entry: sql.Migration) -> str {
     "db/migrate/${number}_${entry.name}.blood"
 }
 
-// app/models/publication.blood
+// app/data/publication.blood
 
 // Keep the archive and route plan small. Read bodies only for the current
 // page of IDs, and never fetch upload filenames or draft image references.
@@ -442,7 +442,7 @@ priv fn export_image(out: str, id: str, mut copied: Map<str, str>)
     copied.insert(id.clone(), move path)
 }
 
-// app/models/publication_feed.blood
+// app/data/publication_feed.blood
 
 @derive(std.Json)
 priv struct FeedImage { id: str, alt: str, mime: str = "image/png" }
@@ -526,7 +526,7 @@ pub fn publish_feed(site: Publication, path: str)
     }
 }
 
-// app/views/publication.blood
+// app/pages/publication.blood
 
 priv const PUBLICATION_BROWSER: bool = false
 
@@ -620,7 +620,7 @@ priv fn public_article(post: PublicPost, content: PostContent, links: [PostImage
 
 priv fn publication_route(id: u32, name: str, pattern: str) -> vamp_web.NamedRoute {
     vamp_web.named_route(id, .{ name: name.clone(), method: "GET", pattern: pattern.clone(),
-                              handler: "publish_site", origin: "app/views/publication.blood" })
+                              handler: "publish_site", origin: "app/pages/publication.blood", output: "html" })
 }
 
 /// Paths are explicit so a build can run from any subdirectory of the project.

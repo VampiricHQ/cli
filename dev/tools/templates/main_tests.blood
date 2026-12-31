@@ -4,7 +4,7 @@ test "the renderer shares the ordered migration registrations and the applicatio
     let first = Input { path: "db/migrate/001_init.blood", text: "namespace __APP__\npriv fn init_001() -> sql.Migration {}\n" }
     let second = Input { path: "db/migrate/002_more.blood", text: "namespace __APP__\npriv fn more_002() -> sql.Migration {}\n" }
     let studio = [first.clone(), second.clone(),
-                  Input { path: "app/views/publication.blood", text: "namespace __APP__\nfn render() { \"__APP__\" }\n" },
+                  Input { path: "app/pages/publication.blood", text: "namespace __APP__\nfn render() { \"__APP__\" }\n" },
                   Input { path: "config/static.blood", text: "namespace __APP__.site\npub fn main() {}\n" }]
     let registry = publication_registry(studio)?
     assert registry == "        init_001(),\n        more_002(),\n"
@@ -43,7 +43,7 @@ test "database command partial is resolved once for each API and HTML entry" {
     for path in ["db/migrations.blood", "config/workers.blood", "config/jobs.blood", "config/tasks.blood"] {
         assert shared_api(path)
     }
-    for path in ["main.blood", "config/boot.blood", "config/routes.blood", "app/views/pages.blood", "public/assets/vamp.css"] {
+    for path in ["main.blood", "config/boot.blood", "config/routes.blood", "app/pages/pages.blood", "public/assets/vamp.css"] {
         assert !shared_api(path)
     }
 }

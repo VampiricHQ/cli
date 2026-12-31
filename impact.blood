@@ -174,7 +174,7 @@ priv fn diff_selection(app: Project, opts: TestOptions) -> Impact
     }
     let selected = select_suites(index, changes.paths, .None)
     if selected.suites.is_empty() { return selected }
-    for file in ["app/api", "app/channels", "app/jobs", "app/mailers"] {
+    for file in ["app/channels", "app/jobs", "app/mailers"] {
         let path = std.path.join(app.root, file)
         if (std.sys.Fs.exists(path) ?? false) && !(std.sys.Fs.list(path) ?? []).is_empty() {
             return Impact { paths: changes.paths, fallback: "additional resource consumers" }

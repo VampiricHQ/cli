@@ -10,12 +10,12 @@ test "expand requires one symbol and reserves compiler switches" {
 test "compact expansion keeps the declaration and member names without source" {
     let app = Project { root: "/repo/garden", workspace: "/repo", member: "garden", name: "garden", entry: "garden.main", pin: "0.0.24" }
     let output = r#"{"target":"garden.Post","binding":"garden.Post","count":2,"items":[{"name":"garden.Show_for_Post","source":"show source","error":null},{"name":"garden.Row_for_Post","source":"row source","error":null}]}"#
-    let index = r#"[{"name":"garden.Post","file":"garden/app/models/post.blood","kind":"struct"}]"#
+    let index = r#"[{"name":"garden.Post","file":"garden/app/data/post.blood","kind":"struct"}]"#
     provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/repo/garden/app/models")?
-        std.sys.write_text("/repo/garden/app/models/post.blood", "namespace garden\n\n@derive(sql.Row, Show)\npriv struct Post { id: i64 }\n")?
+        std.sys.Fs.make_dir_all("/repo/garden/app/data")?
+        std.sys.write_text("/repo/garden/app/data/post.blood", "namespace garden\n\n@derive(sql.Row, Show)\npriv struct Post { id: i64 }\n")?
         let expansion = read_expansion(app, output, index, false)?
-        assert expansion.path == "app/models/post.blood" && expansion.line == .Some(4)
+        assert expansion.path == "app/data/post.blood" && expansion.line == .Some(4)
         assert expansion.members == ["garden.Row_for_Post", "garden.Show_for_Post"]
         assert expansion.sources.is_empty()
         let full = read_expansion(app, output, index, true)?

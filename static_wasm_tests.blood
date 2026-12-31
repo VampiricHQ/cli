@@ -7,7 +7,7 @@ test "both static profiles include exactly one browser host only when requested"
             for wasm in [false, true] {
                 let request = NewRequest { app: "notes", local: "/source/web", static: true, hemocortex: publication, wasm, dry_run: true }
                 let files = app_sources("/work", request)?
-                let view = if publication { "app/views/publication.blood" } else { "app/views/pages.blood" }
+                let view = if publication { "app/pages/publication.blood" } else { "app/pages/pages.blood" }
                 let found = false
                 let loader = false
                 for file in files {

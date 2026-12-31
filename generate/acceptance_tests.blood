@@ -16,7 +16,7 @@ priv fn run_acceptance(bin: str, root: str, args: [str], expected: u8 = 0) -> st
 
 priv fn repair_title(root: str) needs { std.sys.Fs, std.r#test.Asserts }
     fails { std.sys.IoError, std.Malformed } {
-    for path in ["app/views/posts.blood", "app/controllers/posts.blood", "test/posts_tests.blood", "test/fixtures/posts_tests.blood"] {
+    for path in ["app/pages/posts.blood", "app/actions/posts.blood", "test/posts_tests.blood", "test/fixtures/posts_tests.blood"] {
         let file = "$root/$path"
         let before = std.sys.Fs.read_text(file)?
         let after = before.replace("title", "headline").replace("<headline>", "<title>").replace("</headline>", "</title>")
@@ -83,12 +83,12 @@ test "two isolated apps survive a compiler-guided rename and a forward migration
             assert routes.contains("\"pattern\":\"/posts/{id}\"") && routes.contains("\"name\":\"posts_show\"")
             evidence.push(routes)
             let focus = run_acceptance(bin, app, ["context", "Post"])?
-            for path in ["app/models/post.blood", "app/views/posts.blood", "test/posts_tests.blood"] {
+            for path in ["app/data/post.blood", "app/pages/posts.blood", "test/posts_tests.blood"] {
                 assert focus.contains(path)
             }
             evidence.push(focus)
             let _ = run_acceptance(bin, app, ["build"])?
-            let model = "$app/app/models/post.blood"
+            let model = "$app/app/data/post.blood"
             let changed = std.sys.Fs.read_text(model)?.replace("title", "headline")
             std.sys.write_text(model, changed)?
             for operation in ["check", "build"] {
@@ -99,7 +99,7 @@ test "two isolated apps survive a compiler-guided rename and a forward migration
             let _ = run_acceptance(bin, app, ["db", "migrate"])?
             let _ = run_acceptance(bin, app, ["test", "test/posts_tests.blood"])?
             evidence.push(run_acceptance(bin, app, ["generate", "scaffold", "Page", "heading:str", "active:bool"])?)
-            let page = "$app/app/models/page.blood"
+            let page = "$app/app/data/page.blood"
             std.sys.write_text(page, std.sys.Fs.read_text(page)?.replace("sql\"1 = 0\"", "sql\"active = 1\""))?
             std.sys.write_text("$app/test/pages_tests.blood", acceptance_file("pages.blood.in")?)?
             let _ = run_acceptance(bin, app, ["db", "migrate"])?

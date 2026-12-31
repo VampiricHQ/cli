@@ -125,9 +125,9 @@ priv fn mailer_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
     let kind = "${record}Mail"
     let files = queue_installer(ctx.app, ctx.number)
     files.push(Proposal { path: "app/mailers/$name.blood", content: mailer_source(spec, ctx) })
-    files.push(Proposal { path: "app/views/$name/weekly_text.blood",
+    files.push(Proposal { path: "app/pages/$name/weekly_text.blood",
         content: "namespace ${ctx.app}\n\npriv fn ${name}_weekly_text(title: str) -> str { \"$$title\\n\" }\n" })
-    files.push(Proposal { path: "app/views/$name/weekly_html.blood",
+    files.push(Proposal { path: "app/pages/$name/weekly_html.blood",
         content: "namespace ${ctx.app}\n\npriv fn ${name}_weekly_html(title: str) -> str fails { vamp_web.MailIssue } {\n    vamp_web.mail_heading(title)?\n}\n" })
     files.push(Proposal { path: "test/${name}_mailer_tests.blood", content: mailer_test_source(spec, ctx) })
     files.push(Proposal { path: "config/mail.blood", registration: .Some("mailer $record"),

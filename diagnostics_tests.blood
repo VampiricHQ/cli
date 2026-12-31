@@ -37,9 +37,9 @@ test "a malformed assertion and child rerun are never shell instructions" {
 
 test "compiler issues retain typed tags and app-relative locations only" {
     let app = diagnostics_app()
-    let issue = compiler_issue(app, "[check] rejected type_mismatch: secret at journal/app/models/post.blood:9:4 (expr 42)\nsource token")
+    let issue = compiler_issue(app, "[check] rejected type_mismatch: secret at journal/app/data/post.blood:9:4 (expr 42)\nsource token")
     assert issue.code == "VAMP_COMPILER" && issue.compiler_code == "type_mismatch"
-    assert issue.line == .Some(9) && issue.column == .Some(4) && issue.path == .Some("app/models/post.blood")
+    assert issue.line == .Some(9) && issue.column == .Some(4) && issue.path == .Some("app/data/post.blood")
     assert !std.json.encode(issue).contains("secret")
     assert !std.json.encode(issue).contains("token")
     assert compiler_issue(app, "[check] rejected service_wiring: hidden").code == "VAMP_MISSING_PROVIDER"
@@ -106,8 +106,8 @@ test "escape sequences and a huge unrelated body cannot overwrite an assertion" 
 
 test "stale field reads and initializers name the offending field and keep compiler output local" {
     let lines = [
-        "[check] rejected unknown_field: no `title` field on journal.Post: it has `headline` (journal.show) at journal/app/views/posts.blood:5:13 (expr 4)\nsecret",
-        "[check] rejected extra_struct_field: title (journal.main) at journal/app/views/posts.blood:4:27 (expr 2)\nsecret",
+        "[check] rejected unknown_field: no `title` field on journal.Post: it has `headline` (journal.show) at journal/app/pages/posts.blood:5:13 (expr 4)\nsecret",
+        "[check] rejected extra_struct_field: title (journal.main) at journal/app/pages/posts.blood:4:27 (expr 2)\nsecret",
     ]
     for line in lines {
         let report = "{\"ok\":false,\"diagnostics\":[${std.json.encode(line)}]}"
@@ -117,7 +117,7 @@ test "stale field reads and initializers name the offending field and keep compi
         assert issue.evidence.starts_with("[check] rejected ")
         assert issue.message.contains("title")
         assert !issue.message.contains("secret")
-        assert reply.body.next == ["blood check app/views/posts.blood"]
+        assert reply.body.next == ["blood check app/pages/posts.blood"]
         assert render(reply).contains("blood check")
     }
 }

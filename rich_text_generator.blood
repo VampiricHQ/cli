@@ -16,7 +16,7 @@ priv fn rich_text_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal>
     let key = "${spec.names.singular}_$field"
     let files = queue_installer(ctx.app, ctx.number, RICH_MIGRATION)
     for file in [
-        ("app/models/$key.blood", RICH_ACCESSOR),
+        ("app/data/$key.blood", RICH_ACCESSOR),
         ("app/helpers/$key.blood", RICH_HELPER),
         ("test/${key}_rich_text_tests.blood", RICH_TESTS),
     ] {

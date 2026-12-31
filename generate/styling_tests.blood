@@ -3,10 +3,12 @@ namespace vamp
 test "Tailwind alone ships editable sources and working scaffold styles without a plugin" {
     let files = bundled_app("garden")
     assert upgrade_file(files, "app/assets/vamp.css")?.contains("@plugin \"./daisyui.mjs\"")
+    assert upgrade_file(files, "app/assets/vamp.css")?.contains("@source \"../pages/**/*.blood\"")
     install_tailwind(mut files)?
     let recipe = upgrade_file(files, "app/assets/vamp.css")?
     let css = upgrade_file(files, "public/assets/vamp.css")?
     assert recipe.contains("@import \"tailwindcss\"") && !recipe.contains("@plugin")
+    assert recipe.contains("@source \"../pages/**/*.blood\"")
     assert recipe.contains("@apply") && css.starts_with("/*! tailwindcss v4.3.5")
     assert css.contains("MIT License") && !css.contains("@apply") && !css.contains("@import")
     for hook in [".btn", ".textarea", ".fieldset", ".list-row", ".text-error", ".underline"] {
@@ -30,7 +32,7 @@ test "Tailwind preserves the static illustration and translates the optional fro
     for path in ["README.md", "AGENTS.md", ".agents/skills/vamp-app/SKILL.md"] {
         assert !upgrade_file(files, path)?.lower().contains("daisyui")
     }
-    let views = upgrade_file(files, "app/views/pages.blood")?
+    let views = upgrade_file(files, "app/pages/pages.blood")?
     assert views.contains("class=\"soundings\"") && !views.contains("data-theme=")
     let js = upgrade_file(files, "public/frontend/application.js")?
     assert js.contains("inline-flex") && !js.contains("btn-ghost")
@@ -41,12 +43,12 @@ test "the publication exporter consumes the selected theme without changing arti
     let files = bundled_app("notes")
     install_database_provider("notes", mut files)?
     install_publication("notes", mut files)?
-    let view = "app/views/publication.blood"
+    let view = "app/pages/publication.blood"
     let original = upgrade_file(files, view)?
     assert original.contains("class=\"link font-semibold\"")
     assert upgrade_file(files, "config/static.blood")?.contains("notes.publish_database")
     assert original.contains("public/assets/vamp.css")
-    assert upgrade_file(files, "app/models/publication_feed.blood")?.contains("public/assets/vamp.css")
+    assert upgrade_file(files, "app/data/publication_feed.blood")?.contains("public/assets/vamp.css")
     install_tailwind(mut files)?
     let styled = upgrade_file(files, view)?
     assert styled.contains("class=\"underline font-semibold\"")

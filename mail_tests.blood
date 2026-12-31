@@ -35,8 +35,8 @@ test "mailers and record jobs compose one shared queue regardless of installatio
             assert applied.body.ok && applied.body.data == plan.body.data
             if mail_first { assert generate_job("ArchivePost", false).body.ok }
             assert generate_mailer("Reminder", false).body.ok
-            for path in ["app/mailers/digest.blood", "app/views/digest/weekly_html.blood",
-                "app/views/digest/weekly_text.blood", "test/digest_mailer_tests.blood"] {
+            for path in ["app/mailers/digest.blood", "app/pages/digest/weekly_html.blood",
+                "app/pages/digest/weekly_text.blood", "test/digest_mailer_tests.blood"] {
                 assert std.sys.Fs.exists("/project/$path")?
             }
             let again = generate_mailer("Digest", false)

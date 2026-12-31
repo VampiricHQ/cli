@@ -36,7 +36,7 @@ test "a component generated after a resource inherits the recorded fields" {
             name: "generate view", args: ["Post"], dry_run: false,
         })
         assert view.body.ok
-        let source = std.sys.Fs.read_text("/project/app/views/posts.blood")?
+        let source = std.sys.Fs.read_text("/project/app/pages/posts.blood")?
         assert source.contains("title") && source.contains("rank")
     }
 }
@@ -44,10 +44,10 @@ test "a component generated after a resource inherits the recorded fields" {
 test "a conflicted resource never leaves a pending migration" {
     provide { std.sys.MemFs } {
         component_root()?
-        std.sys.Fs.make_dir_all("/project/app/models")?
-        std.sys.write_text("/project/app/models/post.blood", "custom")?
+        std.sys.Fs.make_dir_all("/project/app/data")?
+        std.sys.write_text("/project/app/data/post.blood", "custom")?
         assert !generate_component("resource", "Post", false).body.ok
         assert !std.sys.Fs.exists("/project/db/migrate")?
-        assert std.sys.Fs.read_text("/project/app/models/post.blood")? == "custom"
+        assert std.sys.Fs.read_text("/project/app/data/post.blood")? == "custom"
     }
 }

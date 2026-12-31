@@ -11,14 +11,15 @@ priv fn uncommented(text: str) -> str {
     out
 }
 
-/// Check both generated profiles without requiring receipts or executing the app.
+/// Check HTML and JSON route registrations without executing the app.
 priv fn route_issue(root: str) -> Option<Diagnostic> needs { std.sys.Fs } {
     let source = context_source(root, "config/routes.blood") ?? ""
-    for api in [false, true] {
-        let dir = if api { "app/controllers" } else { "config/routes" }
-        let prefix = if api { "// vamp:key GET /api/v1/" } else { "// vamp:key GET /" }
-        let suffix = if api { "_json" } else { "" }
-        let args = if api { "req, action" } else { "req, action, config" }
+    let active_source = uncommented(source)
+    for json in [false, true] {
+        let dir = if json { "app/actions" } else { "config/routes" }
+        let prefix = if json { "// vamp:key GET /api/v1/" } else { "// vamp:key GET /" }
+        let suffix = if json { "_json" } else { "" }
+        let args = if json { "req, action" } else { "req, action, config" }
         let files = state_entries(root, dir, ".blood") ?? return .Some(plan_problem(dir, "Check local route declarations"))
         let names: Vec<str> = []
         for file in files {
@@ -31,12 +32,11 @@ priv fn route_issue(root: str) -> Option<Diagnostic> needs { std.sys.Fs } {
             let key = line.trim().strip_prefix(prefix) ?? continue
             if valid_identifier(key) && !names.contains(key) { names.push(key.clone()) }
         }
-        let active_source = uncommented(source)
         for plural in names {
             let path = "$dir/$plural.blood"
             let content = uncommented(context_source(root, path) ?? "")
             let call = "resources.push($plural${suffix}_routes())"
-            let handler = if api { "${plural}_json" } else { "${plural}_handle" }
+            let handler = if json { "${plural}_json" } else { "${plural}_handle" }
             if active_source.count(call) != 1 || content.count("fn $plural${suffix}_routes() -> ResourceRoutes") != 1 ||
                 active_source.count("return $handler($args)") != 1 || !content.contains("fn $handler(") {
                 return .Some(Diagnostic {

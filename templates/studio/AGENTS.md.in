@@ -2,8 +2,8 @@
 
 Use Blood 0.0.24. Read README.md for the content workflow. The directory
 exporter lives in `config/static.blood`. Query public fields in
-`app/models/publication.blood` and render typed HTML in
-`app/views/publication.blood`. Keep draft text and unreferenced images out
+`app/data/publication.blood` and render typed HTML in
+`app/pages/publication.blood`. Keep draft text and unreferenced images out
 of the entire build. Add a forward migration for schema changes.
 
 Use `vamp test test/publication_tests.blood`, `vamp check --lint` and

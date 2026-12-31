@@ -80,7 +80,7 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
         for output in expected.outputs {
             for existing in other.outputs {
                 if output.key == .Some("output json") && existing.key is .None && output.path == existing.path &&
-                    output.path.starts_with("app/controllers/") { continue }
+                    output.path.starts_with("app/actions/") { continue }
                 if output.path.eq_ignore_ascii_case(existing.path) &&
                     (output.key is .None || existing.key is .None || output.key == existing.key) {
                     fail invalid
@@ -165,6 +165,7 @@ priv fn destroy_resource(name: str, record: str) -> ResourceSpec fails { SpecErr
 }
 
 priv fn destroy_action(move req: DestroyRequest) -> Action {
+    req.kind = generator_kind(req.kind)
     if req.output is .Some && (req.output != .Some("json") || req.kind != "controller") {
         return .Print(spec_error("destroy", "--output", "Use vamp destroy controller MODEL --output json"))
     }
@@ -191,7 +192,7 @@ priv fn destroy_action(move req: DestroyRequest) -> Action {
 
 
 priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch needs { std.sys.Fs } fails { Diagnostic } {
-    let generator = if req.kind == "api" { "generate controller" } else { "generate ${req.kind}" }
+    let generator = if req.kind == "api" { "generate controller" } else { "generate ${generator_kind(req.kind)}" }
     let requested = if generator == "generate field" || generator == "generate rich_text" {
         let selector = req.field ?? fail plan_problem(".", "Use vamp destroy field Post summary")
         if !valid_identifier(selector) { fail plan_problem(".", "Invalid field name") }

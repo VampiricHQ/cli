@@ -3,7 +3,7 @@ namespace vamp
 test "behavior binding permits server validation display options only after the local argument" {
     provide { std.sys.MemFs } {
         behavior_fixture()?
-        let path = "/project/app/views/posts.blood"
+        let path = "/project/app/pages/posts.blood"
         let source = std.sys.Fs.read_text(path)?
         for display in [".ServerLine(\"Enter a title.\")", ".ServerArea(\"Enter the body.\")"] {
             let updated = source.replace(", local)", ", local, $display)")
@@ -14,7 +14,7 @@ test "behavior binding permits server validation display options only after the 
         for bad in [", local, false)", ", other, .ServerLine(\"Enter a title.\"))",
                     ", local, .Unknown(\"message\"))", ", local, .ServerLine(\"missing close\")"] {
             std.sys.write_text(path, source.replace(", local)", bad))?
-            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("app/views/posts.blood")
+            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("app/pages/posts.blood")
         }
     }
 }
@@ -37,7 +37,7 @@ test "explanations report only the requested behavior and keep the context budge
         let result = detailed_context(app, req, sample_index(), verified_post())?
         let text = render(result)
         let json = std.json.encode(result.body)
-        for term in ["title_feedback", "post_editor", "app/views/posts.blood", "title_feedback_hint",
+        for term in ["title_feedback", "post_editor", "app/pages/posts.blood", "title_feedback_hint",
                      "test/title_feedback_tests.blood", "input", "wasm"] {
             assert text.contains(term) && json.contains(term)
         }
@@ -64,7 +64,7 @@ test "both check modes locate a renamed field without running the application" {
     provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.MemFs, EngineProject, std.sys.Env.Empty, BehaviorCheck } {
         behavior_fixture()?
-        let view = "app/views/posts.blood"
+        let view = "app/pages/posts.blood"
         let original = std.sys.Fs.read_text("/project/$view")?
         for changed in [false, true] {
             std.sys.write_text("/project/$view", original)?
@@ -111,7 +111,7 @@ test "changing the rule expires context cursors without publishing its source" {
 test "checks reject missing output, duplicate fields, absent tests and edited declarations" {
     provide { std.sys.MemFs } {
         behavior_fixture()?
-        let path = "/project/app/views/posts.blood"
+        let path = "/project/app/pages/posts.blood"
         let view_text = std.sys.Fs.read_text(path)?
         for bad in [view_text.replace("item.output", "item.source"),
                     view_text.replace(", local)", ")"),
@@ -123,13 +123,13 @@ test "checks reject missing output, duplicate fields, absent tests and edited de
                     view_text.replace("vamp_web.form_control(", "vamp_web.form_control(\"title\", .Text,\n        vamp_web.form_control(")] {
             assert view_text != bad
             std.sys.write_text(path, bad)?
-            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("app/views/posts.blood")
+            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("app/pages/posts.blood")
             assert behavior_bindings("/project", false)?.len() == 1
         }
         std.sys.write_text(path, view_text)?
         let file = "/project/app/behaviors/title_feedback.blood"
         let original = std.sys.Fs.read_text(file)?
-        for bad in [original.replace("app/views/posts.blood", "../outside.blood"),
+        for bad in [original.replace("app/pages/posts.blood", "../outside.blood"),
                     original.replace("frame: \"post_editor\"", "frame: \"page_editor\""),
                     original.replace("output: \"feedback\"", "output: \"title\""),
                     original.replace("title_feedback_hint", "unknown_hint")] {

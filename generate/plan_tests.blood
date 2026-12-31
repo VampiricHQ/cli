@@ -8,10 +8,10 @@ test "a preview takes a bounded snapshot of targets and generator state" {
         std.sys.write_text("/project/config/routes.blood", "private route source")?
         std.sys.write_text("/project/db/migrate/007_people.blood", "migration")?
         std.sys.write_text("/project/.vamp/generators/scaffold-person.json", "{}")?
-        let state = snapshot("/project", ["config/routes.blood", "app/models/post.blood", "config/routes.blood"])?
+        let state = snapshot("/project", ["config/routes.blood", "app/data/post.blood", "config/routes.blood"])?
         assert state.files.len() == 3
         assert original(state, "config/routes.blood")? == .Some("private route source")
-        assert original(state, "app/models/post.blood")? == .None
+        assert original(state, "app/data/post.blood")? == .None
         assert original(state, ".vamp/generators/scaffold-person.json")? == .Some("{}")
         assert (try original(state, "missing")) is .Err(_)
         assert state.migrations == ["007_people.blood"]
@@ -27,8 +27,8 @@ test "preview refuses ambiguous targets, aliases, links and non-directory parent
                      "C:/file", "Config/routes.blood", "config/Routes.blood", "config/routes.blood/more", "config"] {
             assert (try snapshot("/project", [path.clone()])) is .Err(_)
         }
-        assert (try snapshot("/project", ["app/models/a", "App/models/b"])) is .Err(_)
-        assert (try snapshot("/project", ["app/models", "app/models/b"])) is .Err(_)
+        assert (try snapshot("/project", ["app/data/a", "App/data/b"])) is .Err(_)
+        assert (try snapshot("/project", ["app/data", "app/data/b"])) is .Err(_)
         assert (try snapshot("/project", ["app/x", "app/X"])) is .Err(_)
         std.sys.Fs.symlink("/project/config", "/project/link")?
         std.sys.Fs.symlink("nothing", "/project/dangling")?
@@ -45,7 +45,7 @@ priv fn post_route(body: str) -> Proposal {
 test "plans merge equal proposals and preserve unowned bytes around a named block" {
     let source = "before\n    // vamp:begin routes\n    // developer code\n    // vamp:end routes\nafter"
     let route = post_route("    list_posts()")
-    let file = Proposal { path: "app/models/post.blood", content: "secret proposed bytes" }
+    let file = Proposal { path: "app/data/post.blood", content: "secret proposed bytes" }
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/project/config")?
         std.sys.write_text("/project/config/routes.blood", source)?
@@ -115,8 +115,8 @@ test "dry run dispatch returns identical redacted JSON without starting an apply
         assert render(first) == render(second)
         assert !render(first).contains("namespace")
         assert std.sys.Fs.list("/project")?.len() == 1
-        std.sys.Fs.make_dir_all("/project/app/models")?
-        std.sys.write_text("/project/app/models/post.blood", "credential=private")?
+        std.sys.Fs.make_dir_all("/project/app/data")?
+        std.sys.write_text("/project/app/data/post.blood", "credential=private")?
         let refused = execute_generation("/project", sample_generators(), request)
         assert exit_code(refused.status) == 3
         refused.json = true

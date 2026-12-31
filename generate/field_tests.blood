@@ -29,8 +29,8 @@ test "field plans refuse a column already mapped by a handwritten row declaratio
     provide { std.sys.MemFs } {
         component_root()?
         assert generate_component("scaffold", "Post", false).body.ok
-        let model = std.sys.Fs.read_text("/project/app/models/post.blood")?
-        std.sys.write_text("/project/app/models/post.blood", "$model\n@sql.Row(column: \"summary\") blurb: str,\n")?
+        let model = std.sys.Fs.read_text("/project/app/data/post.blood")?
+        std.sys.write_text("/project/app/data/post.blood", "$model\n@sql.Row(column: \"summary\") blurb: str,\n")?
         assert !add_column(["Post", "summary:str=Pending"]).body.ok
         assert std.sys.Fs.list("/project/db/migrate")?.len() == 1
     }
@@ -63,14 +63,14 @@ test "field changes reuse the registered plural and publish only storage with an
         assert execute_generation("/project", generators(), GenerationRequest {
             name: "generate scaffold", args: ["Person", "--plural", "people", "title:str"], dry_run: false,
         }).body.ok
-        let model = std.sys.Fs.read_text("/project/app/models/person.blood")?
+        let model = std.sys.Fs.read_text("/project/app/data/person.blood")?
         let args: Vec<str> = ["Person", "summary:str=O'Brien"]
         let plan = add_column(args, true)
         std.r#test.assert_eq(render(plan), plan.body.ok, true)
         assert plan.body == add_column(args, true).body
         assert std.sys.Fs.list("/project/db/migrate")?.len() == 1
         assert plan.body.data.changes.len() == 3
-        assert render(plan).contains("validate_person") && render(plan).contains("app/views/people.blood")
+        assert render(plan).contains("validate_person") && render(plan).contains("app/pages/people.blood")
         assert add_column(args).body == plan.body
         let ddl = std.sys.Fs.read_text("/project/db/migrate/002_add_summary_to_people.blood")?
         assert ddl.contains("ALTER TABLE") && ddl.contains("DEFAULT 'O''Brien'")
@@ -82,6 +82,6 @@ test "field changes reuse the registered plural and publish only storage with an
         let again = add_column(args)
         assert again.body.ok
         for row in again.body.data.changes { assert row.operation == "unchanged" }
-        assert std.sys.Fs.read_text("/project/app/models/person.blood")? == model
+        assert std.sys.Fs.read_text("/project/app/data/person.blood")? == model
     }
 }

@@ -16,8 +16,8 @@ test "selectors are exclusive and an option is never interpreted as a revision" 
 }
 
 test "normalizing NUL records preserves spaces and maps focused suites in stable order" {
-    let changes = changed_paths("app/views/posts.blood\0test/extra tests.blood\0", "test/extra tests.blood\0")
-    assert changes == ["app/views/posts.blood", "test/extra tests.blood"]
+    let changes = changed_paths("app/pages/posts.blood\0test/extra tests.blood\0", "test/extra tests.blood\0")
+    assert changes == ["app/pages/posts.blood", "test/extra tests.blood"]
     let focus = select_suites(sample_index(), changes, .None)
     assert focus.fallback.is_empty() && focus.suites.len() == 2
     assert focus.suites[0].path == "test/extra tests.blood" && focus.suites[1].path == "test/posts_tests.blood"
@@ -29,17 +29,19 @@ test "normalizing NUL records preserves spaces and maps focused suites in stable
 test "JSON route selection uses the transport suite and controller edits cover both outputs" {
     let index = sample_index()
     index.routes = [.{ method: "GET", pattern: "/catalog", resource: "Post", handler: "posts_json",
-        output: "json", name: "catalog", origin: "app/controllers/posts.blood", request_test: "test/posts_api_tests.blood" }]
+        output: "json", name: "catalog", origin: "app/actions/posts.blood", request_test: "test/posts_api_tests.blood" }]
     let focused = select_suites(index, [], .Some("Post"))
     assert focused.suites.len() == 1 && focused.suites[0].path == "test/posts_api_tests.blood"
-    let changed = select_suites(index, ["app/controllers/posts.blood"], .None)
-    assert changed.suites.len() == 2
+    for path in ["app/actions/posts.blood", "app/data/post.blood"] {
+        let changed = select_suites(index, [path.clone()], .None)
+        assert changed.suites.len() == 2 && changed.fallback.is_empty()
+    }
 }
 
 test "uncertain coverage widens even if one changed path has a known test" {
-    for file in ["app/views/layout.blood", "config/routes.blood", "workspace.blood", "db/migrate/002.blood",
-                 "app/api/posts.blood", "app/channels/posts.blood", "test/helper.blood"] {
-        let coverage = select_suites(sample_index(), ["app/models/post.blood", file.clone()], .None)
+    for file in ["app/pages/layout.blood", "config/routes.blood", "workspace.blood", "db/migrate/002.blood",
+                 "app/actions/shared.blood", "app/channels/posts.blood", "test/helper.blood"] {
+        let coverage = select_suites(sample_index(), ["app/data/post.blood", file.clone()], .None)
         assert coverage.suites.is_empty() && !coverage.fallback.is_empty()
     }
     assert !select_suites(sample_index(), [], .None).fallback.is_empty()

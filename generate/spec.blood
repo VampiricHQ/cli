@@ -207,7 +207,8 @@ priv fn generator_help(generators: Vec<Generator>) -> Vec<CommandInfo> {
 }
 
 priv fn propose(generators: Vec<Generator>, path: str, args: Vec<str>, ctx: RenderContext = .{}) -> Vec<Proposal> fails { SpecError } {
-    propose_resource(generators, path, component_resource(path, args)?, ctx)?
+    let name = canonical_generator(path)
+    propose_resource(generators, name, component_resource(name, args)?, ctx)?
 }
 
 priv fn propose_resource(generators: Vec<Generator>, path: str, spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> fails { SpecError } {

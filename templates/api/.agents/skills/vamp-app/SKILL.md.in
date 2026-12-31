@@ -5,7 +5,7 @@ description: Change a Blood controller's JSON output or model and verify its pub
 
 1. Read `vamp api schema`, then `vamp context --route 'GET /api/v1/posts/42' --json` for one handler.
 2. Start with a failing request or projection test. Keep hidden and absent rows indistinguishable.
-3. Preview `vamp generate controller Post --output json --dry-run --json` for an existing model. Review `app/controllers/posts.blood` and apply without `--dry-run`.
+3. For existing data in `app/data/post.blood`, preview `vamp generate controller Post --output json --dry-run --json`. Apply without `--dry-run` and review `app/actions/posts.blood`.
 4. Change the declared public type and mapper together. Never serialize the persistence record or add unauthenticated writes.
 5. Run the focused test, `vamp check`, `vamp api schema` and `vamp test`. Verify response fields and parameter bounds.
 

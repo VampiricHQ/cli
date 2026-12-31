@@ -37,7 +37,7 @@ along with the stylesheet recipe and precompiled CSS.
 
 Pass a resource name in PascalCase followed by ordered `field:type[=value]` arguments.
 For example, `Post title:str body:str published:bool=false` yields a model at
-`app/models/post.blood`, the reader path `/posts` and a false storage default.
+`app/data/post.blood`, the reader path `/posts` and a false storage default.
 Use `--plural people` for `Person`. App names and field names use lowercase
 ASCII words joined by single underscores. The primary key `id` is implicit.
 
@@ -129,7 +129,7 @@ a matching migration needs explicit fields. The route checks for the model,
 controller and view before writing either registration. The test requires the
 create-table migration. The helper and denial policy are optional. Generating
 a policy leaves the reader query untouched. Edit `visible_posts` in
-`app/models/post.blood` to specify your app's reader rule.
+`app/data/post.blood` to specify your app's reader rule.
 
 The [component tests](components_tests.blood) cover registration conflicts,
 numbering and edited outputs. Run
@@ -161,7 +161,7 @@ form token. Unknown, extra and repeated inputs are rejected. Invalid field
 values are escaped and redisplayed with a validation message.
 
 To let readers see published posts, first test the desired policy. Edit
-`visible_posts` in `app/models/post.blood` and give the editor explicit
+`visible_posts` in `app/data/post.blood` and give the editor explicit
 publish and withdraw actions. Keep those actions out of general form binding.
 See [the executable example](https://github.com/VampiricHQ/web/blob/main/framework/test/scaffold_smoke_tests.blood) and
 [policy fixtures](https://github.com/VampiricHQ/web/tree/main/framework/test/fixtures/scaffold/) for both Post and Page.
@@ -175,7 +175,7 @@ The generated reader and editor share `vamp_web.page_layout`. Pass an
 attribute slot. `vamp_web.reader_row` accepts a local URL, a label and a stable
 ID. A bad URL fails before any markup is returned.
 
-Keep form changes in `app/views/posts.blood`. Each `vamp_web.form_control`
+Keep form changes in `app/pages/posts.blood`. Each `vamp_web.form_control`
 binds one declared name, keeps its label associated with the stable ID and
 points the first invalid field at its error message. A numeric control uses
 text input with a numeric keyboard so an invalid string survives a 422.
@@ -325,7 +325,7 @@ vamp db prepare
 ```
 
 The controller generator reads the recorded model shape and adds JSON
-actions in `app/controllers/posts.blood`, with transport tests in
+actions in `app/actions/posts.blood`, with transport tests in
 `test/posts_api_tests.blood`. It registers two GET routes under
 `/api/v1/posts`. The controller declares the output for each route, so a
 different URL prefix can serve JSON too. The `--json` flag formats the CLI

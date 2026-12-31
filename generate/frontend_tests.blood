@@ -17,7 +17,7 @@ test "Preact enhances both static views and adds a server home only without a st
                 assert routes.contains("/frontend/preact.js") && routes.contains("frontend_response")
                 assert routes.contains("name: \"welcome\"") == !profile.static
                 if profile.static {
-                    let path = if database { "app/views/publication.blood" } else { "app/views/pages.blood" }
+                    let path = if database { "app/pages/publication.blood" } else { "app/pages/pages.blood" }
                     let view = upgrade_file(files, path)?
                     assert view.count(PREACT_SCRIPTS) == 1
                     if database { assert view.contains("const PUBLICATION_BROWSER: bool = false") }

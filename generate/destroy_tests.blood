@@ -24,27 +24,27 @@ test "destroy checks both keyed registrations and removes the receipt last" {
         let work = inverse_batch("/root", batch)?
         assert work.plan.edits.len() == 3 && work.plan.edits[2].change.path == work.receipt
         assert work.plan.edits[2].after is .None
-        assert std.sys.Fs.exists("/root/app/models/post.blood")?
+        assert std.sys.Fs.exists("/root/app/data/post.blood")?
         apply_plan("/root", work)?
-        assert !std.sys.Fs.exists("/root/app/models/post.blood")?
+        assert !std.sys.Fs.exists("/root/app/data/post.blood")?
         assert !std.sys.Fs.exists("/root/${work.receipt}")?
         assert std.sys.Fs.read_text(path)? == "manual\nprefix\n    // vamp:begin routes\n    // vamp:end routes\n        // vamp:begin handlers\n        // vamp:end handlers\n"
     }
 }
 
 test "destroy rejects edited bytes or fragments and changed receipt ownership" {
-    for path in ["app/models/post.blood", "config/routes.blood", ".vamp/generators/sample-post.json"] {
+    for path in ["app/data/post.blood", "config/routes.blood", ".vamp/generators/sample-post.json"] {
         provide { std.sys.MemFs } {
             let batch = reversible_example()?
             reversible_files(batch)?
             let original_text = std.sys.Fs.read_text("/root/$path")?
             let replaced = if path == "config/routes.blood" { original_text.replace("posts_handle", "custom") }
-                else if path.ends_with(".json") { original_text.replace("app/models/post.blood", "main.blood") }
+                else if path.ends_with(".json") { original_text.replace("app/data/post.blood", "main.blood") }
                 else { "manual\n$original_text" }
             std.sys.write_text("/root/$path", replaced)?
             assert (try inverse_batch("/root", batch)) is .Err(_)
             assert std.sys.Fs.read_text("/root/$path")? == replaced
-            assert std.sys.Fs.exists("/root/app/models/post.blood")?
+            assert std.sys.Fs.exists("/root/app/data/post.blood")?
         }
     }
 }
@@ -109,7 +109,7 @@ test "another owner or a changed template version blocks the whole inverse" {
         prior.template = 2
         std.sys.write_text("/root/.vamp/generators/sample-post.json", "${std.json.encode(prior)}\n")?
         assert (try inverse_batch("/root", batch)) is .Err(_)
-        assert std.sys.Fs.exists("/root/app/models/post.blood")?
+        assert std.sys.Fs.exists("/root/app/data/post.blood")?
     }
 }
 

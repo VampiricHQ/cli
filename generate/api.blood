@@ -106,11 +106,11 @@ priv fn __PLURAL___json_routes() -> ResourceRoutes {
     let schema: std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi> = try vamp_server.api_schema<Public__RECORD__>(contract, "__WIRE_NAME__")
     ResourceRoutes {
         resource: vamp_web.ResourceInfo {
-            name: "__RECORD__", record: "__RECORD__", reader: "visible___PLURAL__", model: "app/models/__NAME__.blood",
-            controller: "app/controllers/__PLURAL__.blood", view: "", migrations: [__MIGRATION__],
+            name: "__RECORD__", record: "__RECORD__", reader: "visible___PLURAL__", model: "app/data/__NAME__.blood",
+            controller: "app/actions/__PLURAL__.blood", view: "", migrations: [__MIGRATION__],
             request_test: "test/__PLURAL___api_tests.blood",
         },
-        endpoints, origin: "app/controllers/__PLURAL__.blood", contract: .Some(schema),
+        endpoints, origin: "app/actions/__PLURAL__.blood", contract: .Some(schema),
     }
 }
 

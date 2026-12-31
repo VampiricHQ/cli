@@ -15,17 +15,17 @@ test "rich fields are additive, observe private storage and never claim existing
         for item in ["title", "tagline", "body:str", "id", "__bad", "bad.name"] {
             assert !rich_install(item).body.ok
         }
-        let model = std.sys.Fs.read_text("/project/app/models/post.blood")?
+        let model = std.sys.Fs.read_text("/project/app/data/post.blood")?
         let preview = rich_install("body", true)
         std.r#test.assert_eq(render(preview), preview.body.ok, true)
-        assert !std.sys.Fs.exists("/project/app/models/post_body.blood")?
+        assert !std.sys.Fs.exists("/project/app/data/post_body.blood")?
         let apply = rich_install("body")
         assert preview.body.data == apply.body.data && apply.body.ok
         assert std.sys.Fs.exists("/project/db/migrate/005_create_vamp_rich_text.blood")?
-        assert std.sys.Fs.exists("/project/app/models/post_body.blood")?
+        assert std.sys.Fs.exists("/project/app/data/post_body.blood")?
         assert std.sys.Fs.exists("/project/app/helpers/post_body.blood")?
         assert std.sys.Fs.exists("/project/test/post_body_rich_text_tests.blood")?
-        assert std.sys.Fs.read_text("/project/app/models/post.blood")? == model
+        assert std.sys.Fs.read_text("/project/app/data/post.blood")? == model
         assert !add_column(["Post", "body:str=Pending"]).body.ok
         assert rich_install("summary").body.ok
         assert std.sys.Fs.read_text("/project/db/migrations.blood")?.count("create_vamp_rich_text") == 1
@@ -39,7 +39,7 @@ test "rich fields are additive, observe private storage and never claim existing
         assert (try inverse_batch("/project", body)) is .Err(_)
         let summary = registered_batch("/project", "blog", .{ kind: "rich_text", record: "Post", field: .Some("summary") })?
         apply_plan("/project", inverse_batch("/project", summary)?)?
-        assert !std.sys.Fs.exists("/project/app/models/post_summary.blood")?
-        assert std.sys.Fs.exists("/project/app/models/post_body.blood")?
+        assert !std.sys.Fs.exists("/project/app/data/post_summary.blood")?
+        assert std.sys.Fs.exists("/project/app/data/post_body.blood")?
     }
 }

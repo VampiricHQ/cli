@@ -29,7 +29,7 @@ priv const SITE_ROUTES: str = r#"    for page in site_pages() {
             method: .Get, info: vamp_web.RouteInfo {
                 method: "GET",
                 pattern: page.path.clone(), name,
-                handler: "render_site_page", origin: "app/views/pages.blood",
+                handler: "render_site_page", origin: "app/pages/pages.blood", output: "html",
             },
         })
     }
@@ -62,7 +62,7 @@ test "every public site page renders as typed HTML and has a working GET route" 
 
 priv const SITE_GUIDE: str = r#"## Build the static site
 
-Edit `site_pages` and `render_site_page` in `app/views/pages.blood`.
+Edit `site_pages` and `render_site_page` in `app/pages/pages.blood`.
 Use `/` for the home page and paths like `/about` or `/guide/start` for more pages.
 The starter includes Tailwind CSS and daisyUI. Keep custom rules in
 `app/assets/vamp.css` and rebuild `public/assets/vamp.css` with your Tailwind
@@ -82,7 +82,7 @@ their public assets. Keep the database and its metadata outside `dist/`.
 
 ## Add server features
 
-`config/routes.blood` already serves the same views. Run `vamp db prepare`
+`config/routes.blood` already serves the same pages. Run `vamp db prepare`
 and `vamp server` to preview them. Remove `config/static.blood` to make
 `vamp build` produce the server executable and keep all pages and routes.
 "#
@@ -111,7 +111,7 @@ priv fn bundled_static(name: str) -> Vec<Proposal> {
         }
     }
     files.push(Proposal { path: STATIC_EXPORTER, content: STATIC_SOURCE.replace("__APP__", name) })
-    files.push(Proposal { path: "app/views/pages.blood", content: static_views(name) })
+    files.push(Proposal { path: "app/pages/pages.blood", content: static_views(name) })
     files
 }
 
@@ -124,7 +124,7 @@ priv fn site_error(path: str, message: str) -> Diagnostic {
 
 priv fn site_output(path: str) -> str fails { Diagnostic } {
     if path == "/" { return "index.html" }
-    let invalid = site_error("app/views/pages.blood", "Use / or a lowercase page path such as /guide/start. Keep /assets, /up and /ready for the framework.")
+    let invalid = site_error("app/pages/pages.blood", "Use / or a lowercase page path such as /guide/start. Keep /assets, /up and /ready for the framework.")
     let slug = path.strip_prefix("/") ?? fail invalid
     if !safe_relative(slug) || slug.len() > 512 || slug.contains(".") || slug != slug.ascii_lower_str() ||
        slug == "up" || slug == "ready" || slug == "assets" || slug.starts_with("assets/") { fail invalid }
@@ -136,14 +136,14 @@ priv fn write_site_pages(site: str, pages: [SiteDocument]) needs { std.sys.Fs } 
     for page in pages {
         let file = site_output(page.path)?
         if seen.contains(file) || page.markup.trim().is_empty() {
-            fail site_error("app/views/pages.blood", "Each page needs a unique path and nonempty HTML.")
+            fail site_error("app/pages/pages.blood", "Each page needs a unique path and nonempty HTML.")
         }
         seen.push(file.clone())
         let path = "$site/$file"
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? site)?
         exclusive(path, page.markup)?
     }
-    if !seen.contains("index.html") { fail site_error("app/views/pages.blood", "Declare a home page at /.") }
+    if !seen.contains("index.html") { fail site_error("app/pages/pages.blood", "Declare a home page at /.") }
 }
 
 priv struct SiteInventory {

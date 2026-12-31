@@ -13,9 +13,9 @@ priv fn install_tailwind(mut files: Vec<Proposal>) fails { Diagnostic } {
             if files[i].content.contains(static_styles()) { css.push("\n${static_styles()}\n") }
             files[i].content = move css
             if recipe { source = true } else { output = true }
-        } else if path == "app/views/pages.blood" {
+        } else if path == "app/pages/pages.blood" {
             files[i].content = files[i].content.replace(" data-theme=\"light\"", "")
-        } else if path == "app/views/publication.blood" || path == "config/routes.blood" {
+        } else if path == "app/pages/publication.blood" || path == "config/routes.blood" {
             files[i].content = files[i].content.replace("class=\"link ", "class=\"underline ")
                 .replace("class=\"link\"", "class=\"underline\"")
         } else if path == "public/frontend/application.js" {
@@ -47,7 +47,7 @@ vamp build
 // Regenerate the compiled constant below with the exact recipe in an empty
 // app using @tailwindcss/cli 4.3.5 and the command from TAILWIND_GUIDE.
 priv const TAILWIND_RECIPE: str = r##"@import "tailwindcss" source(none);
-@source "../views/**/*.blood";
+@source "../pages/**/*.blood";
 @source "../../public/frontend/**/*.js";
 
 /* Include utilities supplied by the runtime and later scaffold generators. */

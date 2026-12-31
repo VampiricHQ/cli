@@ -46,7 +46,7 @@ priv fn read_behavior(root: str, name: str) -> BehaviorInfo needs { std.sys.Fs }
     let source = binding_value(fields[5], "source", invalid)?
     let output = binding_value(fields[6], "output", invalid)?
     let rule = binding_value(fields[7], "rule", invalid)?
-    let plural = owner_view.strip_prefix("app/views/") ?? fail invalid
+    let plural = owner_view.strip_prefix("app/pages/") ?? fail invalid
     let stem = plural.strip_suffix(".blood") ?? fail invalid
     let names = resource_names(resource, .Some(stem.clone())) ?? fail invalid
     if frame != "${names.singular}_editor" || !valid_identifier(source) || !valid_identifier(output) ||

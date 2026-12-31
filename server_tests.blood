@@ -56,7 +56,7 @@ test "server defaults are local and editor requires an explicit switch" {
 test "a dev snapshot tracks app code and assets but ignores output, locks and the database" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/tmp/bin")?
-        std.sys.Fs.make_dir_all("/app/app/views")?
+        std.sys.Fs.make_dir_all("/app/app/pages")?
         let app = Project { root: "/app", workspace: "/app", member: ".", name: "demo", entry: "demo.main", pin: "0.0.24" }
         std.sys.write_text("/app/main.blood", "namespace demo")?
         let initial = source_snapshot(app)?
@@ -64,7 +64,7 @@ test "a dev snapshot tracks app code and assets but ignores output, locks and th
         std.sys.write_text("/app/data.sqlite3", "ignore")?
         std.sys.write_text("/app/package.lock", "ignore")?
         assert source_snapshot(app)? == initial
-        std.sys.write_text("/app/app/views/posts.blood", "namespace demo")?
+        std.sys.write_text("/app/app/pages/posts.blood", "namespace demo")?
         let edited = source_snapshot(app)?
         assert edited != initial
         std.sys.write_text("/app/package.blood", "Package {}")?

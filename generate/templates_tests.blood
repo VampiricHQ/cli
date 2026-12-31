@@ -15,17 +15,17 @@ test "an app heading changes just the generated view and its receipt and is prev
         let preview = generate_component("scaffold", "Post", true)
         assert preview.body.ok && preview.body.data.changes == standard.body.data.changes
         assert std.json.encode(preview.body).contains(std.enc.hex_str(std.crypto.sha256(override)))
-        assert !std.sys.Fs.exists("/project/app/views/posts.blood")?
+        assert !std.sys.Fs.exists("/project/app/pages/posts.blood")?
         let applied = generate_component("scaffold", "Post", false)
         assert applied.body == preview.body
-        let output = std.sys.Fs.read_text("/project/app/views/posts.blood")?
+        let output = std.sys.Fs.read_text("/project/app/pages/posts.blood")?
         assert output.contains("All posts from ") && !output.contains("{{")
         let receipt = std.sys.Fs.read_text("/project/.vamp/generators/scaffold-post.json")?
         assert receipt.contains("reader.index") && receipt.contains(std.enc.hex_str(std.crypto.sha256(override)))
         assert generate_component("scaffold", "Post", false).body.ok
         install_heading(override.replace("All", "Read"))?
         assert !generate_component("scaffold", "Post", false).body.ok
-        assert std.sys.Fs.read_text("/project/app/views/posts.blood")? == output
+        assert std.sys.Fs.read_text("/project/app/pages/posts.blood")? == output
         assert std.sys.Fs.read_text("/project/.vamp/generators/scaffold-post.json")? == receipt
     }
 }
@@ -43,7 +43,7 @@ test "reader overrides reject ambiguous keys, unsupported versions, code and sym
             let plan = generate_component("scaffold", "Post", true)
             std.r#test.assert_eq(bad, plan.body.ok, false)
             assert !generate_component("scaffold", "Post", false).body.ok
-            assert !std.sys.Fs.exists("/project/app/views/posts.blood")?
+            assert !std.sys.Fs.exists("/project/app/pages/posts.blood")?
         }
         let file = "/project/lib/templates/vamp/reader.index.json"
         std.sys.Fs.rename(file, "/project/other")?
@@ -77,13 +77,13 @@ test "standalone reader ownership includes the exact template and detects late t
         let pending = prepare("/project", batch)?
         install_heading(r#"{"version":1,"heading":"Read {{record}}"}"#)?
         assert (try apply_plan("/project", pending)) is .Err(_)
-        assert !std.sys.Fs.exists("/project/app/views/posts.blood")?
+        assert !std.sys.Fs.exists("/project/app/pages/posts.blood")?
         assert generate_component("view", "Post", false).body.ok
         let removal = registered_batch("/project", "blog", DestroyRequest { kind: "view", record: "Post", dry_run: true })?
         let inverse = inverse_batch("/project", removal)?
         assert inverse.plan.edits.len() == 2
         apply_plan("/project", inverse)?
-        assert !std.sys.Fs.exists("/project/app/views/posts.blood")?
+        assert !std.sys.Fs.exists("/project/app/pages/posts.blood")?
         assert std.sys.Fs.exists("/project/lib/templates/vamp/reader.index.json")?
     }
 }
@@ -116,10 +116,10 @@ test "destroy preserves existing and absent template observations through the st
             check_inverse(app, mut work)?
             std.sys.write_text(path, original_text.replace("Read", "Later"))?
             let changed: Option<()> = try publish_inverse(app, work)
-            assert changed is .None && std.sys.Fs.exists("$root/app/views/posts.blood")?
+            assert changed is .None && std.sys.Fs.exists("$root/app/pages/posts.blood")?
             if present { std.sys.write_text(path, original_text)? } else { std.sys.Fs.remove(path)? }
             publish_inverse(app, work)?
-            assert !std.sys.Fs.exists("$root/app/views/posts.blood")? && std.sys.Fs.exists(path)? == present
+            assert !std.sys.Fs.exists("$root/app/pages/posts.blood")? && std.sys.Fs.exists(path)? == present
         }
     }
 }

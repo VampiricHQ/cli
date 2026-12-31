@@ -3,7 +3,7 @@ namespace vamp
 /// Read the canonical name from the parent registration, including a custom plural.
 /// Neither hand-edited SQL identifiers nor the caller's spelling are interpolated directly.
 priv fn registered_parent(root: str, key: str, tuple: bool = false) -> (ResourceSpec, str) needs { std.sys.Fs } fails { Diagnostic } {
-    let model = "app/models/$key.blood"
+    let model = "app/data/$key.blood"
     let invalid = plan_problem(model, "Generate the parent model and its registered single id migration first")
     let paths: Vec<str> = ["db/migrations.blood", model.clone()]
     for kind in ["resource", "scaffold", "model", "migration"] { paths.push(".vamp/generators/$kind-$key.json") }

@@ -85,7 +85,7 @@ test "migration and model creation stop on edits and keep migration numbers acro
         assert std.sys.Fs.read_text(path)?.contains("CREATE TABLE")
         assert std.sys.Fs.read_text("/project/db/migrations.blood")?.count("create_posts_001(),") == 1
         assert generate_component("model", "Post", false).body.ok
-        let model = "/project/app/models/post.blood"
+        let model = "/project/app/data/post.blood"
         assert std.sys.Fs.read_text(model)?.contains("visible_posts")
         std.sys.write_text(model, "hand edit")?
         assert !generate_component("model", "Post", false).body.ok

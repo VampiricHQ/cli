@@ -149,7 +149,7 @@ priv fn verify_owned(file: str, proposal: Proposal, allow_output: bool = false) 
     } else if file != proposal.content {
         // A repeat can preserve a separately registered output. Removal still
         // requires an exact match for every byte of a whole-file proposal.
-        if !allow_output || !path.starts_with("app/controllers/") { fail invalid }
+        if !allow_output || !path.starts_with("app/actions/") { fail invalid }
         let start = "    // vamp:key output json\n"
         let end = "    // vamp:done output json\n"
         if file.count(start) != 1 || file.count(end) != 1 { fail invalid }

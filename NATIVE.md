@@ -52,7 +52,7 @@ A failed request clears the displayed rows and offers Retry. A new request or
 window close cancels the old task. A late result cannot restore cleared data.
 
 A newly generated policy hides all rows. Add a test for visibility on the list
-and direct URL before changing the predicate in `app/models/post.blood`.
+and direct URL before changing the predicate in `app/data/post.blood`.
 Use the local editor only in a disposable development project with the
 `--editor` server option. A withdrawn post disappears on the next fetch.
 The app stores no offline copy.
@@ -69,15 +69,15 @@ Earlier apps without the display block keep their original behavior.
 
 | Responsibility | File |
 | --- | --- |
-| Visibility and database query | `app/models/post.blood` |
-| HTML and JSON actions, public field mapping | `app/controllers/posts.blood` |
+| Visibility and database query | `app/data/post.blood` |
+| HTML and JSON actions, public field mapping | `app/actions/posts.blood` |
 | JSON record | `shared/posts.blood` |
 | Pure display validation | `shared/public.blood` |
 | Loading, missing, retry, withdrawal and close | `shared/reader.blood` |
 | Focused state tests | `shared/reader_tests.blood` |
 | HTTP client | `clients/desktop/client.blood` |
 | Desktop text and semantic theme roles | `clients/desktop/view.blood` |
-| HTML rendering and browser styles | `app/views/posts.blood` and `app/assets/` |
+| HTML rendering and browser styles | `app/pages/posts.blood` and `app/assets/` |
 
 The `vamp_public` package has no capabilities. The desktop package depends on
 that package, HTTP and Blood UI. It cannot import the server model. Building
@@ -86,7 +86,7 @@ the frozen build. The release contains the server and its selected web assets.
 
 In a disposable Post app, adding one derived body byte count took three
 production files and one test. The formatting function went in
-`shared/public.blood` and its two calls went in `app/views/posts.blood`
+`shared/public.blood` and its two calls went in `app/pages/posts.blood`
 and `clients/desktop/view.blood`. The server projection and transport type
 were unchanged. On the local Linux host, the focused UTF-8 fixture took
 6.97 seconds in the Blood VM and checking those three files took 12.81 seconds.

@@ -13,7 +13,7 @@ test "static generation reuses normal server routes and renders the same page de
         if file.path == STATIC_EXPORTER {
             assert file.content.contains("render_site_page(") && !file.content.contains("sql.")
         }
-        if file.path == "app/views/pages.blood" {
+        if file.path == "app/pages/pages.blood" {
             assert file.content.contains("path: \"/\"") && file.content.contains("path: \"/about\"")
         }
         if file.path == "public/assets/vamp.css" || file.path == "app/assets/vamp.css" {
@@ -27,7 +27,7 @@ test "static generation reuses normal server routes and renders the same page de
             if file.path.ends_with("SKILL.md") { assert file.content.starts_with("---\nname: vamp-app\n") }
         }
     }
-    for path in ["config/routes.blood", STATIC_EXPORTER, "app/views/pages.blood", "public/assets/vamp.css", "main.blood"] {
+    for path in ["config/routes.blood", STATIC_EXPORTER, "app/pages/pages.blood", "public/assets/vamp.css", "main.blood"] {
         assert paths.contains(path)
     }
 }

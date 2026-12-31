@@ -127,7 +127,7 @@ pub fn render_site_page(page: SitePage, stylesheet: str) -> html.Html fails { ht
 }
 
 priv fn static_styles() -> str {
-    r##"/* Soundings. Change the type, paper and ink here, and the stories in app/views/pages.blood. */
+    r##"/* Soundings. Change the type, paper and ink here, and the stories in app/pages/pages.blood. */
 html.soundings { --paper: #f9f6eb; background: var(--paper); color-scheme: light; }
 body.journal {
   --ink: #102f35;

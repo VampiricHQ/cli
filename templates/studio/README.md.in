@@ -67,8 +67,9 @@ prepare, seed, Studio and build. Repeating the seed preserves edited rows.
 
 | Change | Edit |
 | --- | --- |
-| Published columns, reader scope and images | `app/models/publication.blood` |
-| Markup, URL patterns and CSS | `app/views/publication.blood` |
+| Which posts, fields and images readers can see | `app/data/publication.blood` |
+| Reading a local JSON feed | `app/data/publication_feed.blood` |
+| How pages look and which URLs they use | `app/pages/publication.blood` |
 | Export entry point and data source | `config/static.blood` |
 | Schema and sample content | `db/migrate/`, `db/migrations.blood`, `db/seeds.blood` |
 | Publication checks | `test/publication_tests.blood` |

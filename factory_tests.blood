@@ -40,7 +40,7 @@ test "factory recognizes only the exact default static publication sources and r
             assert !factory_project(feed, files)
             for path in ["package.lock", "package.blood", "workspace.blood", "shared/package.blood",
                          "vendor/vamp_server/package.blood", "vendor/vamp_web/static_site.blood",
-                         "app/views/publication.blood", "db/seeds.blood", "config/static.blood",
+                         "app/pages/publication.blood", "db/seeds.blood", "config/static.blood",
                          "clients/browser/main.blood", "clients/browser/package.blood"] {
                 let found = false
                 let changed = Vec.new<str>()

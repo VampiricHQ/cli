@@ -37,10 +37,10 @@ test "check optionally runs lint in the same app scope and reports either failur
 
 test "resolve the nearest application and pin from an enclosing workspace" {
     provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/repo/news room/app/views")?
+        std.sys.Fs.make_dir_all("/repo/news room/app/pages")?
         std.sys.write_text("/repo/workspace.blood", "Workspace {\n members: [\"news room\"]\n toolchain: \"0.0.24\"\n}")?
         std.sys.write_text("/repo/news room/package.blood", "Package {\n name: \"news\"\n entry: \"news.main\"\n}")?
-        let app = locate_project("/repo/news room/app/views")?
+        let app = locate_project("/repo/news room/app/pages")?
         assert app.name == "news" && app.entry == "news.main"
         assert app.root == "/repo/news room" && app.workspace == "/repo"
         assert app.member == "news room" && app.pin == "0.0.24"

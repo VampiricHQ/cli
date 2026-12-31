@@ -30,13 +30,13 @@ test "an association resolves its existing migration and typed parent before pla
         assert !association_plan(args, true).body.ok
         assert !std.sys.Fs.exists("/project/app")?
         assert association_plan(["Post", "title:str"]).body.ok
-        let original = std.sys.Fs.read_text("/project/app/models/post.blood")?
+        let original = std.sys.Fs.read_text("/project/app/data/post.blood")?
         let preview = association_plan(args, true)
-        assert preview.body.ok && !std.sys.Fs.exists("/project/app/models/comment.blood")?
+        assert preview.body.ok && !std.sys.Fs.exists("/project/app/data/comment.blood")?
         assert association_plan(args).body.ok
         for change in association_plan(args).body.data.changes { assert change.operation == "unchanged" }
-        assert std.sys.Fs.read_text("/project/app/models/post.blood")? == original
-        let source = std.sys.Fs.read_text("/project/app/models/comment.blood")?
+        assert std.sys.Fs.read_text("/project/app/data/post.blood")? == original
+        let source = std.sys.Fs.read_text("/project/app/data/comment.blood")?
         let migration = std.sys.Fs.read_text("/project/db/migrate/002_create_comments.blood")?
         assert migration.contains(r#"REFERENCES \"posts\"(id) ON DELETE RESTRICT"#)
         assert migration.contains("CREATE INDEX") && migration.contains("post_id")
@@ -49,7 +49,7 @@ test "an association resolves its existing migration and typed parent before pla
         assert source.contains("SELECT EXISTS(") && source.contains("ORDER BY c.id LIMIT")
         let original_batch = registered_batch("/project", "blog", DestroyRequest { kind: "resource", record: "Comment", dry_run: true })?
         assert inverse_batch("/project", original_batch)?.plan.edits.len() > 1
-        std.sys.write_text("/project/app/models/post.blood", original.replace("id: i64", "id: str"))?
+        std.sys.write_text("/project/app/data/post.blood", original.replace("id: i64", "id: str"))?
         assert !association_plan(["Reply", "post:references"], true).body.ok
     }
 }
@@ -61,16 +61,16 @@ test "irregular plurals, unique foreign keys and join pair indexes resolve witho
         assert association_plan(["Tag", "name:str"]).body.ok
         assert association_plan(["Profile", "person:references:unique"]).body.ok
         let profile = std.sys.Fs.read_text("/project/db/migrate/003_create_profiles.blood")?
-        assert !std.sys.Fs.read_text("/project/app/controllers/profiles.blood")?.contains("rows[0].clone()")
+        assert !std.sys.Fs.read_text("/project/app/actions/profiles.blood")?.contains("rows[0].clone()")
         assert profile.contains("UNIQUE") && profile.contains(r#"REFERENCES \"people\"(id)"#)
-        let model = std.sys.Fs.read_text("/project/app/models/profile.blood")?
+        let model = std.sys.Fs.read_text("/project/app/data/profile.blood")?
         assert model.contains("fn profile_parent_person(") && model.contains("fn person_profile(")
         assert model.contains("fn person_has_profile(") && !model.contains("fn person_profiles(")
         assert model.contains("visible_people_scope(.None)")
         assert association_plan(["Tagging", "person:references:join", "tag:references:join"]).body.ok
         let pair = std.sys.Fs.read_text("/project/db/migrate/004_create_taggings.blood")?
         assert pair.contains(r#"UNIQUE (\"person_id\", \"tag_id\")"#)
-        let join = std.sys.Fs.read_text("/project/app/models/tagging.blood")?
+        let join = std.sys.Fs.read_text("/project/app/data/tagging.blood")?
         assert join.contains("fn person_taggings(") && join.contains("fn tag_taggings(")
         assert join.contains("fn tagging_parent_person(") && join.contains("fn tagging_parent_tag(")
     }
@@ -100,9 +100,9 @@ test "a parent edit after planning invalidates a child generation without touchi
         let batch = Batch { name: "generate resource", resource: resource.clone(), proposals: resource_files(resource, ctx), migration: .Some(2) }
         let work = prepare("/project", batch)?
         let before = std.sys.Fs.read_text("/project/db/migrations.blood")?
-        std.sys.write_text("/project/app/models/post.blood", "namespace blog\n")?
+        std.sys.write_text("/project/app/data/post.blood", "namespace blog\n")?
         assert (try apply_plan("/project", work)) is .Err(_)
-        assert !std.sys.Fs.exists("/project/app/models/comment.blood")?
+        assert !std.sys.Fs.exists("/project/app/data/comment.blood")?
         assert std.sys.Fs.read_text("/project/db/migrations.blood")? == before
     }
 }

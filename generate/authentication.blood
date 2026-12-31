@@ -18,10 +18,10 @@ priv fn authentication_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Prop
     files.push(Proposal { path: "config/routes.blood", registration: .Some("handler Identity"),
         content: "        if resource == \"Identity\" { return sessions_handle(req, action, config) }" })
     for file in [
-        ("app/models/identity.blood", AUTH_MODEL),
+        ("app/data/identity.blood", AUTH_MODEL),
         ("app/policies/private.blood", AUTH_POLICY),
-        ("app/controllers/sessions.blood", AUTH_CONTROLLER),
-        ("app/views/sessions.blood", AUTH_FORM),
+        ("app/actions/sessions.blood", AUTH_CONTROLLER),
+        ("app/pages/sessions.blood", AUTH_FORM),
         ("config/routes/sessions.blood", AUTH_ROUTES),
         ("test/sessions_tests.blood", AUTH_TESTS),
     ] {
@@ -74,8 +74,8 @@ priv fn sessions_handle(req: http.Request, action: str, config: AppConfig) -> ht
 priv fn sessions_routes() -> ResourceRoutes {
     ResourceRoutes {
         resource: vamp_web.ResourceInfo {
-            name: "Identity", reader: "active_identity", model: "app/models/identity.blood",
-            controller: "app/controllers/sessions.blood", view: "app/views/sessions.blood",
+            name: "Identity", reader: "active_identity", model: "app/data/identity.blood",
+            controller: "app/actions/sessions.blood", view: "app/pages/sessions.blood",
             migrations: [migration_path(create_identities___NUMBER__())], request_test: "test/sessions_tests.blood",
         },
         endpoints: [

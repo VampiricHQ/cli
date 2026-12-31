@@ -4,7 +4,7 @@ priv fn demo_batch() -> Batch fails { SpecError } {
     Batch {
         name: "generate sample", resource: parse_resource(["Post", "title:str", "published:bool=false"])?,
         migration: .Some(7), proposals: [
-            Proposal { path: "app/models/post.blood", content: "namespace example\n" },
+            Proposal { path: "app/data/post.blood", content: "namespace example\n" },
             post_route("    list_posts()"),
         ],
     }
@@ -49,7 +49,7 @@ test "receipt captures the normalized inputs and records a keyed fragment separa
         std.sys.write_text(path, before.replace("list_posts()", "other()"))?
         assert (try prepare("/root", batch)) is .Err(_)
         std.sys.write_text(path, before)?
-        std.sys.Fs.remove("/root/app/models/post.blood")?
+        std.sys.Fs.remove("/root/app/data/post.blood")?
         assert (try prepare("/root", batch)) is .Err(_)
     }
 }
@@ -90,9 +90,9 @@ test "exclusive generation, stale plans and interrupted recovery fail closed" {
         for edit in repeat.plan.edits { assert edit.change.operation == "unchanged" }
         apply_plan("/root", repeat)?
         assert prepare("/root", batch)?.state == repeat.state
-        std.sys.write_text("/root/app/models/post.blood", "edited")?
+        std.sys.write_text("/root/app/data/post.blood", "edited")?
         assert (try prepare("/root", batch)) is .Err(_)
-        assert std.sys.Fs.read_text("/root/app/models/post.blood")? == "edited"
+        assert std.sys.Fs.read_text("/root/app/data/post.blood")? == "edited"
     }
 }
 
@@ -165,7 +165,7 @@ test "oversized proposed output is rejected before anything is published" {
             false
         } catch { Diagnostic { code, .. } => code == "VAMP_PLAN_CONFLICT" }
         assert refused
-        assert !std.sys.Fs.exists("/root/app/models/post.blood")?
+        assert !std.sys.Fs.exists("/root/app/data/post.blood")?
         assert !std.sys.Fs.exists("/root/.vamp-apply")?
     }
 }
@@ -225,7 +225,7 @@ test "failure publishing a staged inode never exposes a partial new file" {
         demo_files()?
         let prepared = prepare("/root", demo_batch()?)?
         provide { RejectPublication } { assert (try apply_plan("/root", prepared)) is .Err(_) }
-        assert !std.sys.Fs.exists("/root/app/models/post.blood")?
+        assert !std.sys.Fs.exists("/root/app/data/post.blood")?
         assert !std.sys.Fs.exists("/root/.vamp-apply")?
         assert !std.sys.Fs.exists("/root/.vamp/generators/sample-post.json")?
     }

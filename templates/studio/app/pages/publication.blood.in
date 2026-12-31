@@ -92,7 +92,7 @@ priv fn public_article(post: PublicPost, content: PostContent, links: [PostImage
 
 priv fn publication_route(id: u32, name: str, pattern: str) -> vamp_web.NamedRoute {
     vamp_web.named_route(id, .{ name: name.clone(), method: "GET", pattern: pattern.clone(),
-                              handler: "publish_site", origin: "app/views/publication.blood" })
+                              handler: "publish_site", origin: "app/pages/publication.blood", output: "html" })
 }
 
 /// Paths are explicit so a build can run from any subdirectory of the project.

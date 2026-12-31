@@ -23,7 +23,7 @@ test "owned scaffolds depend on explicit authentication and share one policy for
         for action in ["index", "show", "new", "create", "edit", "update", "destroy"] {
             assert routes.contains("notes_$action")
         }
-        let model = std.sys.Fs.read_text("/project/app/models/note.blood")?
+        let model = std.sys.Fs.read_text("/project/app/data/note.blood")?
         assert model.contains("lock_version = lock_version + 1") && model.contains("owner_id = $$owner")
         assert !model.contains("save_note(") && !model.contains("SET published")
         let ddl = std.sys.Fs.read_text("/project/db/migrate/002_create_notes.blood")?
@@ -31,7 +31,7 @@ test "owned scaffolds depend on explicit authentication and share one policy for
         assert std.sys.Fs.read_text("/project/.vamp/generators/scaffold-note.json")?.contains("--owned")
         let api = execute_generation("/project", generators(), .{ name: "generate api", args: ["Note"], dry_run: false })
         std.r#test.assert_eq(render(api), api.body.ok, true)
-        let endpoint = std.sys.Fs.read_text("/project/app/controllers/notes.blood")?
+        let endpoint = std.sys.Fs.read_text("/project/app/actions/notes.blood")?
         assert endpoint.contains("notes_private(") && endpoint.contains(".Delete, \"destroy\"")
         assert !endpoint.contains("owner_id")
         assert route_issue("/project") is .None
@@ -47,7 +47,7 @@ test "a scaffold composes its editor, reader and tests before planning one write
         assert !std.sys.Fs.exists("/project/app")?
         let result = generate_component("scaffold", "Post", false)
         assert result.body.data == preview.body.data
-        let form = std.sys.Fs.read_text("/project/app/views/posts.blood")?
+        let form = std.sys.Fs.read_text("/project/app/pages/posts.blood")?
         assert form.contains("posts_form") && form.contains("vamp_web.form_control(\"title\"")
         assert !form.contains("vamp_web.form_control(\"published\"") && !form.contains("vamp_web.form_control(\"id\"")
         let endpoints = std.sys.Fs.read_text("/project/config/routes/posts.blood")?

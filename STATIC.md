@@ -1,6 +1,6 @@
 # Build a static site with Vampiric
 
-Use the [Vamp CLI 0.0.4](README.md#install-for-your-user) and Blood
+Use the [Vamp CLI 0.0.5](README.md#install-for-your-user) and Blood
 0.0.24. Run `vamp new journal` and press Enter four times for the
 [Studio blog](#build-from-hemocortex) with Blood WebAssembly and daisyUI.
 Use `vamp new journal --yes` for the same result in a script. For fixed
@@ -20,7 +20,7 @@ site with a frozen lockfile after its checks and tests.
 
 ## Preview the exported files
 
-With Vamp CLI 0.0.4, run `vamp preview` from the project
+With Vamp CLI 0.0.5, run `vamp preview` from the project
 folder after a build. Open <http://127.0.0.1:8000/> and follow a link to a
 nested page. Vamp serves only `dist/` on loopback, including exported blog
 articles and assets. It starts no application or database.
@@ -111,7 +111,7 @@ marker reject `--feed` so they cannot silently publish the wrong source.
 
 ## Edit pages and reuse them on the server
 
-In `app/views/pages.blood`, add a `SitePage` to `site_pages`, then customize
+In `app/pages/pages.blood`, add a `SitePage` to `site_pages`, then customize
 `render_site_page`. Both the exporter and `config/routes.blood` call this view.
 Use `/` for home and lowercase paths such as `/guide/start` for directory indexes.
 Segments may contain letters, digits, underscores and hyphens. Omit trailing
@@ -276,8 +276,8 @@ modes. The environment of the parent shell alone never selects a database.
 
 The application chooses a compatible database provider and reads
 `std.sys.Env.var("VAMP_DATABASE")`. The blog starter already does this in
-`config/static.blood`. Change its query in `app/models/publication.blood`
-and its HTML and CSS in `app/views/publication.blood`. For other data-driven routes use
+`config/static.blood`. Change its query in `app/data/publication.blood`
+and its HTML and CSS in `app/pages/publication.blood`. For other data-driven routes use
 `vamp_web.static_pages` with the directory exporter. Filter out drafts,
 select only public fields and render untrusted text with typed HTML.
 Keep private attachments and database files outside the output. The CLI

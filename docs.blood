@@ -37,10 +37,10 @@ priv fn recipes() -> Vec<Recipe> {
     let needs_browser = std.text.join(behavior_capabilities(), ", ")
     let result: Vec<Recipe> = [
         Recipe { name: "rails", command: "new",
-            summary: "Follow GET /posts from config/routes.blood through config/routes/posts.blood to app/controllers/posts.blood. The controller handles HTML and JSON. Keep visibility in app/models/post.blood and render HTML in app/views/posts.blood. Add migrations under db/migrate/ and run vamp test test/posts_tests.blood.",
+            summary: "Follow GET /posts from config/routes.blood through config/routes/posts.blood to app/actions/posts.blood. The controller handles HTML and JSON. Keep visibility in app/data/post.blood and render HTML in app/pages/posts.blood. Add migrations under db/migrate/ and run vamp test test/posts_tests.blood.",
             example: "vamp context Post", related: ["vamp docs scaffold", "vamp docs generate controller", "vamp docs extensions"] },
         Recipe { name: "interactivity", command: "generate behavior",
-            summary: "Add a hint to a scaffold editor. Bind the rule in app/behaviors/title_feedback.blood. The host needs $needs_browser. Without it the HTML form still submits. If a target changes, restore the editor_behavior binding and matching text field in app/views/posts.blood, then run vamp check.",
+            summary: "Add a hint to a scaffold editor. Bind the rule in app/behaviors/title_feedback.blood. The host needs $needs_browser. Without it the HTML form still submits. If a target changes, restore the editor_behavior binding and matching text field in app/pages/posts.blood, then run vamp check.",
             example: "vamp generate behavior TitleFeedback --resource Post --dry-run --json",
             related: ["vamp context Post --explain", "vamp test test/title_feedback_tests.blood"] },
         Recipe { name: "engines", command: "generate engine",
@@ -63,14 +63,14 @@ priv fn recipes() -> Vec<Recipe> {
             example: "vamp server --max-request-bytes 4096 --requests-per-minute 200",
             related: ["vamp credentials check --json", "vamp help server"] },
         Recipe { name: "change-field", command: "generate field",
-            summary: "Preview one new defaulted column. Expect a migration, registration and receipt. Review app_edits before changing app/models/post.blood. If a rename caused VAMP_STALE_FIELD, locate references and write a preserving migration.",
+            summary: "Preview one new defaulted column. Expect a migration, registration and receipt. Review app_edits before changing app/data/post.blood. If a rename caused VAMP_STALE_FIELD, locate references and write a preserving migration.",
             example: "vamp generate field Post summary:str=Pending --dry-run --json",
             related: ["vamp context Post --field title", "db/migrations.blood", "vamp docs schema"] },
         Recipe { name: "visibility", command: "context",
-            summary: "Keep visible_posts_scope in app/models/post.blood shared. A draft must be absent from the list and return 404 by ID. If VAMP_REQUEST_STATUS persists, test both routes before editing app/controllers/posts.blood.",
+            summary: "Keep visible_posts_scope in app/data/post.blood shared. A draft must be absent from the list and return 404 by ID. If VAMP_REQUEST_STATUS persists, test both routes before editing app/actions/posts.blood.",
             example: "vamp context Post --json", related: ["vamp test test/posts_tests.blood", "vamp docs reader"] },
         Recipe { name: "static", command: "new",
-            summary: "Run vamp new coast and accept four defaults for a static Hemocortex blog, Blood WASM and daisyUI (Tailwind). Use --yes to skip prompts. Edit published posts and their images with vamp db studio. Close Studio before a file build or pass its live address with --database. Run vamp preview to check the export at http://127.0.0.1:8000/. Deploy only dist/. For pages in code, use --static and edit app/views/pages.blood. Remove config/static.blood in that starter to serve the same views. Choose --preact or --no-wasm and --style tailwind for alternatives.",
+            summary: "Run vamp new coast and accept four defaults for a static Hemocortex blog, Blood WASM and daisyUI (Tailwind). Use --yes to skip prompts. Edit published posts and their images with vamp db studio. Close Studio before a file build or pass its live address with --database. Run vamp preview to check the export at http://127.0.0.1:8000/. Deploy only dist/. For pages in code, use --static and edit app/pages/pages.blood. Remove config/static.blood in that starter to serve the same views. Choose --preact or --no-wasm and --style tailwind for alternatives.",
             example: "vamp new coast --yes", related: ["vamp db studio", "vamp build --release", "vamp preview", "vamp doctor --browser", "vamp docs seo"] },
         Recipe { name: "postgres", command: "add",
             summary: "Use Blood's sql.pg driver. Preview the workspace grant, manifest, lock and app/services/vamp_postgres.blood. Bind sql.pg.Open(pool) and verify the database hostname and CA. Existing SQLite migrations and data stay in place.",
@@ -134,12 +134,12 @@ priv fn doc_index(commands: Vec<CommandInfo>, extra: Vec<Recipe>) -> Vec<DocTopi
             page.related = ["vamp test test/posts_channel_tests.blood", "vamp docs generate authentication", "vamp docs generate stream"]
         }
         if path == "generate stream" {
-            page.summary = "Review visible_posts in app/models/post.blood. The Post stream hints that public HTML changed. Native readers refetch the list or detail. Browsers use the Refresh link."
+            page.summary = "Review visible_posts in app/data/post.blood. The Post stream hints that public HTML changed. Native readers refetch the list or detail. Browsers use the Refresh link."
             page.related = ["vamp test test/posts_stream_tests.blood", "vamp server --realtime sse", "vamp server --realtime off"]
         }
-        if path == "generate controller" {
-            page.summary = "Add reader actions to app/controllers/posts.blood. Use --output json on a model, resource or scaffold to add API routes. HTML and JSON share the same controller and model scope. Review public fields before enabling reads."
-            page.example = "vamp generate controller Post --output json --dry-run --json"
+        if path == "generate controller" || path == "generate action" {
+            page.summary = "Add reader actions to app/actions/posts.blood. Use --output json on a model, resource or scaffold to add API routes. HTML and JSON share the same controller and model scope. Review public fields before enabling reads."
+            page.example = "vamp $path Post --output json --dry-run --json"
             page.related = ["vamp routes --json", "vamp api schema", "vamp test test/posts_api_tests.blood"]
         }
         if path == "generate client" {
@@ -151,7 +151,7 @@ priv fn doc_index(commands: Vec<CommandInfo>, extra: Vec<Recipe>) -> Vec<DocTopi
             page.related = ["vamp db prepare", "vamp test test/sessions_tests.blood"]
         }
         if path == "generate scaffold" {
-            page.summary = "Preview a model, migration, routes, editor and tests. Readers stay private. Edit visible_posts in app/models/post.blood to allow access."
+            page.summary = "Preview a model, migration, routes, editor and tests. Readers stay private. Edit visible_posts in app/data/post.blood to allow access."
             page.example = "vamp generate scaffold Post title:str body:str published:bool=false --dry-run --json"
             page.related = ["vamp docs reader", "vamp docs db migrate"]
         }

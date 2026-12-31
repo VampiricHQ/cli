@@ -8,10 +8,10 @@ test "the locale checker reports originating views in both output formats" {
     let result = locales_reply(.Some(review.clone()))
     assert result.body.ok && result.body.data.count == .Some(5)
     assert render(result).contains("en, fr")
-    review.issues.push(.{ locale: "fr", key: "posts.one", view: "app/views/posts.blood", issue: "placeholder" })
+    review.issues.push(.{ locale: "fr", key: "posts.one", view: "app/pages/posts.blood", issue: "placeholder" })
     let bad = locales_reply(.Some(review))
     assert !bad.body.ok && bad.body.errors[0].code == "VAMP_LOCALE"
-    assert render(bad).contains("app/views/posts.blood")
+    assert render(bad).contains("app/pages/posts.blood")
     bad.json = true
     assert render(bad).contains("posts.one") && render(bad).contains("placeholder")
 }

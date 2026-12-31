@@ -52,7 +52,7 @@ test "generator discovery and planning read the same definition" {
     assert info.len() == 1 && info[0].path == "generate sample"
     let planned = propose(registry, info[0].path, ["BlogPost", "title:str"])?
     assert planned.len() == 1
-    assert planned[0].path == "app/models/blog_post.blood"
+    assert planned[0].path == "app/data/blog_post.blood"
     assert planned[0].content == "namespace sample\n"
 }
 

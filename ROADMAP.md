@@ -2,7 +2,9 @@
 
 We want Vamp CLI to be **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. The CLI has its own releases and brings Blood toolchains, project creation, tests, builds and deployment together under `vamp`. [Vampiric Web](https://github.com/VampiricHQ/web) is the framework for web apps. A Blood library should be able to use the toolchain manager without installing Web or signing into Cloud.
 
-## Available in 0.0.4
+## Available in 0.0.5
+
+- Generate pages, actions and data in `app/pages`, `app/actions` and `app/data`. Serve HTML and JSON from the same actions file. Add scoped relationship queries and choose how dependent records are deleted.
 
 - Create, run, test and package Vampiric Web projects. Install extensions and try the Hemocortex example apps.
 - Run `vamp new NAME` for guided setup, `vamp db studio` for local editing and `vamp web update` to upgrade project libraries.
@@ -19,7 +21,7 @@ We want Vamp CLI to be **the [Vite+](https://viteplus.dev/guide/) of the Blood e
 
 ## In development · Hemocortex and Vampiric Studio
 
-Vamp CLI 0.0.4 includes [`vamp db studio`](README.md#open-vampiric-studio). It runs a project database in the foreground or attaches to a compatible loopback server. The remaining commands below are proposals. Aim for feature parity with [Supabase local development](https://supabase.com/docs/guides/local-development) and the [hosted platform](https://supabase.com/docs/guides/platform). Use the same Studio interface locally and online, with the project, environment and active role always visible.
+Vamp CLI 0.0.5 includes [`vamp db studio`](README.md#open-vampiric-studio). It runs a project database in the foreground or attaches to a compatible loopback server. The remaining commands below are proposals. Aim for feature parity with [Supabase local development](https://supabase.com/docs/guides/local-development) and the [hosted platform](https://supabase.com/docs/guides/platform). Use the same Studio interface locally and online, with the project, environment and active role always visible.
 
 ### Local development
 
