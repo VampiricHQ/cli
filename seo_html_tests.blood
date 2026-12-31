@@ -1,0 +1,96 @@
+namespace vamp
+
+priv fn seo_codes(source: str) -> Vec<str> {
+    let codes: Vec<str> = []
+    let titles = Map.new<str, str>()
+    for issue in seo_html_findings(source, "/", mut titles) {
+        assert !issue.message.is_empty() && !codes.contains(issue.code)
+        codes.push(issue.code.clone())
+    }
+    codes
+}
+
+priv fn seo_document(body: str) -> str {
+    let opening = r#"<html lang=en><head><title>West Head</title>
+        <meta name=description content='Walking by the sea'>
+        <meta name=viewport content='width=device-width, initial-scale=1'>
+        <link rel=canonical href="https://coast.test/">
+        </head><body><main><h1>West Head</h1>"#
+    "$opening$body</main></body></html>"
+}
+
+test "SEO checks the document head and ignores scripts, comments and inert markup" {
+    let codes = seo_codes(r#"<html><head>
+        <!-- <title>Comment</title><meta name=description content=yes> -->
+        <script>let example = '<link rel=canonical href="https://coast.test/">'</script>
+        <style>/* <main> */</style></head>
+        <body><template><h1>Title</h1></template><svg><title>Logo</title></svg>
+        <meta name="viewport" content="width=device-width"></body></html>"#)
+    assert codes.len() == 7
+    for code in ["seo.title", "seo.description", "seo.canonical", "a11y.lang", "a11y.viewport", "a11y.main", "a11y.h1"] {
+        assert codes.contains(code)
+    }
+}
+
+test "SEO recognizes mixed case, quoted delimiters, whitespace and nested accessible names" {
+    let source = r#"<!DOCTYPE html><HTML LANG='fr'><HEAD>
+        <TITLE>Île &amp; mer</TITLE>
+        <meta CONTENT = "Le port > la mer" NAME = 'Description'>
+        <meta name='viewport' content='width=device-width'>
+        <link href=https://coast.test/ REL="alternate CANONICAL">
+        </HEAD><body><div role=main>
+        <h1><em>Île</em></h1>
+        <img src='ornament.png' alt="">
+        <a href="/port"><img src="port.png" alt="Le port"></a>
+        <button aria-label="Menu"><span aria-hidden=true>☰</span></button>
+        <input id='a'><label for='a'>Nom</label><label>Recherche<input></label>
+        <textarea aria-labelledby="b"></textarea><span id="b">Notes</span>
+        <input type=hidden><input type=submit>
+        </div></body></HTML>"#
+    assert seo_codes(source).is_empty()
+}
+
+test "SEO reports empty or duplicate tags, relative links and placeholders" {
+    let page = seo_document("")
+    assert seo_codes(page).is_empty()
+    for bad in ["", "/path", "https://journal.example/", "https://example.com/"] {
+        assert seo_codes(page.replace("https://coast.test/", bad)) == ["seo.canonical"]
+    }
+    assert seo_codes(page.replace("West Head</title>", "  </title>")) == ["seo.title"]
+    assert seo_codes(page.replace("Walking by the sea", "  ")) == ["seo.description"]
+    assert seo_codes(page.replace("</head>", "<title>Again</title></head>")) == ["seo.title"]
+    assert seo_codes(page.replace("</head>", "<meta name='description' content='Again'></head>")) == ["seo.description"]
+    assert seo_codes(page.replace("</head>", "<link rel=canonical href='/again'></head>")) == ["seo.canonical"]
+    assert seo_codes(page.replace("<head>", "<head><meta name=robots content='NOINDEX, follow'>")
+        .replace("name=description", "name=other").replace("rel=canonical", "rel=alternate")).is_empty()
+}
+
+test "SEO reports each accessibility issue once without including page data" {
+    let body = r#"<img src=private><img data-alt=mistake>
+        <label for=not-it>Label</label><input id=it placeholder='private'>
+        <select><option>private</option></select><textarea aria-labelledby=missing></textarea>
+        <a href="/private"><span aria-hidden="true">→</span></a><button>  </button>"#
+    let codes = seo_codes(seo_document(body))
+    assert codes.len() == 4
+    for code in ["a11y.img-alt", "a11y.label", "a11y.link", "a11y.button"] { assert codes.contains(code) }
+    let titles = Map.new<str, str>()
+    for issue in seo_html_findings(seo_document(body), "/", mut titles) { assert !issue.message.contains("private") }
+}
+
+test "SEO link extraction only follows anchors in active document markup" {
+    let page = r#"<a href='/a'>A</a><a HREF = " /b?x=y&amp;z=a ">B</a>
+        <!-- <a href=/fake> --><SCRIPT> "<a href='/fake'>" </SCRIPT>
+        <template><template></template><a href=/fake></a></template><textarea><a href=/fake></textarea>
+        <a data-href=/fake>no link</a><a href=/c>C</a><a href='unterminated"#
+    assert seo_html_links(page) == ["/a", "/b?x=y&amp;z=a", "/c"]
+}
+
+test "SEO accounts for roles, hidden content, zoom restrictions and incorrectly bound labels" {
+    let page = seo_document("")
+    assert seo_codes(page.replace("<h1>", "<div role=heading aria-level=1>").replace("</h1>", "</div>")).is_empty()
+    assert seo_codes(page.replace("<h1>", "<h1 hidden>")) == ["a11y.h1"]
+    assert seo_codes(page.replace("width=device-width", "width=device-width, user-scalable=no")) == ["a11y.viewport"]
+    assert seo_codes(seo_document("<label for=wrong>Title<input id=post></label>")) == ["a11y.label"]
+    assert seo_codes(seo_document("<div hidden><input><img><button></button></div>")).is_empty()
+    assert seo_codes("<html lang=en><main><svg><title>Logo</title></svg></main>").contains("seo.title")
+}

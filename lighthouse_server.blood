@@ -1,0 +1,82 @@
+namespace vamp
+
+priv fn lighthouse_start_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_LIGHTHOUSE_SERVER",
+        message: "The local app did not report a port within 15 seconds.",
+        hint: .Some("Check the development database schema and public assets. For an app requiring credentials, audit a running server.") }
+}
+
+priv fn lighthouse_ready(line: str) -> str fails { Diagnostic } {
+    let ready = std.json.decode<vamp_web.ServerReady>(line) ?? fail lighthouse_start_error()
+    if ready.event != "ready" || ready.port == 0 { fail lighthouse_start_error() }
+    "http://127.0.0.1:${ready.port}"
+}
+
+// A generated server reports readiness on stdout. The static preview
+// reserves stdout for the CLI envelope and announces its port on stderr.
+priv fn lighthouse_endpoint(mut child: std.sys.IoChild, stderr: bool = false) -> str fails { Diagnostic } {
+    let start = std.perf.now_ns()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let elapsed = std.perf.now_ns() - start
+        if elapsed >= 15_000_000_000 { fail lighthouse_start_error() }
+        let remaining = 15_000_000_000 - elapsed
+        let count = if stderr {
+            child.read_stderr_within(mut bytes, remaining) ?? fail lighthouse_start_error()
+        } else {
+            child.read_stdout_within(mut bytes, remaining) ?? fail lighthouse_start_error()
+        }
+        if count == 0 || bytes.len() > 1024 { fail lighthouse_start_error() }
+        if bytes.view_of()[bytes.len()-1] == '\n' {
+            return lighthouse_ready(bytes.to_str() ?? fail lighthouse_start_error())?
+        }
+    }
+}
+
+// The server may recover or write its database on startup. Only pass a
+// private copy, or prepare an empty database using the app's own migrations.
+priv fn lighthouse_database(app: Project, executable: str, scratch: str) -> str
+    needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let _ = seo_probe_source(app, scratch)?
+    let path = if database_path(app, .None, "development")?.ends_with(".hcx") {
+        "$scratch/capture.hcx"
+    } else { "$scratch/capture.sqlite3" }
+    if !std.sys.Fs.exists(path)? {
+        let cmd = tool_command(app.root, executable, ["db", "prepare", "--database", path.clone()])
+        let result = database_reply("db prepare", "development", path, ToolRunner.run(cmd)?)
+        if !result.body.ok || !std.sys.Fs.exists(path)? {
+            fail Diagnostic { code: "VAMP_LIGHTHOUSE_DATABASE", message: "Could not migrate the temporary database. Check the app's migrations." }
+        }
+    }
+    path
+}
+
+priv fn lighthouse_server_command(app: Project, executable: str, database: str) -> std.sys.Command {
+    let cmd = std.sys.command(executable)
+    cmd.cwd = app.root.clone()
+    cmd.args = ["server", "--port", "0", "--database", database.clone()]
+    cmd.env = .Some(["VAMP_PROFILE=development"])
+    development_command(move cmd)
+}
+
+// The caller owns both the empty temporary directory and the returned child.
+// Never publish the binary to tmp/bin or inherit the user's editor or secrets.
+priv fn lighthouse_server(app: Project, scratch: str) -> (std.sys.IoChild, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if !std.path.is_abs(scratch) || std.sys.Fs.resolve(scratch)? != scratch || !std.sys.Fs.list(scratch)?.is_empty() {
+        fail Diagnostic { code: "VAMP_LIGHTHOUSE_STAGE", message: "Use a fresh temporary directory for the local app." }
+    }
+    let executable = "$scratch/vamp-lighthouse-app"
+    let build = compile_app(app, executable, .{}, true, false)?
+    if !build.body.ok { fail build.body.errors[0].clone() }
+    let database = lighthouse_database(app, executable, scratch)?
+    let cmd = lighthouse_server_command(app, executable, database)
+    let child = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true)?
+    let origin = try { lighthouse_endpoint(mut child)? } catch {
+        problem => {
+            child.abort()
+            fail problem
+        },
+    }
+    (child, origin)
+}

@@ -1,0 +1,152 @@
+namespace vamp
+
+@derive(std.Json)
+priv struct SeoDocument { path: str, markup: str = "", issue: str = "", source: str = "" }
+
+@derive(cli.Command)
+priv struct SeoOptions {
+    database: Option<str>
+    feed: Option<str>
+    @cli.Command(positional: true)
+    paths: Vec<str>
+}
+
+priv fn seo_command() -> Command {
+    Command { handler: .SeoAudit, info: CommandInfo {
+        path: "seo audit", usage: "vamp seo audit [PATH ...] [--database SOURCE | --feed FILE] [--json]",
+        description: "Check rendered public HTML for SEO and accessibility. Follow linked GET routes and supply extra paths for dynamic records. Static sites use a fresh export without publishing. Findings exit 1.",
+        arguments: ["[PATH ...]", "[--database SOURCE | --feed FILE]"], requires_app: true,
+        examples: ["vamp seo audit", "vamp seo audit /posts/42 --json", "vamp seo audit --feed posts.json"],
+    } }
+}
+
+priv fn parse_seo(move options: SeoOptions) -> Action {
+    if options.database is .Some && options.feed is .Some {
+        return .Print(spec_error("seo audit", "--feed", "Choose one static data source"))
+    }
+    for path in options.paths {
+        if !path.starts_with("/") || seo_local_path("/", path) != .Some(path.clone()) {
+            return .Print(spec_error("seo audit", "PATH", "Pass concrete local paths such as /posts/42 without a query or fragment"))
+        }
+    }
+    .SeoAudit(options)
+}
+
+@derive(std.Json, Eq)
+priv struct SeoPage {
+    path: str
+    @std.Json(omit_empty) source: str = ""
+    checked: bool
+    findings: Vec<SeoFinding>
+}
+
+@derive(std.Json, Eq)
+priv struct SeoAudit {
+    checked: u64 = 0
+    unchecked: u64 = 0
+    findings: u64 = 0
+    pages: Vec<SeoPage> = []
+}
+
+priv fn seo_report(move documents: Vec<SeoDocument>) -> Reply {
+    let audit = SeoAudit {}
+    let titles = Map.new<str, str>()
+    documents.sort_by { a, b => a.path.cmp(b.path) }
+    for document in documents {
+        let checked = document.issue.is_empty()
+        let findings: Vec<SeoFinding> = if checked {
+            audit.checked += 1
+            seo_html_findings(document.markup, document.path, mut titles)
+        } else {
+            audit.unchecked += 1
+            [SeoFinding { code: "route.unchecked", message: document.issue.clone() }]
+        }
+        audit.findings += findings.len()
+        audit.pages.push(.{ path: document.path.clone(), source: document.source.clone(), checked, findings })
+    }
+    let summary = if audit.pages.is_empty() { "No public HTML pages found." }
+        else { "SEO and accessibility    ${audit.checked} checked    ${audit.unchecked} unchecked    ${audit.findings} findings" }
+    let clean = audit.findings == 0
+    let data = Data { summary, audit: .Some(audit) }
+    Reply { status: if clean { .Success } else { .Failed }, body: Envelope { command: "seo audit", ok: clean, data } }
+}
+
+priv fn render_seo(audit: SeoAudit, color: bool) -> str {
+    let report = ""
+    for page in audit.pages {
+        if page.findings.is_empty() { continue }
+        report.push("\n${tint(color, LILAC, page.path)}")
+        if !page.source.is_empty() { report.push("  ${page.source}") }
+        report.push("\n")
+        for finding in page.findings {
+            report.push("  ${tint(color, PINK, finding.code)}  ${finding.message}\n")
+        }
+    }
+    report
+}
+
+priv fn exported_page_path(file: str) -> str {
+    let path = "/$file"
+    if path.ends_with("/index.html") { return path.strip_suffix("index.html") ?? path }
+    path
+}
+
+priv fn seo_export(site: str) -> Vec<SeoDocument> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !inspect_path(site, "index.html", false)? {
+        fail site_error(STATIC_EXPORTER, "The static exporter must write index.html at the site root.")
+    }
+    let inventory = SiteInventory {}
+    site_inventory(site, "", mut inventory)?
+    let documents = Vec.new<SeoDocument>()
+    for file in inventory.entries {
+        if !file.path.ends_with(".html") { continue }
+        let path = exported_page_path(file.path)
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$site/${file.path}", file.bytes)?
+        let source = bytes.to_str() ?? fail site_error(file.path, "Return UTF-8 HTML.")
+        documents.push(.{ path, markup: source, source: file.path.clone() })
+    }
+    documents
+}
+
+// The standard static route table has no other public readers. If the app
+// has added routes, audit those too, without counting exported pages twice.
+priv fn seo_static(app: Project, site: str, options: SeoOptions) -> Reply
+    needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let documents = seo_export(site)?
+    let exported = Set.new<str>()
+    for page in documents { let _ = exported.insert(page.path.strip_suffix("/") ?? page.path.clone()) }
+    let paths = Vec.new<str>()
+    for path in options.paths {
+        if !exported.contains(path.strip_suffix("/") ?? path) { paths.push(path.clone()) }
+    }
+    let routes = context_source(app.root, "config/routes.blood") ?? ""
+    let standard = routes == upgrade_file(bundled_app(app.name), "config/routes.blood")? ||
+        routes == upgrade_file(bundled_static(app.name), "config/routes.blood")?
+    if !routes.is_empty() && (!standard || !paths.is_empty()) {
+        for page in move seo_routes(app, paths)? {
+            if !exported.contains(page.path.strip_suffix("/") ?? page.path) { documents.push(move page) }
+        }
+    } else {
+        for path in paths { documents.push(.{ path: path.clone(), issue: "Add this path to the static export." }) }
+    }
+    seo_report(move documents)
+}
+
+priv fn execute_seo(options: SeoOptions) -> Reply
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } {
+    try {
+        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        if inspect_path(app.root, STATIC_EXPORTER, false)? {
+            let result = build_site(app, .{}, true, options.database, options.feed, .Some(options.clone()))?
+            result.body.command = "seo audit"
+            return result
+        }
+        if options.feed is .Some || options.database is .Some {
+            return spec_error("seo audit", "source", "Use --feed or --database only with a static exporter")
+        }
+        seo_report(move seo_routes(app, options.paths)?)
+    } catch {
+        std.sys.IoError { path, .. } => failure("seo audit", Diagnostic { code: "VAMP_IO", message: "Could not read or stage the app.", path: .Some(path) }),
+        problem => failure("seo audit", problem),
+    }
+}

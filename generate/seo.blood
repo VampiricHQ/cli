@@ -1,0 +1,56 @@
+namespace vamp
+
+// Shared by new and the exact-source check for the built-in publisher.
+priv fn install_seo(app: str, mut files: Vec<Proposal>) fails { Diagnostic } {
+    let item = find_extension("seo") ?? fail plan_problem("package.blood", "Missing SEO extension")
+    let dep = "Dep { name: \"vamp_seo\", source: .Git { url: \"https://github.com/VampiricHQ/vamp_seo.git\", tag: \"${extension_pin(item)}\" } }"
+    for i in 0..files.len() {
+        let path = files[i].path
+        if path == "package.blood" {
+            let marker = "    deps: [\n"
+            if files[i].content.count(marker) != 1 { fail plan_problem(path, "Expected a generated dependency list") }
+            files[i].content = files[i].content.replace(marker, "${marker}        $dep,\n")
+        } else if path == "app/pages/pages.blood" {
+            let marker = r#"          <meta name="description" content="${page.summary}">
+          <title>${page.title} · Soundings</title>"#
+            if files[i].content.count(marker) != 1 { fail plan_problem(path, "Expected the static page title") }
+            files[i].content = files[i].content.replace(marker,
+                r#"          ${seo_head(page.path, "${page.title} · Soundings", page.summary)}"#)
+        } else if path == "config/frontend.blood" {
+            let marker = "<title>$app · Vampiric Web</title>"
+            if files[i].content.count(marker) != 1 { fail plan_problem(path, "Expected the welcome page title") }
+            files[i].content = files[i].content.replace(marker,
+                "$${seo_head(\"/\", \"$app · Vampiric Web\", \"Welcome to $app.\")}")
+        } else if path == "README.md" {
+            files[i].content.push(SEO_GUIDE)
+        }
+    }
+    files.push(extension_starter("seo", app))
+}
+
+priv const SEO_GUIDE: str = r#"
+## Page metadata
+
+Set your public HTTPS origin in `app/pages/vamp_seo.blood`. Until then pages
+omit absolute links. Pass public values to `seo_head(path, title, description)`
+in an action or page and insert the returned HTML once in the document head.
+You can replace this function with your own renderer. Run `vamp seo audit`
+to check rendered pages, or `vamp docs seo` for extension details. With
+Chromium and ChromeDriver on PATH, run `vamp lighthouse` to measure page
+loads and paints on desktop and emulated mobile.
+"#
+
+// Keep the publication layout usable without any extension dependency.
+priv fn plain_publication_head(app: str, mut files: Vec<Proposal>) {
+    let source = r#"namespace __APP__
+
+priv fn index_head(heading: str, name: str, _home: bool) -> html.Html {
+    html"<title>$heading · $name</title>"
+}
+
+priv fn article_head(post: PublicPost, name: str, _content: PostContent, _copied: Map<str, str>) -> html.Html {
+    html"<title>${post.title} · $name</title>"
+}
+"#
+    overlay_proposals(mut files, [Proposal { path: "app/pages/metadata.blood", content: source.replace("__APP__", app) }])
+}

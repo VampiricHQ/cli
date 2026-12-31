@@ -21,7 +21,7 @@ ul { list-style:none; padding:0 }
 li { font-size:1.25rem; padding:1rem 0; border-top:1px solid #423858 }
 """
 
-priv fn public_layout(title: str, body: html.Html, name: str, browser: bool) -> html.Html {
+priv fn public_layout(head: html.Html, body: html.Html, name: str, browser: bool) -> html.Html {
     let script = if browser { html"""
 <script defer src="/assets/vamp-browser.js"></script>
 """ } else { html.Html.empty() }
@@ -30,7 +30,7 @@ priv fn public_layout(title: str, body: html.Html, name: str, browser: bool) -> 
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="generator" content="Vampiric Web">
-<title>$title · $name</title><link rel="stylesheet" href="/assets/vamp.css">
+$head<link rel="stylesheet" href="/assets/vamp.css">
 $script</head><body>
 <nav><a class="link font-semibold" href="/">$name</a><a class="link" href="/posts/">All posts</a></nav>
 <main>$body</main>
@@ -51,7 +51,7 @@ priv fn public_index(posts: [PublicPost], home: bool, name: str = "__APP__", bro
     }
     if items.is_empty() { items.push(html"<li>No posts published yet.</li>") }
     let heading = if home { "Latest stories" } else { "All posts" }
-    public_layout(heading, html"""
+    public_layout(index_head(heading, name, home), html"""
 <small>$name</small><h1>$heading</h1><ul>${html.Html.concat(items)}</ul>
 """, name, browser)
 }
@@ -85,7 +85,7 @@ priv fn public_article(post: PublicPost, content: PostContent, links: [PostImage
     let gallery = if images.is_empty() { html.Html.empty() } else { html"""
 <div class="gallery">${html.Html.concat(images)}</div>
 """ }
-    public_layout(post.title, html"""
+    public_layout(article_head(post, name, content, copied), html"""
 <article><a href="/posts/">← All posts</a><h1>${post.title}</h1>$cover${html.Html.concat(paragraphs)}$gallery</article>
 """, name, browser)
 }

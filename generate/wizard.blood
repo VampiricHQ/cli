@@ -93,7 +93,7 @@ priv fn startup(argv: Vec<str>) -> Invocation needs { std.sys.Stdio, std.sys.Env
             // Keep unattended --local and explicit template flags compatible.
             let bare = true
             for i in 2..argv.len() {
-                if argv[i] != "--dry-run" && argv[i] != "--json" { bare = false }
+                if argv[i] != "--dry-run" && argv[i] != "--json" && argv[i] != "--no-seo" { bare = false }
             }
             if bare { args.push("--yes") }
         }

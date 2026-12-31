@@ -1,0 +1,102 @@
+namespace vamp
+
+priv layer ToolRunner.AuditFixture: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.args.len() > 1 { fail Diagnostic { code: "VAMP_OUTPUT_LIMIT", message: "Split the batch." } }
+        let pages = Vec.new<SeoDocument>()
+        for path in cmd.args {
+            let markup = match path {
+                "/posts" => r#"<a href="/posts/42">One</a><a href="/posts/42?tracking=yes">Again</a><a href="//other.example/hidden">Off site</a><a href="/posts/new">New</a><a href="/editor/1">Editor</a>"#,
+                "/posts/42" => r#"<a href="43#section">Two</a>"#,
+                "/posts/43" => r#"<a href="/posts/42">One</a>"#,
+                "/posts/44" => "<p>Example</p>",
+                _ => fail seo_probe_problem("Unexpected URL"),
+            }
+            pages.push(.{ path: path.clone(), markup: markup.clone() })
+        }
+        ChildReport { status: 0, stdout: std.json.encode(pages) }
+    }
+}
+
+test "SEO visits public HTML GET routes and follows linked dynamic paths once" {
+    let index = sample_index()
+    index.routes = [
+        .{ method: "GET", pattern: "/posts", name: "index", handler: "posts_index", resource: "Post", origin: "routes" },
+        .{ method: "GET", pattern: "/posts/new", name: "new", handler: "posts_write", origin: "routes" },
+        index.routes[0].clone(),
+        .{ method: "GET", pattern: "/pages/{slug}", name: "pages", handler: "pages_show", resource: "Page", origin: "routes" },
+        .{ method: "GET", pattern: "/api", name: "api", handler: "api", output: "json", origin: "routes" },
+        .{ method: "GET", pattern: "/editor/{id}", name: "edit", handler: "editor", editor: true, origin: "routes" },
+        .{ method: "GET", pattern: "/assets/{file}", name: "asset", handler: "asset", origin: "routes" },
+        .{ method: "GET", pattern: "/sitemap.xml", name: "sitemap", handler: "sitemap", origin: "routes" },
+        .{ method: "GET", pattern: "/frontend/application.js", name: "application", handler: "frontend_response", origin: "routes" },
+        .{ method: "GET", pattern: "/up", name: "up", handler: "health", origin: "routes" },
+        .{ method: "POST", pattern: "/do", name: "do", handler: "mutate", origin: "routes" },
+    ]
+    provide { std.sys.Env.Test, ToolRunner.AuditFixture } {
+        let docs = seo_capture("/stage", "probe", index, ["/posts/44", "/posts/44"])?
+        assert docs.len() == 5
+        assert docs[0].path == "/posts" && docs[0].source == "app/pages/posts.blood"
+        assert docs[1].path == "/posts/44" && docs[2].path == "/posts/42" && docs[3].path == "/posts/43"
+        assert docs[4].path == "/pages/{slug}" && docs[4].source == "app/pages/pages.blood"
+        assert docs[4].issue.contains("pass a matching path")
+        let unknown = seo_capture("/stage", "probe", index, ["/editor/2"])?
+        assert unknown[0].path == "/editor/2" && unknown[0].issue.contains("No public HTML GET")
+    }
+}
+
+test "an audit stages a nested app and its workspace packages with a custom HTTP provider" {
+    provide { std.sys.MemFs } {
+        for path in ["book/config", "book/tmp", "common/src", "unrelated"] {
+            std.sys.Fs.make_dir_all("/source/$path")?
+        }
+        std.sys.write_text("/source/workspace.blood", "Workspace {\n    members: [\"book\", \"common\"]\n    toolchain: \"0.0.24\"\n}")?
+        std.sys.write_text("/source/package.lock", "locked")?
+        std.sys.write_text("/source/book/package.blood", "Package {\n    name: \"book\"\n    entry: \"book.main\"\n}")?
+        std.sys.write_text("/source/book/config/seo_audit.blood", "namespace book")?
+        std.sys.write_text("/source/book/tmp/old.blood", "old")?
+        std.sys.write_text("/source/common/src/format.blood", "namespace common")?
+        std.sys.write_text("/source/unrelated/private.blood", "unrelated")?
+        std.sys.write_text("/source/book/.env", "local")?
+        std.sys.Fs.create_dir("/stage")?
+        let app = locate_project("/source/book")?
+        let root = seo_workspace(app, "/stage")?
+        assert root == "/stage/book" && locate_project(root)?.member == "book"
+        assert std.sys.Fs.read_text("/stage/package.lock")? == "locked"
+        assert std.sys.Fs.read_text("/stage/common/src/format.blood")? == "namespace common"
+        assert std.sys.Fs.exists("$root/config/seo_audit.blood")?
+        for path in ["book/tmp/old.blood", "unrelated/private.blood", "book/.env"] {
+            assert !std.sys.Fs.exists("/stage/$path")?
+        }
+        let probe = seo_probe_source(app, "/stage")?
+        assert probe.application.contains("seo_audit_response(path)") && !probe.application.contains("app_routes(")
+    }
+}
+
+test "SEO stages isolated SQLite and Hemocortex copies or migrates memory without creating a database" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/storage/databases")?
+        std.sys.Fs.create_dir("/stage")?
+        let app = Project { root: "/app", workspace: "/app", member: ".", name: "notes", entry: "notes.main", pin: "0.0.24" }
+        let empty = seo_probe_source(app, "/stage")?
+        assert empty.entry.contains("sql.sqlite.Memory") && empty.entry.contains("notes.audit_pages(args, true)")
+        assert std.sys.Fs.list("/app/storage/databases")?.is_empty()
+        let sqlite = "/app/storage/databases/development.sqlite3"
+        std.sys.write_text(sqlite, "sample")?
+        std.sys.write_text("$sqlite-wal", "more")?
+        let db = seo_probe_source(app, "/stage")?
+        assert db.entry.contains("capture.sqlite3") && !db.entry.contains("/app")
+        assert std.sys.Fs.read_text("/stage/capture.sqlite3-wal")? == "more"
+        std.sys.write_text("/stage/capture.sqlite3", "changed")?
+        assert std.sys.Fs.read_text(sqlite)? == "sample"
+        let hc = "/app/storage/databases/development.hcx"
+        app.example_targets = .Some(.{ development: "storage/databases/development.hcx", testing: "tmp/test.hcx" })
+        std.sys.write_text(hc, "journal")?
+        std.sys.Fs.create_dir("$hc.head")?
+        std.sys.write_text("$hc.head/marker", "")?
+        let probe = seo_probe_source(app, "/stage")?
+        assert probe.entry.contains("vamp_hemocortex.Open") && probe.application.contains("ApplicationDatabase, Application(")
+        assert std.sys.Fs.read_text("/stage/capture.hcx")? == "journal"
+        assert std.sys.Fs.exists("/stage/capture.hcx.head/marker")?
+    }
+}

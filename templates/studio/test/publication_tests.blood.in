@@ -24,7 +24,7 @@ test "a local feed renders only published media and uses the generated browser s
         assert !std.sys.Fs.exists("/out/posts/draft")? && std.sys.Fs.list("/out/media")?.len() == 2
         let page = std.sys.Fs.read_text("/out/posts/lake/index.html")?
         assert page.contains("Time for &lt;ice&gt;") && page.contains("Sky &amp; snow")
-        assert page.count("/media/$cover.webp") == 1 && page.count("/media/$sky.webp") == 1
+        assert page.count("src=\"/media/$cover.webp\"") == 1 && page.count("src=\"/media/$sky.webp\"") == 1
         assert !page.contains("Repeat") && page.contains("Lake · Winter</title>")
         assert page.count("/assets/vamp-browser.js") == (if PUBLICATION_BROWSER { 1 } else { 0 })
 
@@ -71,7 +71,7 @@ test "galleries order ties by ID, deduplicate across pages and leave draft media
             VALUES (1, $draft, 30, 'Last image')".exec()?
         publish_site("/all")?
         let page = std.sys.Fs.read_text("/all/posts/first-frost/index.html")?
-        assert page.count("/media/$cover.webp") == 1 && page.count("/media/$sky.webp") == 1
+        assert page.count("src=\"/media/$cover.webp\"") == 1 && page.count("src=\"/media/$sky.webp\"") == 1
         assert !page.contains("duplicate") && !page.contains("private-upload-name")
         let after = page.split_once("Sky &amp; snow")?.after
         assert after.split_once("Lake")?.after.contains("Last image")

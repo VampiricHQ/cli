@@ -1,0 +1,50 @@
+namespace vamp
+
+test "seo audit discovers commands offline and accepts only concrete local example paths" {
+    let help = immediate(["help", "seo", "audit"])
+    assert help.body.ok && help.body.data.commands[0].requires_app
+    assert !help.body.data.commands[0].mutating
+    let request = dispatch(["seo", "audit", "/stories/42", "/people/mira/", "--json"])
+    let .SeoAudit(options) = request.action else { fail std.NotFound {} }
+    assert request.json && options.paths == ["/stories/42", "/people/mira/"]
+    assert dispatch(["seo", "audit"]).action is .SeoAudit(_)
+    for invalid in ["https://outside.test", "//outside.test", "/../test", "/p?q=1", "/#here", "/posts/{id}", "--wrong"] {
+        assert !immediate(["seo", "audit", invalid.clone()]).body.ok
+    }
+    assert !immediate(["seo", "audit", "--database", "site.hcx", "--feed", "posts.json"]).body.ok
+}
+
+test "a report lists every path and keeps rendered content out of both output formats" {
+    let page = r#"<html lang="en"><head><title>Forest</title><meta name="viewport" content="width=device-width">
+        <meta name="robots" content="noindex"></head><body><main><h1>Trees</h1></main></body></html>"#
+    let good = SeoDocument { path: "/trees", markup: page }
+    let clean = seo_report([good.clone()])
+    assert clean.body.ok && exit_code(clean.status) == 0
+    let dirty = seo_report([good, .{ path: "/drafts/{id}", issue: "Provide a concrete URL." },
+        .{ path: "/", markup: "<html><body>unreported body text<img></body></html>", source: "index.html" }])
+    let .Some(audit) = dirty.body.data.audit else { fail std.NotFound {} }
+    assert audit.checked == 2 && audit.unchecked == 1 && audit.pages.len() == 3
+    assert audit.pages[0].path == "/" && audit.pages[2].findings.is_empty()
+    assert !dirty.body.ok && exit_code(dirty.status) == 1
+    for json in [true, false] {
+        dirty.json = json
+        let text = render(dirty)
+        assert text.contains("index.html") && text.contains("seo.title") && text.contains("a11y.img-alt")
+        assert text.contains("/drafts/{id}") && text.contains("Provide a concrete URL.")
+        assert !text.contains("unreported body text") && !text.contains("Forest")
+    }
+    assert seo_report([]).body.data.summary.contains("No public HTML")
+}
+
+test "an audit compares indexable titles across pages and identifies the other path" {
+    let page = seo_document("")
+    let reply = seo_report([
+        .{ path: "/a", markup: page.replace("<head>", "<head><meta name=robots content=noindex>") },
+        .{ path: "/c", markup: page.replace("West Head", "west  HEAD") },
+        .{ path: "/b", markup: page },
+    ])
+    let .Some(audit) = reply.body.data.audit else { fail std.NotFound {} }
+    assert audit.findings == 1 && audit.pages[2].findings[0].code == "seo.duplicate-title"
+    assert audit.pages[2].findings[0].message.contains("/b")
+    assert !render(reply).contains("West Head")
+}

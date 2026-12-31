@@ -1,0 +1,34 @@
+namespace vamp
+
+test "HTML starters install the reviewed SEO package and the same editable adapter as vamp add" {
+    provide { std.sys.MemFs } {
+        local_fixture()?
+        let modes: Vec<Vec<str>> = [["--yes"], ["--static"], ["--static", "--hemocortex"], ["--full-stack"],
+                                   ["--full-stack", "--preact"], ["--full-stack", "--hemocortex"], ["--api"]]
+        for mode in modes {
+            for skip in [false, true] {
+                let args: Vec<str> = ["new", "garden", "--local", "/source/web"]
+                for flag in mode { args.push(flag.clone()) }
+                if skip { args.push("--no-seo") }
+                let .New(request) = dispatch(args).action else { fail std.NotFound {} }
+                let files = app_sources("/work", request)?
+                let enabled = !skip && !request.api
+                let manifest = upgrade_file(files, "package.blood")?
+                assert manifest.contains("github.com/VampiricHQ/vamp_seo.git") == enabled
+                assert proposal_paths(files).contains("app/pages/vamp_seo.blood") == enabled
+                if enabled {
+                    assert upgrade_file(files, "app/pages/vamp_seo.blood")? == extension_starter("seo", "garden").content
+                    assert upgrade_file(files, "README.md")?.contains("vamp seo audit")
+                }
+                if request.static {
+                    let view = if request.hemocortex { "app/pages/metadata.blood" } else { "app/pages/pages.blood" }
+                    assert upgrade_file(files, view)?.contains("seo_head(") == enabled
+                }
+                if request.preact { assert upgrade_file(files, "config/frontend.blood")?.contains("seo_head(") == enabled }
+                for file in files {
+                    if !enabled { assert !file.content.contains("vamp_seo") && !file.content.contains("seo_head(") }
+                }
+            }
+        }
+    }
+}

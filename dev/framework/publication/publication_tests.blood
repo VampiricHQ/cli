@@ -51,7 +51,21 @@ test "feed and database render identical files for the same published story" {
                 assert std.sys.Fs.read_text("$database/$path")? == std.sys.Fs.read_text("$feed/$path")?
             }
             assert std.sys.Fs.read_text("$feed/index.html")?.contains("winter &amp; spring")
+            let page = std.sys.Fs.read_text("$database/posts/frost/index.html")?
+            assert page.count("<title>") == 1 && page.contains("<title>Cold &amp; clear · winter &amp; spring</title>")
+            assert page.contains(r#"<meta name="description" content="Time for &lt;ice&gt;">"#)
+            assert page.contains(r#"property="og:type" content="article""#)
+            assert !page.contains("canonical") && !page.contains("Never shown")
             assert !std.sys.Fs.exists("$feed/posts/draft")?
         }
     }
+}
+
+test "the default metadata renderer normalizes public excerpts without leaking values across requests" {
+    assert seo_excerpt("  🌒  café\r\n night", 6) == "🌒 café…"
+    let first = seo_head("/preview", "A & B", "Title\n\twith <tags>", true, "", "", true)
+    assert first.as_str().contains("Title with &lt;tags&gt;") && first.as_str().contains("noindex")
+    let next = seo_head("/", "Public", "")
+    assert next.as_str().contains(r#"name="description" content="Public""#)
+    assert !next.as_str().contains("noindex") && !next.as_str().contains("tags")
 }

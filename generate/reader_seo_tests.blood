@@ -1,0 +1,83 @@
+namespace vamp
+
+priv fn install_reader_seo() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/project/app/pages")?
+    std.sys.Fs.make_dir_all("/project/framework/vamp_web")?
+    std.sys.write_text("/project/app/pages/vamp_seo.blood", "priv fn seo_head(path: str, title: str, description: str)")?
+    std.sys.write_text("/project/framework/vamp_web/view.blood", "pub fn page_layout(head: Option<html.Html> = .None)")?
+}
+
+test "a public scaffold passes only rendered record values to the replaceable SEO helper" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        install_reader_seo()?
+        let request = GenerationRequest { name: "generate scaffold", args: ["Post", "title:str", "body:str", "published:bool=false"], dry_run: true }
+        let plan = execute_generation("/project", generators(), request)
+        assert plan.body.ok && !std.sys.Fs.exists("/project/app/pages/posts.blood")?
+        request.dry_run = false
+        assert execute_generation("/project", generators(), request).body == plan.body
+        let source = std.sys.Fs.read_text("/project/app/pages/posts.blood")?
+        assert source.contains(r#"seo_head("/posts", "posts · blog""#)
+        assert source.contains(r#"seo_head("/posts/${item.id}", "${item.title} · blog", item.body, true)"#)
+        assert source.contains("post_document(move head: html.Html, body: html.Html)")
+        assert source.contains(".Some(head)") && !source.contains("sql.Db")
+        assert execute_generation("/project", generators(), request).body.ok
+        std.sys.Fs.remove("/project/app/pages/vamp_seo.blood")?
+        let batch = registered_batch("/project", "blog", DestroyRequest { kind: "scaffold", record: "Post", dry_run: true })?
+        assert !inverse_batch("/project", batch)?.plan.edits.is_empty()
+    }
+}
+
+test "the SEO reader requires the adapter and a layout with a head slot, and preserves earlier pages" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        install_reader_seo()?
+        std.sys.Fs.remove("/project/framework/vamp_web/view.blood")?
+        assert generate_component("resource", "Post", false).body.ok
+        assert generate_component("view", "Post", false).body.ok
+        assert !std.sys.Fs.read_text("/project/app/pages/posts.blood")?.contains("seo_head(")
+        install_reader_seo()?
+        assert generate_component("view", "Post", false).body.ok
+        assert generate_component("resource", "Page", false).body.ok
+        assert generate_component("page", "Page", false).body.ok
+        assert std.sys.Fs.read_text("/project/app/pages/pages.blood")?.contains(r#"seo_head("/pages/${item.id}""#)
+        std.sys.write_text("/project/app/pages/vamp_seo.blood", "priv fn extension_seo_head(page: vamp_seo.Page)")?
+        assert generate_component("scaffold", "Entry", false).body.ok
+        assert !std.sys.Fs.read_text("/project/app/pages/entries.blood")?.contains("seo_head(")
+    }
+}
+
+test "numeric composite keys keep all identity segments in the canonical path" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        install_reader_seo()?
+        let request = GenerationRequest { name: "generate scaffold",
+            args: ["Membership", "tenant_id:i64", "user_id:i64", "--key", "tenant_id,user_id"], dry_run: false }
+        let result = execute_generation("/project", generators(), request)
+        std.r#test.assert_eq(render(result), result.body.ok, true)
+        let source = std.sys.Fs.read_text("/project/app/pages/memberships.blood")?
+        assert source.contains(r#"seo_head("/memberships/${membership_path(membership_key(item))}""#)
+        assert !source.contains("item.id")
+    }
+}
+
+test "a page uses the public summary and rechecks its adapter before writing" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        install_reader_seo()?
+        let spec = parse_resource(["Story", "title:str", "body:str", "summary:str"])?
+        let ctx = RenderContext { app: "blog", display_rule: true }
+        let name = "generate view"
+        let choice = reader_template("/project", name, spec, mut ctx)?
+        let files = view_files(spec, ctx)
+        let source = files[0].content
+        assert source.contains(r#"seo_head("/stories/${item.id}", "${item.title} · blog", item.summary, true)"#)
+        assert source.contains("vamp_public.displayable_for(")
+        let batch = Batch { name, resource: spec, proposals: files, reader_template: choice, reader_seo: ctx.reader_seo }
+        let pending = prepare("/project", batch)?
+        std.sys.Fs.remove("/project/app/pages/vamp_seo.blood")?
+        assert (try apply_plan("/project", pending)) is .Err(_)
+        assert (try prepare("/project", batch)) is .Err(_)
+        assert !std.sys.Fs.exists("/project/app/pages/stories.blood")?
+    }
+}

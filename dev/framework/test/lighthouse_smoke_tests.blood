@@ -1,0 +1,36 @@
+namespace vamp_test
+
+@timeout(ms: 1200000)
+test "Lighthouse measures cold desktop and mobile loads without overwriting a static export" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let binary = std.sys.Env.var("VAMP_TEST_LIGHTHOUSE_CLI") ?? ""
+        if binary.is_empty() { std.r#test.skip("Set VAMP_TEST_LIGHTHOUSE_CLI with Chromium and ChromeDriver on PATH") }
+        let cli = std.sys.Fs.resolve(binary)?
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let web = std.sys.Fs.resolve("web")?
+        let create = app_invoke(cli, temp.path(), ["new", "fjord", "--yes", "--local", web])?
+        std.r#test.assert_eq(create.stderr, create.status, .Code(0))
+        let root = temp.join("fjord")?
+        std.sys.Fs.create_dir("$root/dist")?
+        std.sys.write_text("$root/dist/index.html", "unchanged")?
+        let run = app_invoke(cli, root, ["lighthouse", "/", "/posts/", "--json"])?
+        std.r#test.assert_eq(run.stdout, run.status, .Code(0))
+        let report = std.json.decode<CliResponse>(run.stdout)?
+        assert report.command == "lighthouse" && report.ok
+        let rows = report.data.get("lighthouse")?.get("pages")?
+        assert rows.len() == 4
+        for i in 0..4 {
+            let row = rows.at(i)?
+            let path = if i < 2 { "/" } else { "/posts/" }
+            let device = if i % 2 == 0 { "desktop" } else { "mobile" }
+            assert row.get("path")?.as_str() == .Some(path)
+            assert row.get("device")?.as_str() == .Some(device)
+            let metrics = row.get("metrics")?
+            for key in ["ttfb_ms", "first_paint_ms", "fcp_ms", "lcp_ms", "dom_content_loaded_ms", "load_ms", "requests", "transfer_bytes"] {
+                assert metrics.get(key)?.as_u64() is .Some
+            }
+        }
+        assert std.sys.Fs.read_text("$root/dist/index.html")? == "unchanged"
+    }
+}

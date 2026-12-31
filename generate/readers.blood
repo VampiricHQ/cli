@@ -32,8 +32,8 @@ priv fn __PLURAL___show(id: i64) -> __RECORD__ needs { sql.Db } fails { sql.Erro
 priv fn reader_source(ctx: RenderContext, spec: ResourceSpec) -> str {
     let source = r#"namespace __APP__
 
-priv fn __NAME___document(body: html.Html) -> http.Response needs { vamp_web.AssetUrls } {
-    let page = vamp_web.page_layout("__RECORD__", "__APP__", body, vamp_web.stylesheet_url()) ?? return http.Response.status(500)
+priv fn __NAME___document(__HEAD_PARAM__body: html.Html) -> http.Response needs { vamp_web.AssetUrls } {
+    let page = vamp_web.page_layout("__RECORD__", "__APP__", body, vamp_web.stylesheet_url()__HEAD_SLOT__) ?? return http.Response.status(500)
     http.Response.html(200, move page)
 }
 
@@ -49,7 +49,7 @@ __LIST_GUARD__        rows.push(vamp_web.reader_row("/__PLURAL__/${item.id}", "_
             <ul class="list">${html.Html.concat(rows)}</ul>
             """
     }
-    __NAME___document(html"""
+    __NAME___document(__INDEX_HEAD__html"""
         <h1 class="mb-6 font-serif text-4xl tracking-tight">__INDEX_HEADING__</h1>
         ${reader_refresh("__PLURAL__", "/__PLURAL__")}
         $content
@@ -57,7 +57,7 @@ __LIST_GUARD__        rows.push(vamp_web.reader_row("/__PLURAL__/${item.id}", "_
 }
 
 priv fn render___NAME__(item: __RECORD__) -> http.Response needs { vamp_web.AssetUrls } {
-__SHOW_GUARD__    __NAME___document(html"""
+__SHOW_GUARD__    __NAME___document(__SHOW_HEAD__html"""
         <article id="__NAME___${item.id}">
           <h1 class="mb-6 font-serif text-4xl tracking-tight">__LABEL__</h1>
 __FIELDS__        </article>
@@ -76,6 +76,25 @@ __FIELDS__        </article>
         }
     }
     let label = if heading == "id" { "__RECORD__ #$${item.id}" } else { "$${item.$heading}" }
+    let index_head = ""
+    let show_head = ""
+    if ctx.reader_seo {
+        // Use only the already scoped row rendered below. A custom page can
+        // replace either fragment without changing its controller or model.
+        index_head = r#"seo_head("/__PLURAL__", "__INDEX_HEADING__ · __APP__", "Browse __PLURAL__ on __APP__."), "#
+        let summary = r#""Read __LABEL__ on __APP__.""#
+        for name in ["body", "excerpt", "description", "summary"] {
+            if name != heading && spec.fields.any({ field => field.kind == .Text && field.name == name }) {
+                summary = "item.$name"
+            }
+        }
+        let article = if spec.fields.any({ field => field.kind == .Text && field.name == "body" }) { ", true" } else { "" }
+        show_head = r#"seo_head("/__PLURAL__/${item.id}", "__LABEL__ · __APP__", __SUMMARY____ARTICLE__), "#
+            .replace("__SUMMARY__", summary).replace("__ARTICLE__", article)
+    }
+    source = source.replace("__HEAD_PARAM__", if ctx.reader_seo { "move head: html.Html, " } else { "" })
+        .replace("__HEAD_SLOT__", if ctx.reader_seo { ", .En, .None, .Some(head)" } else { "" })
+        .replace("__INDEX_HEAD__", index_head).replace("__SHOW_HEAD__", show_head)
     let title = if ctx.reader_heading.is_empty() { spec.names.plural.clone() } else { ctx.reader_heading.clone() }
     let guard = "if !vamp_public.displayable_for(\"__PLURAL__\", item.id, item.title, item.body) { return http.Response.status(500) }\n"
     let validate = uses_display_rule(ctx, spec)

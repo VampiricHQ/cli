@@ -31,16 +31,16 @@ The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.s
 
 ### Manual installation
 
-Download [Vamp CLI 0.0.12 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.12/vamp-0.0.12-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.12/SHA256SUMS)
+Download [Vamp CLI 0.0.13 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.13/vamp-0.0.13-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.13/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.12 &&
-  tar -xf vamp-0.0.12-linux-x64.tar -C vamp-0.0.12 &&
-  ./vamp-0.0.12/bin/vamp install
+  mkdir vamp-0.0.13 &&
+  tar -xf vamp-0.0.13-linux-x64.tar -C vamp-0.0.13 &&
+  ./vamp-0.0.13/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Vampiric Studio and the matching
@@ -80,6 +80,8 @@ previous release directory in place.
 
 For application development install Blood 0.0.24 and run the
 [project wizard](#create-an-independent-app) in a terminal.
+Vamp selects this installed toolchain for its Blood commands without
+changing the compiler you use outside Vamp.
 
 ```sh
 vamp new journal
@@ -101,7 +103,7 @@ Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.co
 ```sh
 work=$(mktemp -d)
 git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
-git -C "$work/web-src" archive 09d9737817ed2fb6128b75ab996b40b82a148bfc framework | tar -x -C "$work"
+git -C "$work/web-src" archive 427792997b0733ede918387568bab39e4f5ce2f5 framework | tar -x -C "$work"
 git archive HEAD:dev | tar -x -C "$work"
 cp LICENSE "$work/"
 mkdir "$work/framework/vamp"
@@ -128,7 +130,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.12-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.13-linux-x64.tar -C tmp/extracted
 tmp/extracted/bin/vamp install
 ```
 
@@ -148,6 +150,8 @@ For tooling, add `--json` before or after the command. Read one versioned docume
 ```sh
 blood test vamp/
 blood test --engine native test/cli_smoke_tests.blood
+VAMP_TEST_SEO_CLI="$PWD/tmp/bin/vamp" blood test --engine native test/seo_smoke_tests.blood
+VAMP_TEST_LIGHTHOUSE_CLI="$PWD/tmp/bin/vamp" blood test --engine native test/lighthouse_smoke_tests.blood
 ```
 
 ## Work inside an application
@@ -164,6 +168,101 @@ From `framework/journal/`, run the binary built above. These commands also work 
 ```
 
 `vamp test PATH` selects a file or directory. `vamp test --failed` intersects the last saved Blood test failures with this app. An empty selection exits 1. The compiler's suggested replay appears in `next` when available. The build publishes `tmp/bin/APP` inside the app only after compilation succeeds.
+
+### Audit SEO and accessibility
+
+```sh
+vamp seo audit
+vamp seo audit /posts/42 /projects/spring --json
+vamp seo audit --feed content/posts.json
+```
+
+The audit runs trusted local application code. Static projects render a
+fresh export without replacing `dist/`. Use the same `--feed` or `--database`
+as your static build. Server projects use the app router with a temporary
+copy of local development storage, or a migrated in-memory database when
+no file exists. The audit checks public HTML GET routes and follows local
+links to parameterized routes. Pass extra paths to cover unlinked examples.
+Unresolved patterns and unsuccessful requests appear as unchecked.
+Editor, asset, event stream, JSON and write routes are excluded.
+
+Apps with a custom HTTP layer can supply `config/seo_audit.blood`. Define
+`seo_audit_response(path: str) -> http.Response needs { sql.Db, std.sys.Clock }`
+to handle a public GET using the app's router with editing disabled. Keep
+the usual `dispatch_metadata` and `migrations` functions in the app namespace.
+The Web workspace's Journal example uses this hook.
+
+Results include recommendations for missing and repeated titles, descriptions,
+canonical links, language, viewport, headings, landmarks, image alternatives
+and control names. Use `data.audit.pages` for per-page JSON results. Findings
+and unchecked routes exit 1, as do execution failures reported in `errors`.
+Check keyboard navigation, contrast and browser-script changes separately.
+
+New HTML apps pin `vamp_seo`. Set your public HTTPS origin in
+`app/pages/vamp_seo.blood` to enable canonical URLs. Generated readers use
+the fields of an already visible record. A page or action can provide its
+own metadata, for example
+
+```blood
+let head = seo_head("/posts/${post.id}", "${post.title} · Field Notes", post.body, true)
+let page = vamp_web.page_layout(post.title, "Field Notes", body,
+    vamp_web.stylesheet_url(), .En, .None, .Some(head))?
+```
+
+With a custom layout, insert the typed fragment once in place of the title
+and description. Keep the `seo_head` signature to switch renderers. Existing
+apps can install the adapter with `vamp add seo`. The audit also works with
+any other renderer. See [the Web guide](https://github.com/VampiricHQ/web/blob/main/framework/web/SEO.md)
+for card images, indexing and custom providers.
+
+### Measure page loads on desktop and mobile
+
+Use `vamp lighthouse` for browser timings and `vamp seo audit` for HTML,
+accessibility and metadata checks. The timing runner is written in Blood.
+It reads Chromium navigation, network and paint events through ChromeDriver.
+Install matching `chromium` and `chromedriver` binaries on PATH. No Node
+packages or Lighthouse installation are required.
+
+```sh
+vamp lighthouse
+vamp lighthouse / /posts/ --device mobile --runs 3
+vamp lighthouse --device desktop --feed content/posts.json
+vamp lighthouse --origin https://journal.example / /about/ --json
+vamp lighthouse / --max-fcp-ms 1800 --max-lcp-ms 2500 --json
+```
+
+In an app, omit paths to measure all exported HTML pages or public GET
+routes and their linked records. Select specific pages by passing their
+paths. Use up to 50 paths per invocation. Static projects build a private
+preview, leaving `dist/` and its receipt untouched. Server projects start
+the app on loopback with an isolated development database and no editor.
+The app and its scripts run, so use a trusted checkout. To measure a
+running site, pass `--origin` and explicit paths. With just an origin the
+command measures `/`. Use a bare HTTP or HTTPS origin with no credentials,
+query or fragment. Only public pages returning HTML are supported.
+
+The default runs each page once on desktop (1280 × 800) and emulated
+mobile (390 × 844, 2× pixel density and touch). Select one with
+`--device desktop` or `--device mobile`. Each load uses a fresh headless
+profile. Choose `--runs 3` or `--runs 5` for a median per metric.
+
+- **TTFB** measures time until the first response header byte.
+- **First paint** marks the first visual change. **FCP** marks the first
+  contentful paint. **LCP** is the last largest contentful paint candidate
+  observed through 750 ms after load.
+- **DOMContentLoaded** and **Load** are elapsed times from navigation.
+  Requests and transferred bytes cover the main frame's HTTP traffic.
+
+These are local lab measurements. CPU and network speeds are those of
+the host. The mobile profile emulates a viewport and touch input. The
+command does not calculate a Google Lighthouse score or field percentiles.
+Use the same hardware and origin when comparing runs.
+
+JSON results are in `data.lighthouse.pages`. Timings are in milliseconds.
+A dash or JSON null denotes an unavailable measurement, including when
+one repeat lacked that metric. Budget limits are optional and apply to
+each page and device. The command exits 1 for failed pages, an unavailable
+budgeted metric or an exceeded budget. Other pages still get measured.
 
 ### Edit, test and debug
 
@@ -350,7 +449,7 @@ both processes. All data lives in disposable directories.
 
 #### Generate one of the three database examples
 
-Use Vamp CLI 0.0.12 with Blood 0.0.24, GitHub access,
+Use Vamp CLI 0.0.13 with Blood 0.0.24, GitHub access,
 `curl` and `tar`. Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
 it. The first argument is the destination. The application keeps its original
@@ -392,7 +491,7 @@ and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
 #### Install a starter into an existing app
 
 The experimental [Hemocortex adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
-uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.12.
+uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.13.
 
 ```sh
 vamp docs hemocortex
@@ -839,7 +938,10 @@ skips the two browser questions.
 
 Four Enters give the same project as `vamp new journal --yes`. Choosing
 2 at every prompt gives `vamp new journal --full-stack --preact --style tailwind`.
-Use `--yes` on its own or write out the choices for a script.
+Use `--yes` for the defaults or write out the choices for a script.
+HTML apps include [page metadata](#audit-seo-and-accessibility). Add `--no-seo`
+to either form to omit the package and its editable adapter. JSON APIs
+already omit them. Downloaded `--example` projects keep their pinned source.
 
 | Choice | Command for CI and agents | Output |
 | --- | --- | --- |

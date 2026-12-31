@@ -1,6 +1,7 @@
 namespace vamp
 
 priv struct Batch {
+    reader_seo: bool = false
     reader_template: Option<TemplateUse> = .None
     name: str
     resource: ResourceSpec
@@ -23,6 +24,7 @@ priv struct OutputDigest {
 
 @derive(std.Json, Eq)
 priv struct Receipt {
+    @std.Json(omit_empty) reader_seo: Option<bool> = .None
     @std.Json(omit_empty) reader_template: Option<TemplateUse> = .None
     version: u64 = 1
     template: u64 = 1
@@ -120,7 +122,8 @@ priv fn receipt_for(batch: Batch) -> Receipt {
     if batch.name == "generate scaffold" && !batch.proposals.any({ p =>
         p.path == batch.resource.names.view && p.content.contains("let binding = editor_behavior(")
     }) { template = 13 }
-    Receipt { template, generator: batch.name.clone(), model: batch.resource.names.record.clone(),
+    Receipt { template, reader_seo: if batch.reader_seo { .Some(true) } else { .None },
+              generator: batch.name.clone(), model: batch.resource.names.record.clone(),
               plural: batch.resource.names.plural.clone(), fields: normalized_fields(batch.resource),
               migration: batch.migration, outputs, reader_template: batch.reader_template.clone() }
 }
@@ -167,6 +170,10 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     let paths = proposal_paths(proposals)
     let observed = paths.clone()
     if batch.reader_template is .Some { observed.push(READER_OVERRIDE.clone()) }
+    if batch.name == "generate scaffold" || batch.name == "generate view" {
+        observed.push(READER_SEO.clone())
+        observed.push(READER_LAYOUT.clone())
+    }
     let shared: Vec<Proposal> = []
     if batch.name == "generate variants" {
         shared = shared_queue(root, STORAGE_MIGRATION) ?? fail plan_problem("database/changes", "Run vamp generate storage first")
@@ -279,6 +286,10 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     }
     if batch.reader_template is .Some(selected) && template_use(original(state, READER_OVERRIDE)?)? != selected {
         fail plan_problem(READER_OVERRIDE, "Reader template changed during preview. Retry the preview")
+    }
+    if (batch.name == "generate scaffold" || batch.name == "generate view") &&
+        original(state, receipt)? is .None && supports_reader_seo(state)? != batch.reader_seo {
+        fail plan_problem(READER_SEO, "Reader SEO configuration changed during preview. Retry the preview")
     }
     if batch.resource.owned || batch.name == "generate channel" {
         for path in owned_dependencies() {

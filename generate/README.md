@@ -21,6 +21,13 @@ which preserves the legacy HTML server profile. Spell out the mode in
 automation. `--static` alone uses fixed pages and `--full-stack` alone
 includes SQLite and the Blood browser package.
 
+Static and full-stack templates pin `vamp_seo` and include the same
+editable `app/pages/vamp_seo.blood` as `vamp add seo`. Pass `--no-seo`
+to skip the adapter and its dependency. The reader generator detects
+the app's `seo_head` adapter and the Web layout's optional head argument.
+Receipts preserve the original rendering choice on replay and removal.
+See [the audit guide](../README.md#audit-seo-and-accessibility).
+
 In [new.blood](new.blood), `app_sources` starts with the API, fixed site
 or server template. The [Studio blog](../STATIC.md#build-from-hemocortex)
 adds the database adapter and publication files to the server template.

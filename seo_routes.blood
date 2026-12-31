@@ -1,0 +1,292 @@
+namespace vamp
+
+// Compile a second entry in a temporary copy of the app. Use its real router,
+// visibility rules and typed rendering, without a listener or editor session.
+priv const SEO_PROBE: str = r#"namespace __APP__
+
+@derive(std.Json)
+priv struct AuditResponse { path: str, markup: str = "", issue: str = "" }
+
+pub fn audit_metadata() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    dispatch_metadata(["metadata"])?
+}
+
+priv fn audit_get(path: str, response: http.Response) -> AuditResponse {
+    if response.status != 200 {
+        return .{ path: path.clone(), issue: "GET returned HTTP ${response.status}. Check the public route and its development data." }
+    }
+    if !response.content_type.starts_with("text/html") {
+        return .{ path: path.clone(), issue: "Expected an HTML response. Check the route output and Content-Type." }
+    }
+    let markup = std.bytes.to_str(response.body.as_bytes()) ?? return .{ path: path.clone(), issue: "Return UTF-8 HTML." }
+    .{ path: path.clone(), markup }
+}
+
+pub fn audit_pages(paths: [str], prepare: bool) -> u8
+    needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    if prepare { let _ = sql.migrate(migrations())? }
+    let pages = Vec.new<AuditResponse>()
+    __RENDER__
+    std.sys.Stdio.write_out_no_sigpipe(std.json.encode(pages))?
+    0
+}
+"#
+
+priv const SEO_ENTRY: str = r#"namespace __APP__.vamp_audit
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.is_empty() { return __APP__.audit_metadata()? }
+    try {
+        provide { std.sys.SystemFs, std.sys.Clock.Live, __DATABASE__ } {
+            __APP__.audit_pages(args, __PREPARE__)?
+        }
+    } catch {
+        _ => 1,
+    }
+}
+"#
+
+priv fn seo_probe_problem(message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_SEO_ROUTES", message: message.clone() }
+}
+
+priv fn seo_route_source(index: vamp_web.Metadata, row: vamp_web.RouteInfo) -> str {
+    for resource in index.resources {
+        if resource.name == row.resource && !resource.view.is_empty() { return resource.view.clone() }
+    }
+    row.origin.clone()
+}
+
+priv fn seo_public(row: vamp_web.RouteInfo) -> bool {
+    if row.method != "GET" || row.editor || (!row.output.is_empty() && row.output != "html") { return false }
+    if row.handler == "frontend_response" { return row.name == "welcome" }
+    if row.handler == "Streams.handle" || row.handler == "session_response" { return false }
+    if row.handler.ends_with("_write") && (row.pattern.ends_with("/new") || row.pattern.ends_with("/edit")) { return false }
+    row.pattern != "/up" && row.pattern != "/ready" && row.pattern != "/robots.txt" &&
+        row.pattern != "/sitemap.xml" && !row.pattern.starts_with("/assets/")
+}
+
+priv fn seo_router(index: vamp_web.Metadata) -> http.Router fails { Diagnostic } {
+    let builder = http.RouterBuilder.new()
+    let conflict = seo_probe_problem("Check GET route declarations with vamp routes.")
+    for i in 0..index.routes.len() {
+        let row = index.routes[i]
+        if row.method == "GET" { builder.add(.Get, row.pattern, (i+1).to_u32()) ?? fail conflict }
+    }
+    http.RouterBuilder.compile(move builder) ?? fail conflict
+}
+
+priv fn seo_match(router: http.Router, index: vamp_web.Metadata, path: str) -> Option<u64> {
+    let spans = [http.ParamSpan { off: 0, len: 0 }; 16]
+    if router.match_target_bytes(.Get, path, mut spans) is .Found { index: id, .. } {
+        if id > 0 && id <= index.routes.len() && seo_public(index.routes[id-1]) { return .Some(id-1) }
+    }
+    .None
+}
+
+// Resolve local anchors only. Fragments and query strings do not define
+// additional route patterns or authorize visiting other sites.
+priv fn seo_local_path(base: str, href: str) -> Option<str> {
+    let path = if (try href.split_once("#")) is .Ok(pair) { pair.before } else { href.clone() }
+    if (try path.split_once("?")) is .Ok(pair) { path = pair.before }
+    if path.is_empty() || path.len() > 2048 || path.starts_with("//") || path.contains(":") ||
+        path.contains("\\") || path.contains("{") || path.contains("}") { return .None }
+    for i in 0..path.len() {
+        if path.byte(i) <= 32 || path.byte(i) == 127 { return .None }
+    }
+    let parent = if base.ends_with("/") { base.clone() } else { std.path.parent(base) ?? "/" }
+    let resolved = std.path.normalize(std.path.join(parent, path))
+    if path.ends_with("/") && !resolved.ends_with("/") { resolved.push("/") }
+    .Some(resolved)
+}
+
+priv fn seo_capture(stage: str, binary: str, index: vamp_web.Metadata, paths: [str]) -> Vec<SeoDocument>
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let router = seo_router(index)?
+    let queue = Vec.new<str>()
+    let seen = std.Set.new<str>()
+    let visited = std.Set.new<str>()
+    let docs = Vec.new<SeoDocument>()
+    for row in index.routes {
+        if seo_public(row) && !row.pattern.contains("{") && seen.insert(row.pattern.clone()) {
+            queue.push(row.pattern.clone())
+        }
+    }
+    for path in paths {
+        if !seen.insert(path.clone()) { continue }
+        if seo_match(router, index, path) is .Some { queue.push(path.clone()) }
+        else { docs.push(.{ path: path.clone(), issue: "No public HTML GET route matches this path. Check vamp routes." }) }
+    }
+    let offset = 0u64
+    let bytes = 0u64
+    let batch_size = 32u64
+    while offset < queue.len() {
+        if queue.len() > 4096 { fail seo_probe_problem("More than 4,096 public URLs. Check for unbounded generated links.") }
+        let stop = std.num.min<u64>(queue.len(), offset+batch_size)
+        let args = queue.slice(offset, stop)
+        // The tool runner caps stdout at 4 MiB. Retry a smaller batch
+        // before concluding that an individual document is too large.
+        let result = match try ToolRunner.run(tool_command(stage, binary, move args)) {
+            .Ok(report) => report,
+            .Err(problem) if problem.code == "VAMP_OUTPUT_LIMIT" && stop-offset > 1 => {
+                batch_size = (stop-offset)/2
+                continue
+            },
+            .Err(problem) if problem.code == "VAMP_OUTPUT_LIMIT" => fail Diagnostic {
+                code: "VAMP_OUTPUT_LIMIT", path: .Some(queue[offset].clone()),
+                message: "The rendered response exceeds the 4 MiB audit transport limit.",
+            },
+            .Err(problem) => fail problem,
+        }
+        let invalid = seo_probe_problem("Could not render public GET routes. Check the app and run vamp db prepare.")
+        if result.status != 0 { fail invalid }
+        let batch = std.json.decode<Vec<SeoDocument>>(result.stdout) ?? fail invalid
+        if batch.len() != stop-offset { fail invalid }
+        for doc in move batch {
+            if doc.path != queue[offset] { fail invalid }
+            let id = seo_match(router, index, doc.path) ?? fail invalid
+            let row = index.routes[id]
+            let _ = visited.insert(row.pattern.clone())
+            doc.source = seo_route_source(index, row)
+            bytes += doc.markup.len()
+            if bytes > 67_108_864 { fail seo_probe_problem("Rendered pages exceed the 64 MiB audit limit.") }
+            for href in seo_html_links(doc.markup) {
+                let path = seo_local_path(doc.path, href) ?? continue
+                if !seen.contains(path) && seo_match(router, index, path) is .Some {
+                    if queue.len() >= 4096 { fail seo_probe_problem("More than 4,096 public URLs. Check for unbounded generated links.") }
+                    let _ = seen.insert(path.clone())
+                    queue.push(path)
+                }
+            }
+            docs.push(move doc)
+            offset += 1
+        }
+    }
+    for row in index.routes {
+        if !seo_public(row) || visited.contains(row.pattern) { continue }
+        docs.push(.{ path: row.pattern.clone(), source: seo_route_source(index, row),
+            issue: "No concrete URL found. Link a public record or pass a matching path to vamp seo audit." })
+    }
+    docs
+}
+
+// Even opening a SQLite writer or recovering a Hemocortex journal can
+// change local files. Only open private copies of development storage.
+priv fn seo_copy_store(from: str, dest: str) needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(from, 134_217_728)
+        ?? fail seo_probe_problem("Use local development database files up to 128 MiB each.")
+    let fd = std.sys.Fs.open(dest, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes.view_of())?
+}
+
+priv struct SeoProbe { entry: str, application: str }
+
+priv fn seo_probe(app: str, provider: str, adapter: str = "", prepare: bool = false, custom: bool = false) -> SeoProbe {
+    let render = if custom {
+        "for path in paths { pages.push(audit_get(path, seo_audit_response(path))) }"
+    } else {
+        """
+        provide { ${adapter}Application(.{}, app_routes(false)) } {
+            for path in paths { pages.push(audit_get(path, http.call(.Get, path))) }
+        }
+        """
+    }
+    SeoProbe {
+        entry: SEO_ENTRY.replace("__APP__", app).replace("__DATABASE__", provider)
+                        .replace("__PREPARE__", if prepare { "true" } else { "false" }),
+        application: SEO_PROBE.replace("__APP__", app).replace("__RENDER__", render),
+    }
+}
+
+priv fn seo_probe_source(app: Project, stage: str) -> SeoProbe needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let custom = inspect_path(app.root, "config/seo_audit.blood", false)?
+    let path = database_path(app, .None, "development")?
+    let relative = std.path.relative(app.root, path)
+    if !inspect_path(app.root, relative, false)? {
+        return seo_probe(app.name, "sql.sqlite.Memory", "", true, custom)
+    }
+    let db = if path.ends_with(".hcx") { "capture.hcx" } else { "capture.sqlite3" }
+    seo_copy_store(path, "$stage/$db")?
+    if path.ends_with(".hcx") {
+        let head = "$relative.head"
+        if std.sys.Fs.lstat("$path.head")?.kind == .Dir {
+            let names = state_entries(app.root, head, "")?
+            if names.len() != 1 { fail seo_probe_problem("Check the Hemocortex head marker.") }
+            std.sys.Fs.create_dir_mode("$stage/$db.head", 448)?
+            seo_copy_store("$path.head/${names[0]}", "$stage/$db.head/${names[0]}")?
+        } else {
+            seo_copy_store("$path.head", "$stage/$db.head")?
+        }
+        return seo_probe(app.name, "std.sys.Net.Live, std.sys.Poll.Live, vamp_hemocortex.Open(\"$db\")", "ApplicationDatabase, ", false, custom)
+    }
+    if inspect_path(app.root, "$relative-journal", false)? {
+        fail seo_probe_problem("Stop the SQLite writer and finish journal recovery before auditing.")
+    }
+    if inspect_path(app.root, "$relative-wal", false)? { seo_copy_store("$path-wal", "$stage/$db-wal")? }
+    seo_probe(app.name, "sql.sqlite.Open(\"$db\", .{})", "", false, custom)
+}
+
+// Preserve workspace-relative dependencies without staging caches, runtime
+// storage or the user's environment. Only Blood files and the lock are inputs.
+priv fn seo_sources(workspace: str, stage: str, dir: str, roots: Vec<str>)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let here = if dir.is_empty() { workspace.clone() } else { "$workspace/$dir" }
+    for item in std.sys.Fs.list(here)? {
+        if item.name.starts_with(".") { continue }
+        let path = if dir.is_empty() { item.name.clone() } else { "$dir/${item.name}" }
+        if item.kind == .Dir {
+            if dir.is_empty() && !roots.contains(item.name) { continue }
+            if item.name == "tmp" || item.name == "node_modules" { continue }
+            if !safe_relative(path) || std.sys.Fs.resolve("$workspace/$path")? != "$workspace/$path" {
+                fail plan_problem(path, "Use local source directories for the audit")
+            }
+            seo_sources(workspace, stage, path, roots)?
+        } else if path.ends_with(".blood") || path == "package.lock" {
+            if item.kind != .File || !safe_relative(path) { fail plan_problem(path, "Use local Blood files for the audit") }
+            std.sys.Fs.make_dir_all(std.path.parent("$stage/$path") ?? stage)?
+            release_copy(workspace, stage, path)?
+        }
+    }
+}
+
+priv fn seo_workspace(app: Project, stage: str) -> str needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let roots: Vec<str> = ["app", "config", "database", "framework", "vendor", "lib", "shared", "clients", "test"]
+    if inspect_path(app.workspace, "workspace.blood", false)? {
+        let text = manifest_text("${app.workspace}/workspace.blood")?
+        let members = std.json.decode<Vec<str>>(manifest_field(text, "workspace.blood", "members")?)
+            ?? fail invalid_manifest("workspace.blood", "members")
+        for member in members { roots.push(member.split("/")[0].clone()) }
+    }
+    seo_sources(app.workspace, stage, "", roots)?
+    if app.member == "." { return stage.clone() }
+    if !safe_relative(app.member) { fail invalid_manifest("workspace.blood", "member") }
+    "$stage/${app.member}"
+}
+
+priv fn seo_routes(app: Project, paths: [str]) -> Vec<SeoDocument>
+    needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if inspect_path(app.root, "config/api_only.blood", false)? { return [] }
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let stage = temp.path()
+    let root = seo_workspace(app, stage)?
+    let probe = seo_probe_source(app, stage)?
+    exclusive("$root/vamp_audit.blood", probe.application)?
+    exclusive("$root/vamp_audit_entry.blood", probe.entry)?
+    let target = locate_project(root)?
+    target.entry = "${app.name}.vamp_audit.main"
+    let binary = "$stage/vamp-audit"
+    let child = run_blood(target, build_arguments(target, binary, true, true, "vamp-audit"))?
+    if child.status != 0 {
+        let reply = adapt_report(target, "build", child)
+        if !reply.body.errors.is_empty() { fail reply.body.errors[0].clone() }
+        fail seo_probe_problem("Could not build the audit entry. Check the generated app with vamp check.")
+    }
+    let metadata = ToolRunner.run(tool_command(stage, binary, []))?
+    let invalid = seo_probe_problem("Could not read the app route declarations. Check vamp routes.")
+    if metadata.status != 0 { fail invalid }
+    let index = std.json.decode<vamp_web.Metadata>(metadata.stdout) ?? fail invalid
+    seo_capture(stage, binary, index, paths)?
+}

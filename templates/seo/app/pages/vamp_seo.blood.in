@@ -1,0 +1,74 @@
+namespace __APP__
+
+// Set your public HTTPS origin here, e.g. https://journal.example.
+// Leave it empty in development. Never infer it from request headers.
+priv fn extension_seo_site() -> vamp_seo.Site {
+    vamp_seo.Site { origin: "" }
+}
+
+priv fn extension_seo_head(page: vamp_seo.Page) -> html.Html fails { vamp_seo.SeoError } {
+    vamp_seo.head(extension_seo_site(), page)?
+}
+
+// Keep excerpts bounded even when the input is a whole article.
+priv fn seo_excerpt(text: str, limit: u64) -> str {
+    let result = ""
+    let count = 0u64
+    let space = false
+    for c: u32 in text.chars() {
+        if c <= 32 || c == 127 || std.text.is_whitespace(std.text.Char(c)) {
+            space = count > 0
+            continue
+        }
+        if count >= limit || (space && count + 1 >= limit) { result.push("…"); break }
+        if space { result.push(" "); space = false; count += 1 }
+        std.text.push_scalar(mut result, c)
+        count += 1
+    }
+    result
+}
+
+// Call from an action or a page with the public fields already selected.
+// Keep this signature when substituting another renderer. No request-global state.
+priv fn seo_head(path: str, title: str, description: str, article: bool = false,
+                 image: str = "", image_alt: str = "", noindex: bool = false) -> html.Html {
+    let heading = seo_excerpt(title, 120)
+    let summary = seo_excerpt(description, 180)
+    if summary.is_empty() { summary = heading.clone() }
+    let kind: vamp_seo.Kind = if article { .Article } else { .Website }
+    if !image.is_empty() && !image_alt.trim().is_empty() {
+        let page = vamp_seo.Page { path: path.clone(), title: heading.clone(), description: summary.clone(),
+            image: image.clone(), image_alt: seo_excerpt(image_alt, 300), kind, noindex }
+        if (try extension_seo_head(page)) is .Ok(tags) { return tags }
+    }
+
+    // Without a valid origin and cover, publish a text card. Never invent an image URL.
+    let links = html.Html.empty()
+    if (try vamp_seo.canonical(extension_seo_site(), path)) is .Ok(address) {
+        if (try html.Url.parse(address)) is .Ok(url) {
+            links = html"""
+                <link rel="canonical" href="$url"><meta property="og:url" content="$address">
+                """
+        }
+    }
+    let visibility = if noindex { html"<meta name=\"robots\" content=\"noindex\">" } else { html.Html.empty() }
+    let type_name = if article { "article" } else { "website" }
+    html"""
+        <title>$heading</title>
+        <meta name="description" content="$summary">
+        <meta property="og:type" content="$type_name">
+        <meta property="og:title" content="$heading">
+        <meta property="og:description" content="$summary">
+        <meta name="twitter:card" content="summary">
+        $links$visibility
+        """
+}
+
+// Pass only published, indexable paths. Write or serve the results at the root.
+priv fn extension_sitemap(entries: [vamp_seo.Entry]) -> str fails { vamp_seo.SeoError } {
+    vamp_seo.sitemap(extension_seo_site(), entries)?
+}
+
+priv fn extension_robots() -> str fails { vamp_seo.SeoError } {
+    vamp_seo.robots(extension_seo_site())?
+}

@@ -292,7 +292,8 @@ priv fn render_publication(app: Project, site: str, database: Option<str>, feed:
         ?? fail site_error(STATIC_EXPORTER, "Check the Hemocortex database, article slugs, theme and referenced images.")
 }
 
-priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: Option<str>, input: Option<str> = .None) -> Reply
+priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: Option<str>, input: Option<str> = .None,
+                   audit: Option<SeoOptions> = .None, preview_root: Option<str> = .None) -> Reply
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let config = manifest_text("${app.root}/$STATIC_EXPORTER")?
     let directory = config.lines().contains(STATIC_DIRECTORY)
@@ -350,7 +351,10 @@ priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: O
     if directory && config.lines().contains("// vamp:feed json site.feed.main") { responsive_publication(app.root, stage)? }
     if browser { stage_directory_browser(app, "$stage/site", cache, stock, images)? }
     let _ = stage_frontend(app.root, "$stage/site")?
-    success("build", publish_site(app.root, stage)?)
+    if audit is .Some(request) { return seo_static(app, "$stage/site", request)? }
+    // A browser measurement needs the complete export, including assets.
+    // Apply the same checks, but keep its files and receipt in a private folder.
+    success("build", publish_site(preview_root ?? app.root, stage)?)
 }
 
 // Both static profiles publish the same loader. Resolve the fingerprint

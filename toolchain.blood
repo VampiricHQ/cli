@@ -40,7 +40,7 @@ priv fn tool_command(cwd: str, program: str, move args: Vec<str>) -> std.sys.Com
         cmd.timeout_ns = 600_000_000_000
     }
     let env: Vec<str> = ["BLOOD_TOOLCHAIN_AUTO=0"]
-    if program == "blood" && std.sys.Env.var("BLOOD_TOOLCHAIN") == .Some(VAMP_BLOOD) { env.push("BLOOD_TOOLCHAIN=$VAMP_BLOOD") }
+    if program == "blood" { env.push("BLOOD_TOOLCHAIN=$VAMP_BLOOD") }
     if program == "blood" && std.sys.Env.var("BLOOD_JOBS") is .Some(value) {
         let n = value.parse_u64() ?? 0
         if n > 0 { env.push("BLOOD_JOBS=$n") }

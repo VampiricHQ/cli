@@ -1,0 +1,13 @@
+namespace __APP__
+
+priv fn index_head(heading: str, name: str, home: bool) -> html.Html {
+    let path = if home { "/" } else { "/posts/" }
+    let summary = if home { "Read the latest stories from $name." } else { "Browse all published stories from $name." }
+    seo_head(path, "$heading · $name", summary)
+}
+
+priv fn article_head(post: PublicPost, name: str, content: PostContent, copied: Map<str, str>) -> html.Html {
+    let image = ""
+    if content.cover_id is .Some(id) && copied.lookup(id) is .Some(path) { image = "/$path" }
+    seo_head("/posts/${post.slug}/", "${post.title} · $name", content.body, true, image, content.cover_alt)
+}

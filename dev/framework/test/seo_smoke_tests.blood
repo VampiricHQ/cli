@@ -1,0 +1,44 @@
+namespace vamp_test
+
+// Exercise the real command and its generated database, without an HTTP server.
+@timeout(ms: 1200000)
+test "the SEO audit checks visible records without serving drafts or writing to development storage" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let binary = std.sys.Env.var("VAMP_TEST_SEO_CLI") ?? ""
+        if binary.is_empty() { std.r#test.skip("Set VAMP_TEST_SEO_CLI to a local CLI build") }
+        let cli = std.sys.Fs.resolve(binary)?
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let web = std.sys.Fs.resolve("web")?
+        let create = app_invoke(cli, temp.path(), ["new", "garden", "--full-stack", "--no-wasm", "--local", web])?
+        std.r#test.assert_eq(create.stderr, create.status, .Code(0))
+        let root = temp.join("garden")?
+        let scaffold = app_invoke(cli, root, ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool=false"])?
+        std.r#test.assert_eq(scaffold.stderr, scaffold.status, .Code(0))
+        let adapter = "$root/app/pages/vamp_seo.blood"
+        let configured = std.sys.Fs.read_text(adapter)?.replace("origin: \"\"", "origin: \"https://garden.test\"")
+        std.sys.write_text(adapter, configured)?
+        let model = "$root/app/data/post.blood"
+        std.sys.write_text(model, std.sys.Fs.read_text(model)?.replace("1 = 0", "published = TRUE"))?
+        std.sys.write_text("$root/database/starting_data.blood", r#"namespace garden
+priv fn seed_app() -> Vec<sql.Query> {
+    [sql"INSERT INTO posts (id, title, body, published) VALUES (7, 'Gold & Blue', 'By the lake', TRUE)",
+     sql"INSERT INTO posts (id, title, body, published) VALUES (8, 'Draft', 'Private text', FALSE)"]
+}
+"#)?
+        for action in ["prepare", "seed"] {
+            let db = app_invoke(cli, root, ["db", action.clone()])?
+            std.r#test.assert_eq(db.stderr, db.status, .Code(0))
+        }
+        let database = "$root/storage/databases/development.sqlite3"
+        let before = std.sys.Fs.read(database)?
+        let run = app_invoke(cli, root, ["seo", "audit", "--json"])?
+        std.r#test.assert_eq(run.stdout, run.status, .Code(0))
+        let report = std.json.decode<CliResponse>(run.stdout)?
+        assert report.command == "seo audit" && report.ok
+        assert report.data.get("audit")?.get("pages")?.len() == 2
+        assert run.stdout.contains("/posts/7") && !run.stdout.contains("/posts/8")
+        assert !run.stdout.contains("Gold") && !run.stdout.contains("Private text")
+        assert std.sys.Fs.read(database)? == before
+    }
+}

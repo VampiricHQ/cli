@@ -157,24 +157,7 @@ priv fn extension_icon(name: str, options: vamp_icons.Options = vamp_icons.Optio
     vamp_icons.icon(name, options)
 }
 "#,
-        "seo" => r#"// Replace this origin with the configured public site. Never derive it from request headers.
-priv fn extension_seo_site() -> vamp_seo.Site {
-    vamp_seo.Site { origin: "https://journal.example" }
-}
-
-priv fn extension_seo_head(page: vamp_seo.Page) -> html.Html fails { vamp_seo.SeoError } {
-    vamp_seo.head(extension_seo_site(), page)?
-}
-
-// Pass only published, indexable paths. Write the results as static files or serve them at the root.
-priv fn extension_sitemap(entries: [vamp_seo.Entry]) -> str fails { vamp_seo.SeoError } {
-    vamp_seo.sitemap(extension_seo_site(), entries)?
-}
-
-priv fn extension_robots() -> str fails { vamp_seo.SeoError } {
-    vamp_seo.robots(extension_seo_site())?
-}
-"#,
+        "seo" => return bundled_seo(app)[0].clone(),
         "llm" => r#"// Start with http.Client.Stub and vamp_web.Secrets.Memory. Keep private data out of prompts.
 // Set the model and full endpoint here, never from request data. For .Anthropic use /v1/messages.
 // Declare only the name VAMP_SECRET_LLM in config/credentials.json for a hosted deployment.

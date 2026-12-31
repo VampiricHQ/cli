@@ -14,6 +14,7 @@ priv struct NewOptions {
     hemocortex: bool = false
     wasm: bool = false
     no_wasm: bool = false
+    no_seo: bool = false
     dry_run: bool = false
     @cli.Command(positional: true)
     names: Vec<str>
@@ -30,12 +31,13 @@ priv struct NewRequest {
     static: bool = false
     wasm: bool = false
     hemocortex: bool = false
+    no_seo: bool = false
 }
 
 priv fn new_command() -> Command {
-    let info = CommandInfo { path: "new", usage: "vamp new NAME [--yes | --static | --full-stack | --api] [--hemocortex] [--wasm | --preact | --no-wasm] [--style daisyui|tailwind] [--local WEB] [--dry-run] | vamp new NAME --example APP --database hemocortex [--dry-run]",
-        description: "Choose a project interactively. --yes takes all defaults (static, Hemocortex, Blood WASM, daisyUI with Tailwind).",
-        arguments: ["NAME", "[--yes | --static | --full-stack | --api]", "[--hemocortex]", "[--wasm | --preact | --no-wasm]", "[--style daisyui|tailwind]", "[--local WEB]", "[--example nightwire|coven|fangmates --database hemocortex]", "[--dry-run]"],
+    let info = CommandInfo { path: "new", usage: "vamp new NAME [--yes | --static | --full-stack | --api] [--no-seo] [--hemocortex] [--wasm | --preact | --no-wasm] [--style daisyui|tailwind] [--local WEB] [--dry-run] | vamp new NAME --example APP --database hemocortex [--dry-run]",
+        description: "Choose a project interactively. --yes takes all defaults (static, Hemocortex, Blood WASM, daisyUI with Tailwind). HTML apps include vamp_seo unless you pass --no-seo.",
+        arguments: ["NAME", "[--yes | --static | --full-stack | --api]", "[--no-seo]", "[--hemocortex]", "[--wasm | --preact | --no-wasm]", "[--style daisyui|tailwind]", "[--local WEB]", "[--example nightwire|coven|fangmates --database hemocortex]", "[--dry-run]"],
         examples: ["vamp new journal", "vamp new blog --yes", "vamp new guide --static --preact --style tailwind --dry-run --json", "vamp new catalog --api",
             "vamp new myblog --static --hemocortex --no-wasm", "vamp new garden --full-stack --hemocortex --no-wasm",
             "vamp new circle --example coven --database hemocortex --dry-run"], mutating: true }
@@ -46,7 +48,7 @@ priv fn parse_new(options: NewOptions) -> Action {
     if options.example is .Some || options.database is .Some {
         if options.database != .Some("hemocortex") || options.example is .None ||
            options.local is .Some || options.full_stack || options.static || options.api ||
-           options.hemocortex || options.wasm || options.no_wasm || options.preact || options.style is .Some || options.yes {
+           options.hemocortex || options.wasm || options.no_wasm || options.no_seo || options.preact || options.style is .Some || options.yes {
             return .Print(spec_error("new", "--example", "Use --example nightwire, coven or fangmates with --database hemocortex and no template flags"))
         }
         if example_source(options.example ?? "") is .None {
@@ -79,12 +81,12 @@ priv fn parse_new(options: NewOptions) -> Action {
         let local = options.local ?? "web"
         if local.is_empty() || app == "vamp_web" || app == "vamp_server" || app == "vamp" || app == "vamp_client" ||
             app == "vamp_public" || app == "vamp_desktop" || app == "vamp_mobile" || app == "vamp_mobile_http" ||
-            app == "vamp_ios" || app == "vamp_android" {
+            app == "vamp_ios" || app == "vamp_android" || app == "vamp_seo" {
             return .Print(spec_error("new", app, "Use an app name distinct from the framework and a nonempty --local path"))
         }
         // Legacy unattended --local calls have no browser toolchain dependency.
         .New(NewRequest { app, local: local.clone(), dry_run: options.dry_run, api: options.api,
-            example: example_source(options.example ?? ""),
+            example: example_source(options.example ?? ""), no_seo: options.no_seo,
             preact: options.preact, tailwind: options.style == .Some("tailwind"),
             static: options.yes || options.static, hemocortex: options.yes || options.hemocortex,
             wasm: options.yes || options.wasm || (options.full_stack && !options.no_wasm && !options.preact) })
@@ -139,6 +141,10 @@ priv fn app_sources(parent: str, request: NewRequest) -> Vec<Proposal>
     }
     if request.wasm { add_browser_starter(mut files) }
     if request.preact { install_preact(request.app, request.static, mut files)? }
+    if !request.api {
+        if !request.no_seo { install_seo(request.app, mut files)? }
+        else if request.static && request.hemocortex { plain_publication_head(request.app, mut files) }
+    }
     if request.tailwind { install_tailwind(mut files)? }
     let web = std.sys.Fs.resolve(request.local)?
     let framework = std.path.parent(web) ?? fail plan_problem("--local", "Expected the framework/web package directory")

@@ -1,0 +1,57 @@
+namespace vamp
+
+priv fn sample_event(mut trace: LighthouseTrace, method: str, json: str) {
+    let params = std.json.Value.parse(json) ?? return
+    lighthouse_event(mut trace, method, params)
+}
+
+priv fn sample_paint(mut trace: LighthouseTrace, name: str, micros: u64, frame: str = "page", nav: str = "reader") {
+    sample_event(mut trace, "Tracing.dataCollected", """
+        {"args":{"frame":"$frame","data":{"navigationId":"$nav"}},"name":"$name","ts":$micros.0}
+        """)
+}
+
+test "paint times use only the committed navigation, even when its trace arrives last" {
+    let trace = LighthouseTrace { frame: "page", loader: "reader" }
+    sample_event(mut trace, "Network.requestWillBeSent", r#"{"request":{"url":"https://site.test/"},"loaderId":"reader","frameId":"page","requestId":"doc"}"#)
+    sample_event(mut trace, "Network.responseReceived", r#"{"frameId":"page","loaderId":"reader","requestId":"doc","type":"Document","response":{"status":200,"timing":{"requestTime":50.002,"receiveHeadersStart":4.68}}}"#)
+    sample_event(mut trace, "Network.loadingFinished", r#"{"requestId":"doc","encodedDataLength":550}"#)
+    sample_event(mut trace, "Network.requestWillBeSent", r#"{"request":{"url":"https://site.test/a.css"},"loaderId":"reader","frameId":"page","requestId":"style"}"#)
+    sample_event(mut trace, "Network.loadingFinished", r#"{"requestId":"style","encodedDataLength":75}"#)
+    sample_event(mut trace, "Network.loadingFinished", r#"{"requestId":"other","encodedDataLength":12000}"#)
+    sample_event(mut trace, "Page.domContentEventFired", r#"{"timestamp":50.013}"#)
+    sample_event(mut trace, "Page.loadEventFired", r#"{"timestamp":50.048}"#)
+    sample_paint(mut trace, "navigationStart", 50_000_000)
+    sample_paint(mut trace, "firstPaint", 50_010_000)
+    sample_paint(mut trace, "firstContentfulPaint", 50_015_000)
+    sample_paint(mut trace, "largestContentfulPaint::Candidate", 50_020_000)
+    sample_paint(mut trace, "largestContentfulPaint::Candidate", 50_037_700)
+    sample_paint(mut trace, "largestContentfulPaint::Candidate", 50_999_000, "iframe")
+    sample_paint(mut trace, "firstContentfulPaint", 50_080_000, "page", "previous")
+    let expected = LighthouseMetrics { ttfb_ms: .Some(7), first_paint_ms: .Some(10), fcp_ms: .Some(15),
+        lcp_ms: .Some(38), dom_content_loaded_ms: .Some(13), load_ms: .Some(48),
+        transfer_bytes: .Some(625), requests: .Some(2) }
+    assert lighthouse_result(trace)? == expected
+}
+
+test "unavailable metrics stay absent and a missing paint or failed navigation cannot pass" {
+    let trace = LighthouseTrace { frame: "page", loader: "reader", status: 200, start: 5.0 }
+    assert (try lighthouse_result(trace)) is .Err(_)
+    sample_paint(mut trace, "firstContentfulPaint", 4_900_000)
+    assert (try lighthouse_result(trace)) is .Err(_)
+    sample_paint(mut trace, "firstContentfulPaint", 5_030_000)
+    sample_event(mut trace, "Network.requestWillBeSent", r#"{"request":{"url":"https://site.test/"},"loaderId":"reader","frameId":"page","requestId":"doc"}"#)
+    let result = lighthouse_result(trace)?
+    assert result.fcp_ms == .Some(30) && result.first_paint_ms is .None && result.lcp_ms is .None
+    assert result.ttfb_ms is .None && result.requests == .Some(1) && result.transfer_bytes is .None
+    trace.status = 404
+    assert (try lighthouse_result(trace)) is .Err(_)
+}
+
+test "only the requested HTML route can supply browser performance data" {
+    let frame = std.json.Value.parse(r#"{"url":"https://site.test/blog/","mimeType":"text/html","id":"page","loaderId":"reader"}"#)?
+    assert lighthouse_target("https://site.test/blog", frame)?.loader == "reader"
+    for requested in ["https://other.test/blog/", "https://site.test/blog/1", "http://site.test/blog/", "https://site.test:8443/blog/"] {
+        assert (try lighthouse_target(requested, frame)) is .Err(_)
+    }
+}

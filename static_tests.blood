@@ -274,3 +274,37 @@ test "publication rejects journals, their metadata and renamed database files" {
         assert publication_refused(stage)
     }
 }
+
+test "the audit stages current static output without publishing it or reading an old dist" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, std.sys.Env.Test, ToolRunner.Site } {
+        asset_fixture()?
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.Fs.make_dir_all("/app/dist")?
+        std.sys.write_text("/app/config/static.blood", STATIC_SOURCE)?
+        std.sys.write_text("/app/dist/index.html", "stale")?
+        let options = cli.parse<SeoOptions>([])?
+        let report = build_site(context_app(), .{}, true, .None, .None, .Some(options))?
+        let .Some(audit) = report.body.data.audit else { fail std.NotFound {} }
+        assert audit.checked == 2 && audit.pages[0].path == "/" && audit.pages[1].path == "/about/"
+        assert std.sys.Fs.read_text("/app/dist/index.html")? == "stale"
+        assert !std.sys.Fs.exists("/app/tmp/vamp-static")? && !std.sys.Fs.exists("/app/tmp/static.sha256")?
+    }
+}
+
+test "lighthouse stages complete static output without modifying the published site or its receipt" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.MemFs, std.sys.Env.Test, ToolRunner.Site } {
+        asset_fixture()?
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.Fs.make_dir_all("/app/dist")?
+        std.sys.Fs.make_dir_all("/app/tmp/preview/tmp")?
+        std.sys.write_text("/app/config/static.blood", STATIC_SOURCE)?
+        std.sys.write_text("/app/dist/index.html", "stale")?
+        std.sys.write_text("/app/tmp/static.sha256", "unchanged")?
+        let build = build_site(context_app(), .{}, true, .None, .None, .None, .Some("/app/tmp/preview"))?
+        assert build.body.ok && std.sys.Fs.exists("/app/tmp/preview/dist/about/index.html")?
+        assert std.sys.Fs.exists("/app/tmp/preview/tmp/static.sha256")?
+        assert std.sys.Fs.read_text("/app/dist/index.html")? == "stale"
+        assert std.sys.Fs.read_text("/app/tmp/static.sha256")? == "unchanged"
+    }
+}

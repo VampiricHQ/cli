@@ -2,7 +2,7 @@ namespace vamp
 
 // Keep this offline. Exercise the real generator and the vendored runtime,
 // using the digest of the pinned lock from a clean vamp new --yes.
-priv const FACTORY_TEST_LOCK: str = "328e095c924863af017bf0ef23e498ef994c46cd6bade7d9c905c0353297d76f"
+priv const FACTORY_TEST_LOCK: str = "1840dcd62fcb235dc72cd5965f580bab195bb05f0c47e5949bb785c65141f759"
 
 priv fn factory_test_inputs(parent: str, request: NewRequest) -> Vec<str>
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
@@ -40,7 +40,8 @@ test "factory recognizes only the exact default static publication sources and r
             assert !factory_project(feed, files)
             for path in ["package.lock", "package.blood", "workspace.blood", "shared/package.blood",
                          "framework/vamp_server/package.blood", "framework/vamp_web/static_site.blood",
-                         "app/pages/publication.blood", "database/starting_data.blood", "config/static.blood",
+                         "app/pages/publication.blood", "app/pages/vamp_seo.blood", "app/pages/metadata.blood",
+                         "database/starting_data.blood", "config/static.blood",
                          "clients/browser/main.blood", "clients/browser/package.blood"] {
                 let found = false
                 let changed = Vec.new<str>()

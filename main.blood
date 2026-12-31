@@ -30,6 +30,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .Jobs(request) => provide { ToolRunner.Local, std.sys.Signals.Live } { execute_jobs(request) },
         .Mail(request) => provide { ToolRunner.Local } { execute_mail(request) },
         .Inspect(request) => provide { ToolRunner.Local } { execute_inspect(request) },
+        .SeoAudit(options) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+            execute_seo(options)
+        },
+        .Lighthouse(options) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+                                        std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live } {
+            execute_lighthouse(options)
+        },
         .Expand(request) => provide { ToolRunner.Local } { execute_expand(request) },
         .Add(options) => provide { std.tasks.PoolTasks, Progress(width, "add") } { execute_add(options) },
         .Install => provide { ToolRunner.Local } { execute_install() },

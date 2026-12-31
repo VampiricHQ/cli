@@ -1,0 +1,163 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct LighthouseOptions {
+    @cli.Command(default: "both")
+    device: str
+    @cli.Command(default: "1")
+    runs: u64
+    max_fcp_ms: Option<u64>
+    max_lcp_ms: Option<u64>
+    origin: Option<str>
+    database: Option<str>
+    feed: Option<str>
+    @cli.Command(positional: true)
+    paths: Vec<str>
+}
+
+priv fn lighthouse_command() -> Command {
+    Command { handler: .Lighthouse, info: CommandInfo {
+        path: "lighthouse",
+        usage: "vamp lighthouse [PATH ...] [--device both|desktop|mobile] [--runs 1|3|5] [--origin URL | --database SOURCE | --feed FILE] [--max-fcp-ms N] [--max-lcp-ms N] [--json]",
+        description: "Measure cold page loads and paints in Chromium with ChromeDriver. By default check local public pages on desktop and emulated mobile. Pass paths to select pages, or --origin to measure a running site. Multiple runs report medians. Failed loads and exceeded budgets exit 1.",
+        arguments: ["[PATH ...]", "[--device both|desktop|mobile]", "[--runs 1|3|5]", "[--origin URL | --database SOURCE | --feed FILE]", "[--max-fcp-ms N]", "[--max-lcp-ms N]"],
+        examples: ["vamp lighthouse", "vamp lighthouse / /posts/ --device mobile --runs 3", "vamp lighthouse --origin http://127.0.0.1:8000 / /about --max-fcp-ms 1800 --json"],
+    } }
+}
+
+priv fn lighthouse_origin(value: str) -> Option<str> {
+    if !value.starts_with("http://") && !value.starts_with("https://") { return .None }
+    let origin = value.strip_suffix("/") ?? value.clone()
+    let parts = origin.split_once("://") ?? return .None
+    if parts.after.is_empty() || parts.after.contains("/") || origin.contains("@") || origin.contains("\\") { return .None }
+    for i in 0..value.len() { if value.byte(i) <= 32 || value.byte(i) == 127 { return .None } }
+    let parsed = std.url.parse(origin) ?? return .None
+    if parsed.host.is_empty() || !parsed.userinfo.is_empty() || parsed.port == .Some(0) ||
+        parsed.path != "/" || parsed.query is .Some || parsed.fragment is .Some { return .None }
+    .Some(parsed.text.strip_suffix("/") ?? return .None)
+}
+
+priv fn parse_lighthouse(move options: LighthouseOptions) -> Action {
+    if options.device != "both" && options.device != "desktop" && options.device != "mobile" {
+        return .Print(spec_error("lighthouse", "--device", "Choose both, desktop or mobile"))
+    }
+    if options.runs != 1 && options.runs != 3 && options.runs != 5 {
+        return .Print(spec_error("lighthouse", "--runs", "Choose 1, 3 or 5 cold loads per page per device"))
+    }
+    if options.max_fcp_ms == .Some(0) || options.max_lcp_ms == .Some(0) {
+        return .Print(spec_error("lighthouse", "budget", "Pass a positive time in milliseconds"))
+    }
+    if options.origin is .Some(value) {
+        if options.database is .Some || options.feed is .Some {
+            return .Print(spec_error("lighthouse", "--origin", "Use a running site or a local export, not both"))
+        }
+        let origin = lighthouse_origin(value) ?? return .Print(spec_error("lighthouse", "--origin", "Pass an HTTP or HTTPS origin without credentials, path, query or fragment"))
+        options.origin = .Some(origin)
+        if options.paths.is_empty() { options.paths.push("/") }
+    } else if options.feed is .Some && options.database is .Some {
+        return .Print(spec_error("lighthouse", "--feed", "Choose one static data source"))
+    }
+    let paths = Vec.new<str>()
+    for path in options.paths {
+        if !path.starts_with("/") || seo_local_path("/", path) != .Some(path.clone()) {
+            return .Print(spec_error("lighthouse", "PATH", "Use a local path such as /posts/42 without a query or fragment"))
+        }
+        if !paths.contains(path) { paths.push(path.clone()) }
+    }
+    options.paths = move paths
+    .Lighthouse(options)
+}
+
+@derive(std.Json, Eq)
+priv struct LighthousePage {
+    path: str
+    device: str
+    @std.Json(omit_empty) metrics: Option<LighthouseMetrics> = .None
+    @std.Json(omit_empty) issues: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+priv struct LighthouseReport {
+    runs: u64
+    measured: u64 = 0
+    failed: u64 = 0
+    over_budget: u64 = 0
+    @std.Json(omit_empty) max_fcp_ms: Option<u64> = .None
+    @std.Json(omit_empty) max_lcp_ms: Option<u64> = .None
+    pages: Vec<LighthousePage> = []
+}
+
+// Never treat missing trace events as zero. Every run must contribute
+// a sample for a metric to have a median.
+priv fn lighthouse_median(samples: [LighthouseMetrics], read: fn(LighthouseMetrics) -> Option<u64>) -> Option<u64> {
+    let values = Vec.new<u64>()
+    for sample in samples { values.push(read(sample) ?? return .None) }
+    if values.is_empty() { return .None }
+    values.sort_by { a, b => a.cmp(b) }
+    .Some(values[values.len() / 2])
+}
+
+priv fn lighthouse_medians(samples: [LighthouseMetrics]) -> LighthouseMetrics {
+    LighthouseMetrics {
+        ttfb_ms: lighthouse_median(samples, { row => row.ttfb_ms }),
+        first_paint_ms: lighthouse_median(samples, { row => row.first_paint_ms }),
+        fcp_ms: lighthouse_median(samples, { row => row.fcp_ms }),
+        lcp_ms: lighthouse_median(samples, { row => row.lcp_ms }),
+        dom_content_loaded_ms: lighthouse_median(samples, { row => row.dom_content_loaded_ms }),
+        load_ms: lighthouse_median(samples, { row => row.load_ms }),
+        transfer_bytes: lighthouse_median(samples, { row => row.transfer_bytes }),
+        requests: lighthouse_median(samples, { row => row.requests }),
+    }
+}
+
+priv fn lighthouse_budget(mut issues: Vec<str>, name: str, actual: Option<u64>, limit: Option<u64>, advice: str) {
+    let .Some(max) = limit else { return }
+    if actual is .Some(ms) {
+        if ms > max { issues.push("$name was ${ms}ms, above the ${max}ms budget. $advice") }
+    } else { issues.push("$name was unavailable. Retry before checking the ${max}ms budget.") }
+}
+
+priv fn lighthouse_record(mut report: LighthouseReport, move page: LighthousePage) {
+    if page.metrics is .Some(m) {
+        report.measured += 1
+        lighthouse_budget(mut page.issues, "FCP", m.fcp_ms, report.max_fcp_ms,
+            "Check server response time and render-blocking styles or scripts.")
+        lighthouse_budget(mut page.issues, "LCP", m.lcp_ms, report.max_lcp_ms,
+            "Check the largest visible image or text block. Load its resources early and size images for this viewport.")
+        if !page.issues.is_empty() { report.over_budget += 1 }
+    } else { report.failed += 1 }
+    report.pages.push(move page)
+}
+
+priv fn lighthouse_reply(move report: LighthouseReport) -> Reply {
+    let good = report.measured > 0 && report.failed == 0 && report.over_budget == 0
+    let runs = if report.runs == 1 { "1 cold load" } else { "median of ${report.runs} cold loads" }
+    let summary = "Chromium  ·  $runs per page and device    ${report.measured} measured    ${report.failed} failed    ${report.over_budget} budget failures"
+    let data = Data { summary, lighthouse: .Some(report) }
+    Reply { status: if good { .Success } else { .Failed }, body: Envelope { command: "lighthouse", ok: good, data } }
+}
+
+priv fn lighthouse_value(metric: Option<u64>, unit: str = "ms") -> str {
+    if metric is .Some(value) { "$value$unit" } else { "—" }
+}
+
+priv fn render_lighthouse(report: LighthouseReport, color: bool) -> str {
+    let text = ""
+    let previous = ""
+    for page in report.pages {
+        if page.path != previous {
+            text.push("\n${tint(color, LILAC, page.path)}\n")
+            previous = page.path.clone()
+        }
+        let device = if page.device == "mobile" { "Mobile (emulated)" } else { "Desktop" }
+        if page.metrics is .Some(m) {
+            text.push("  $device    TTFB ${lighthouse_value(m.ttfb_ms)}    First paint ${lighthouse_value(m.first_paint_ms)}")
+            text.push("    FCP ${lighthouse_value(m.fcp_ms)}    LCP ${lighthouse_value(m.lcp_ms)}\n")
+            text.push("    DOMContentLoaded ${lighthouse_value(m.dom_content_loaded_ms)}    Load ${lighthouse_value(m.load_ms)}")
+            text.push("    Requests ${lighthouse_value(m.requests, "")}    Transfer ${lighthouse_value(m.transfer_bytes, " B")}\n")
+        } else if !page.device.is_empty() { text.push("  $device\n") }
+        for message in page.issues { text.push("    ${tint(color, PINK, message)}\n") }
+    }
+    text.push("\nFCP = first contentful paint. LCP = largest contentful paint. TTFB = time to first byte. — = unavailable.\n")
+    text
+}

@@ -1,0 +1,143 @@
+namespace vamp
+
+priv struct LighthouseTools { browser: str, driver: str }
+
+priv fn lighthouse_tools_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_LIGHTHOUSE_DRIVER", message: "Use Chromium and a matching ChromeDriver on PATH.",
+        hint: .Some("Check chromium --version and chromedriver --version. A headless session must be able to start.") }
+}
+
+priv fn lighthouse_load(tools: LighthouseTools, url: str, mobile: bool) -> LighthouseMetrics
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Diagnostic } {
+    // Keep Linux profile socket names short. Each navigation gets a new
+    // process, cookie jar and disk cache, even across repeated samples.
+    let scratch = std.r#test.TempDir.new_in("/tmp", "vamp-lab") ?? fail lighthouse_tools_error()
+    defer scratch.close_quiet()
+    let (driver, endpoint) = vamp_browser.start_driver(tools.driver, scratch.path()) ?? fail lighthouse_tools_error()
+    defer driver.abort()
+    lighthouse_measure(endpoint, tools.browser, mobile, "${scratch.path()}/profile", url)?
+}
+
+priv fn lighthouse_sample(tools: LighthouseTools, url: str, mobile: bool, runs: u64) -> LighthouseMetrics
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Diagnostic } {
+    let samples = Vec.new<LighthouseMetrics>()
+    for _ in 0..runs { samples.push(lighthouse_load(tools, url, mobile)?) }
+    lighthouse_medians(samples)
+}
+
+priv fn lighthouse_targets(options: LighthouseOptions, discovered: [SeoDocument]) -> Vec<SeoDocument> fails { Diagnostic } {
+    let targets = Vec.new<SeoDocument>()
+    if options.paths.is_empty() {
+        for page in discovered { targets.push(.{ path: page.path.clone(), issue: page.issue.clone() }) }
+        targets.sort_by { a, b => a.path.cmp(b.path) }
+    } else {
+        for path in options.paths { targets.push(.{ path: path.clone() }) }
+    }
+    if targets.is_empty() {
+        fail Diagnostic { code: "VAMP_LIGHTHOUSE_PAGES", message: "No public HTML pages found. Pass a path such as /posts/42 or check vamp routes." }
+    }
+    if targets.len() > 50 {
+        fail Diagnostic { code: "VAMP_LIGHTHOUSE_LIMIT", message: "Choose up to 50 paths per run. Pass them after vamp lighthouse." }
+    }
+    targets
+}
+
+priv fn lighthouse_run(options: LighthouseOptions, tools: LighthouseTools, origin: str, targets: [SeoDocument]) -> Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } {
+    let report = LighthouseReport { runs: options.runs, max_fcp_ms: options.max_fcp_ms, max_lcp_ms: options.max_lcp_ms }
+    for target in targets {
+        if !target.issue.is_empty() {
+            lighthouse_record(mut report, .{ path: target.path.clone(), device: "",
+                issues: [target.issue.replace("vamp seo audit", "vamp lighthouse")] })
+            continue
+        }
+        for device in ["desktop", "mobile"] {
+            if options.device != "both" && device != options.device { continue }
+            let page = LighthousePage { path: target.path.clone(), device: device.clone() }
+            match try lighthouse_sample(tools, "$origin${target.path}", device == "mobile", options.runs) {
+                .Ok(metrics) => page.metrics = .Some(metrics),
+                .Err(problem) => {
+                    page.issues.push(problem.message.clone())
+                    if problem.hint is .Some(hint) { page.issues.push(hint.clone()) }
+                },
+            }
+            lighthouse_record(mut report, move page)
+        }
+    }
+    lighthouse_reply(move report)
+}
+
+priv fn lighthouse_static(app: Project, options: LighthouseOptions, tools: LighthouseTools) -> Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, ToolRunner, http.Client }
+    fails { Diagnostic, std.sys.IoError } {
+    if !inspect_path(app.root, "tmp", true)? { std.sys.Fs.create_dir("${app.root}/tmp")? }
+    // The exporter renames its output. Keep the preview on the same filesystem.
+    let temp = std.r#test.TempDir.new_in("${app.root}/tmp", "lighthouse")?
+    defer temp.close_quiet()
+    let root = temp.path()
+    std.sys.Fs.create_dir("$root/tmp")?
+    let build = build_site(app, .{}, true, options.database, options.feed, .None, .Some(root.clone()))?
+    if !build.body.ok {
+        build.body.command = "lighthouse"
+        return build
+    }
+    let available = Vec.new<SeoDocument>()
+    if options.paths.is_empty() {
+        let inventory = SiteInventory {}
+        site_inventory("$root/dist", "", mut inventory)?
+        for file in inventory.entries {
+            if file.path.ends_with(".html") { available.push(.{ path: exported_page_path(file.path) }) }
+        }
+    }
+    let targets = lighthouse_targets(options, available)?
+    let cmd = std.sys.command(std.sys.Fs.resolve("/proc/self/exe")?)
+    cmd.cwd = root.clone()
+    cmd.env = .Some([])
+    cmd.args = ["preview", "--port", "0", "--json"]
+    let preview = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Null, stderr: .Capture, own_group: true, reset_sigpipe: true)?
+    defer preview.abort()
+    let origin = lighthouse_endpoint(mut preview, true)?
+    lighthouse_run(options, tools, origin, targets)
+}
+
+priv fn lighthouse_project(options: LighthouseOptions) -> Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, ToolRunner, http.Client }
+    fails { Diagnostic, std.sys.IoError } {
+    let tools = LighthouseTools {
+        browser: std.sys.which("chromium", .BinaryOnly) ?? fail lighthouse_tools_error(),
+        driver: std.sys.which("chromedriver", .BinaryOnly) ?? fail lighthouse_tools_error(),
+    }
+    if options.origin is .Some(origin) {
+        return lighthouse_run(options, tools, origin, lighthouse_targets(options, [])?)
+    }
+    let app = locate_project(std.sys.Fs.resolve(".")?)?
+    if inspect_path(app.root, STATIC_EXPORTER, false)? {
+        return lighthouse_static(app, options, tools)?
+    }
+    if options.feed is .Some || options.database is .Some {
+        return spec_error("lighthouse", "source", "Use --feed or --database only with a static exporter")
+    }
+    if inspect_path(app.root, "config/api_only.blood", false)? {
+        fail Diagnostic { code: "VAMP_LIGHTHOUSE_PAGES", message: "A JSON API has no HTML pages to measure." }
+    }
+    let discovered = if options.paths.is_empty() { seo_routes(app, [])? } else { Vec.new<SeoDocument>() }
+    let targets = lighthouse_targets(options, discovered)?
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let (server, origin) = lighthouse_server(app, temp.path())?
+    defer server.abort()
+    lighthouse_run(options, tools, origin, targets)
+}
+
+priv fn execute_lighthouse(options: LighthouseOptions) -> Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, ToolRunner, std.sys.Clock, std.sys.Net, std.sys.Poll,
+            std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
+    try {
+        provide { http.DnsLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+            lighthouse_project(options)?
+        }
+    } catch {
+        std.sys.IoError { .. } => failure("lighthouse", Diagnostic { code: "VAMP_LIGHTHOUSE_IO", message: "Check the app sources, local assets and temporary directory." }),
+        problem => failure("lighthouse", problem),
+    }
+}

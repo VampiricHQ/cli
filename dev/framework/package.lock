@@ -203,5 +203,14 @@ Lock {
       deps: ["html", "image"]
       caps: [.Fs, .Process]
     }
+    LockedDep {
+      name: "vamp_seo"
+      url: "https://github.com/VampiricHQ/vamp_seo.git"
+      version: "0.0.1"
+      ref: "refs/tags/v0.0.1"
+      commit: "6ab34bda4d253df2e4ceb92386a24a2a065e3cf5"
+      hash: "blake3:99db85fdc1bd6eb63e3a18ed88395d676789ce0131f2924ef112053b94747d93"
+      deps: ["html"]
+    }
   ]
 }

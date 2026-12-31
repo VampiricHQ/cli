@@ -14,7 +14,7 @@ blood check
 blood lint
 blood test
 blood run
-blood run -- --verify tmp/vamp-0.0.12-linux-x64.tar
+blood run -- --verify tmp/vamp-0.0.13-linux-x64.tar
 ```
 
 To choose another output directory, use `blood run -- --out DIRECTORY`.
@@ -27,8 +27,8 @@ together when moving the installation.
 
 ### Verify the built-in publication renderer
 
-The CLI workspace lock now includes the same Hemocortex adapter and engine
-as the generated Studio starter. From the prepared workspace root (the
+The CLI workspace pins the same Hemocortex adapter, engine and SEO
+extension as the generated Studio starter. From the prepared workspace root (the
 parent of `framework/`), check that the CLI and the generated app use the
 same views, database migrations, feed reader and portable browser module.
 Rebuilding the module requires Blood 0.0.24, Clang with wasm32 support,
@@ -52,9 +52,16 @@ fingerprints against the unmodified sample.
 ```sh
 VAMP_TEST_FACTORY_APP=/absolute/path/to/sample \
   blood test --frozen --engine native --show-output vamp/factory_tests.blood
+VAMP_TEST_LIGHTHOUSE_CLI=/absolute/path/to/extracted/bin/vamp \
+  blood test --frozen --engine native test/lighthouse_smoke_tests.blood
 ```
 
-Repeat with `vamp new plain --static --hemocortex --no-wasm`. When updating
+The browser test needs matching Chromium and ChromeDriver executables.
+Repeat the factory check with `vamp new plain --static --hemocortex --no-wasm`. From each
+generated app, run the extracted `vamp seo audit --json`. Before configuring
+an origin, expect three public pages, no unchecked routes and three
+`seo.canonical` findings. Also check that `vamp new example --yes --no-seo`
+omits the SEO package and adapter. When updating
 the release pins, review the changes to the dependencies and source files
 before updating the expected fingerprints in the CLI and its test.
 
@@ -73,7 +80,7 @@ updater performs both checks before installation.
 
 ```sh
 mkdir extracted
-tar -xf tmp/vamp-0.0.12-linux-x64.tar -C extracted
+tar -xf tmp/vamp-0.0.13-linux-x64.tar -C extracted
 extracted/bin/vamp install
 vamp version
 vamp docs db studio

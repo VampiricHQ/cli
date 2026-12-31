@@ -243,7 +243,7 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
             }
             for number in numbers {
                 for api_only in modes {
-                    candidates.push(RenderContext { api_only, extend_controller: ctx.extend_controller, app: ctx.app.clone(), number: number.clone(),
+                    candidates.push(RenderContext { api_only, extend_controller: ctx.extend_controller, app: ctx.app.clone(), number: number.clone(), reader_seo: ctx.reader_seo,
                         behavior_forms: generator == "generate scaffold" && prior.template >= 14,
                         install_queue: generator == "generate storage" && installs_queue(prior), shared: ctx.shared, reader_heading: ctx.reader_heading.clone() })
                     // Existing apps can predate the shared display registration. Only the
@@ -258,7 +258,8 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
             }
             for candidate in candidates {
                 let proposals = render(resource, candidate).clone()
-                let batch = Batch { name: generator.clone(), resource: resource.clone(), migration: prior.migration, proposals, reader_template: selected.clone() }
+                let batch = Batch { name: generator.clone(), resource: resource.clone(), migration: prior.migration,
+                    proposals, reader_template: selected.clone(), reader_seo: candidate.reader_seo }
                 if !batch.proposals.is_empty() && receipt_for(batch) == prior { return batch }
             }
             fail invalid

@@ -1,0 +1,66 @@
+namespace vamp
+
+test "lighthouse accepts selected local paths or an explicit running site and validates budgets" {
+    let help = immediate(["help", "lighthouse"])
+    assert help.body.ok && !help.body.data.commands[0].mutating
+    let .Lighthouse(all) = dispatch(["lighthouse"]).action else { fail std.NotFound {} }
+    assert all.device == "both" && all.paths.is_empty() && all.runs == 1
+    let cmd = dispatch(["lighthouse", "/", "/stories/1", "/", "--device", "mobile", "--runs", "3",
+                        "--max-fcp-ms", "1200", "--max-lcp-ms", "3000", "--json"])
+    let .Lighthouse(local) = cmd.action else { fail std.NotFound {} }
+    assert cmd.json && local.device == "mobile" && local.runs == 3 && local.paths == ["/", "/stories/1"]
+    assert local.max_fcp_ms == .Some(1200) && local.max_lcp_ms == .Some(3000)
+    let .Lighthouse(live) = dispatch(["lighthouse", "--origin", "https://LAKE.test/"]).action else { fail std.NotFound {} }
+    assert live.origin == .Some("https://lake.test") && live.paths == ["/"]
+    assert lighthouse_origin("http://127.0.0.1:8000") == .Some("http://127.0.0.1:8000")
+    for url in ["file:///page", "http://a@site.test", "https://site.test/x", "https://a/?secret",
+                "https://a/#mark", "https://x:0", "https://a\\x", "https://", "http://A B"] {
+        assert lighthouse_origin(url) is .None
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["lighthouse", "--device", "tablet"], ["lighthouse", "--runs", "2"],
+        ["lighthouse", "--max-fcp-ms", "0"], ["lighthouse", "--max-lcp-ms", "0"],
+        ["lighthouse", "--origin", "https://a.test", "--feed", "stories.json"],
+        ["lighthouse", "--feed", "stories.json", "--database", "sample.hcx"],
+        ["lighthouse", "//other.test"], ["lighthouse", "/x?q=y"], ["lighthouse", "/page/{id}"],
+    ]
+    for args in invalid { assert !immediate(args).body.ok }
+}
+
+test "lighthouse selects unique explicit paths or reports all discovered pages and unresolved patterns" {
+    let options = cli.parse<LighthouseOptions>([])?
+    let documents: Vec<SeoDocument> = [.{ path: "/posts/{id}", issue: "No public link" }, .{ path: "/", markup: "private" }]
+    let all = lighthouse_targets(options, documents)?
+    assert all.len() == 2 && all[0].path == "/" && all[0].markup.is_empty() && !all[1].issue.is_empty()
+    assert (try lighthouse_targets(options, [])) is .Err(_)
+    for i in 0..51 { options.paths.push("/$i") }
+    assert (try lighthouse_targets(options, documents)) is .Err(_)
+    options.paths = ["/posts/42"]
+    let selected = lighthouse_targets(options, documents)?
+    assert selected.len() == 1 && selected[0].path == "/posts/42"
+}
+
+test "lighthouse computes each median separately and distinguishes missing samples from zero" {
+    let samples: Vec<LighthouseMetrics> = [
+        .{ ttfb_ms: .Some(10), fcp_ms: .Some(500), lcp_ms: .Some(750), transfer_bytes: .Some(0) },
+        .{ ttfb_ms: .Some(14), fcp_ms: .Some(100), transfer_bytes: .Some(0) },
+        .{ ttfb_ms: .Some(9), fcp_ms: .Some(200), lcp_ms: .Some(300), transfer_bytes: .Some(300) },
+    ]
+    let metrics = lighthouse_medians(samples)
+    assert metrics.ttfb_ms == .Some(10) && metrics.fcp_ms == .Some(200)
+    assert metrics.lcp_ms is .None && metrics.transfer_bytes == .Some(0)
+    let clean = LighthouseReport { runs: 3, max_fcp_ms: .Some(200) }
+    lighthouse_record(mut clean, .{ path: "/", device: "desktop", metrics: .Some(metrics.clone()) })
+    let passing = lighthouse_reply(move clean)
+    assert passing.body.ok && render(passing).contains("median of 3")
+    let report = LighthouseReport { runs: 3, max_fcp_ms: .Some(100), max_lcp_ms: .Some(400) }
+    lighthouse_record(mut report, .{ path: "/", device: "mobile", metrics: .Some(metrics) })
+    lighthouse_record(mut report, .{ path: "/missing", device: "desktop", issues: ["HTTP 404"] })
+    assert report.measured == 1 && report.failed == 1 && report.over_budget == 1 && report.pages[0].issues.len() == 2
+    let result = lighthouse_reply(move report)
+    let human = render(result)
+    assert !result.body.ok && exit_code(result.status) == 1 && human.contains("Mobile (emulated)")
+    assert human.contains("FCP 200ms") && human.contains("LCP —") && human.contains("HTTP 404")
+    result.json = true
+    assert render(result).contains("\"fcp_ms\":200") && render(result).contains("\"over_budget\":1")
+}

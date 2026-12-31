@@ -65,6 +65,8 @@ priv struct Data {
     @std.Json(omit_empty) incomplete: Option<bool> = .None
     @std.Json(omit_empty) truncated: Option<u64> = .None
     @std.Json(omit_empty) stats: Option<AppStats> = .None
+    @std.Json(omit_empty) audit: Option<SeoAudit> = .None
+    @std.Json(omit_empty) lighthouse: Option<LighthouseReport> = .None
     @std.Json(omit_empty) api: Option<vamp_web.ApiSchema> = .None
     @std.Json(omit_empty) focus: Option<Focus> = .None
     @std.Json(omit_empty) impact: Option<Impact> = .None
@@ -137,6 +139,8 @@ priv fn render_terminal(reply: Reply, color: bool) -> str {
     }
     if !body.data.version.is_empty() { text.push("${tint(color, LILAC, "vamp")} ${tint(color, PINK, body.data.version)}\n") }
     if !body.data.summary.is_empty() { text.push("${body.data.summary}\n") }
+    if body.data.audit is .Some(audit) { text.push(render_seo(audit, color)) }
+    if body.data.lighthouse is .Some(report) { text.push(render_lighthouse(report, color)) }
     if body.ok && body.command == "new" && !body.next.is_empty() && body.next[0].starts_with("cd ") {
         text.push("\n${tint(color, LILAC, "Next steps")}\n")
         for step in body.next { text.push("  $step\n") }

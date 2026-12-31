@@ -2,6 +2,15 @@ namespace vamp
 
 priv const READER_OVERRIDE: str = "lib/templates/vamp/reader.index.json"
 priv const READER_DEFAULT: str = r#"{"version":1,"heading":"{{plural}}"}"#
+priv const READER_SEO: str = "app/pages/vamp_seo.blood"
+priv const READER_LAYOUT: str = "framework/vamp_web/view.blood"
+
+// Old adapters provided only extension_seo_head. Custom replacements can
+// implement seo_head without taking a dependency on a specific SEO package.
+priv fn supports_reader_seo(files: Snapshot) -> bool fails { Diagnostic } {
+    (original(files, READER_SEO)? ?? "").contains("fn seo_head(") &&
+        (original(files, READER_LAYOUT)? ?? "").contains("head: Option<html.Html>")
+}
 
 /// Component keys describe the pure renderer inputs. Only the list heading
 /// has an app-provided data format in the first revision.
@@ -54,7 +63,14 @@ priv fn reader_template(root: str, name: str, spec: ResourceSpec, mut ctx: Rende
     needs { std.sys.Fs } fails { Diagnostic } {
     if name != "generate view" && name != "generate scaffold" { return .None }
     let path = receipt_path(name, spec)?
-    let files = snapshot(root, [READER_OVERRIDE, path.clone()])?
+    let files = snapshot(root, [READER_OVERRIDE, path.clone(), READER_SEO, READER_LAYOUT])?
+    // Replay the original renderer, even if the app has changed providers.
+    let legacy = false
+    if original(files, path)? is .Some(raw) {
+        let prior = std.json.decode<Receipt>(raw) ?? fail plan_problem(path, "Review the invalid generation receipt")
+        ctx.reader_seo = prior.reader_seo ?? false
+        legacy = prior.reader_template is .None
+    } else { ctx.reader_seo = supports_reader_seo(files)? }
     let source = original(files, READER_OVERRIDE)?
     if !spec.key.is_empty() {
         if source is .Some { fail plan_problem(READER_OVERRIDE, "The reader.index template requires a single id") }
@@ -80,9 +96,6 @@ priv fn reader_template(root: str, name: str, spec: ResourceSpec, mut ctx: Rende
         .replace("{{singular}}", spec.names.singular).replace("{{plural}}", spec.names.plural)
     // Old bundled receipts predate this optional field. Retain their exact
     // wire shape on replay and destroy, without adopting an app override.
-    if source is .None && original(files, path)? is .Some(raw) {
-        let prior = std.json.decode<Receipt>(raw) ?? fail plan_problem(path, "Review the invalid generation receipt")
-        if prior.reader_template is .None { return .None }
-    }
+    if source is .None && legacy { return .None }
     .Some(template_use(source)?)
 }

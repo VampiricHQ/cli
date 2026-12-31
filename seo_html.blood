@@ -1,0 +1,275 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+priv struct SeoFinding { code: str, message: str }
+
+priv struct SeoElement {
+    name: str = ""
+    attrs: Map<str, str> = Map.new()
+    parent: u64 = 0
+    label: u64 = 0
+    hidden: bool = false
+    in_head: bool = false
+    text: bool = false
+    title: str = ""
+}
+
+priv fn SeoElement.attr(tag: SeoElement, key: str) -> str {
+    tag.attrs.get(key) ?? ""
+}
+
+priv fn seo_space(source: str, mut i: u64) {
+    while i < source.len() && std.text.is_ascii_space(source.byte(i)) { i += 1 }
+}
+
+// The opening '<' has already been consumed. Respect quoted '>' and the
+// difference between an absent attribute and an explicitly empty one.
+priv fn seo_tag(source: str, mut i: u64) -> Option<SeoElement> {
+    let start = i
+    if i < source.len() && source.byte(i) == '/' { i += 1 }
+    if i >= source.len() || !std.text.is_ascii_alpha(source.byte(i)) { return .None }
+    while i < source.len() && !std.text.is_ascii_space(source.byte(i)) &&
+        source.byte(i) != '>' && source.byte(i) != '/' { i += 1 }
+    let tag = SeoElement { name: source[start..i].clone().ascii_lower_str() }
+    while i < source.len() {
+        seo_space(source, mut i)
+        if i == source.len() { break }
+        if source.byte(i) == '>' { i += 1; return .Some(tag) }
+        if source.byte(i) == '/' || source.byte(i) == '=' { i += 1; continue }
+        let first = i
+        while i < source.len() && !std.text.is_ascii_space(source.byte(i)) &&
+            source.byte(i) != '=' && source.byte(i) != '>' && source.byte(i) != '/' { i += 1 }
+        let key = source[first..i].clone().ascii_lower_str()
+        seo_space(source, mut i)
+        let value = ""
+        if i < source.len() && source.byte(i) == '=' {
+            i += 1
+            seo_space(source, mut i)
+            if i == source.len() { break }
+            let quote = source.byte(i)
+            if quote == '"' || quote == '\'' {
+                i += 1
+                let from = i
+                while i < source.len() && source.byte(i) != quote { i += 1 }
+                if i == source.len() { break }
+                value = source[from..i].trim()
+                i += 1
+            } else {
+                let from = i
+                while i < source.len() && !std.text.is_ascii_space(source.byte(i)) && source.byte(i) != '>' { i += 1 }
+                value = source[from..i].trim()
+            }
+        }
+        // Discard unrelated content such as inline styles and image data.
+        match key {
+            "alt" | "aria-hidden" | "aria-label" | "aria-labelledby" | "aria-level" | "content" |
+            "for" | "hidden" | "href" | "id" | "lang" | "name" | "rel" | "role" | "title" |
+            "type" | "value" => if !tag.attrs.contains(key) { tag.attrs.insert(move key, move value) },
+            _ => {},
+        }
+    }
+    .None
+}
+
+priv fn seo_void(name: str) -> bool {
+    match name {
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" |
+        "meta" | "param" | "source" | "track" | "wbr" => true,
+        _ => false,
+    }
+}
+
+priv fn seo_raw_end(source: str, name: str, start: u64) -> u64 {
+    let marker = "</$name"
+    let i = start
+    while i < source.len() {
+        let pos = source.find_fold_from(marker, i) ?? break
+        i = pos + marker.len()
+        if i < source.len() && (source.byte(i) == '>' || std.text.is_ascii_space(source.byte(i))) { return pos }
+    }
+    source.len()
+}
+
+// Read original response HTML only. Keep parent indices so descendant text,
+// implicit labels and hidden subtrees work without serializing a DOM.
+priv fn seo_elements(source: str) -> Vec<SeoElement> {
+    let nodes: Vec<SeoElement> = [SeoElement {}]
+    let parent = 0u64
+    let head = true
+    let templates = 0u64
+    let i = 0u64
+    while i < source.len() {
+        let pos = source.find_from("<", i) ?? source.len()
+        if templates == 0 && i < pos && !source[i..pos].trim().is_empty() { nodes[parent].text = true }
+        if pos == source.len() { break }
+        i = pos + 1
+        if source[pos..source.len()].starts_with("<!--") {
+            i = (source.find_from("-->", i) ?? break) + 3
+            continue
+        }
+        let tag = seo_tag(source, mut i) ?? continue
+        if tag.name == "template" { templates += 1; continue }
+        if tag.name == "/template" {
+            if templates > 0 { templates -= 1 }
+            continue
+        }
+        if tag.name == "script" || tag.name == "style" || tag.name == "title" || tag.name == "textarea" {
+            let end = seo_raw_end(source, tag.name, i)
+            if tag.name == "title" {
+                tag.title = std.text.join(source[i..end].split_whitespace(), " ")
+                tag.text = !tag.title.is_empty()
+            }
+            i = if end == source.len() { end } else { (source.find_from(">", end) ?? break) + 1 }
+            if tag.name != "title" && tag.name != "textarea" { continue }
+        }
+        if templates > 0 { continue }
+        // Both head and body tags can be omitted in HTML.
+        match tag.name {
+            "html" | "head" | "base" | "meta" | "title" | "link" | "noscript" | "/noscript" => {},
+            _ => { head = false },
+        }
+        if (try tag.name.strip_prefix("/")) is .Ok(name) {
+            while parent != 0 {
+                let matches = nodes[parent].name == name
+                parent = nodes[parent].parent
+                if matches { break }
+            }
+            continue
+        }
+        tag.in_head = head
+        tag.parent = parent
+        tag.hidden = nodes[parent].hidden || tag.attrs.contains("hidden") || tag.attr("aria-hidden").ascii_lower_str() == "true"
+        tag.label = if nodes[parent].name == "label" && !nodes[parent].attrs.contains("for") { parent } else { nodes[parent].label }
+        if !seo_void(tag.name) && tag.name != "title" && tag.name != "textarea" { parent = nodes.len() }
+        nodes.push(move tag)
+    }
+    let cursor = nodes.len()
+    while cursor > 1 {
+        cursor -= 1
+        let tag = nodes[cursor]
+        if !tag.hidden && tag.name != "select" && (tag.text || !tag.attr("aria-label").is_empty() ||
+            (tag.name == "img" && !tag.attr("alt").is_empty())) {
+            nodes[tag.parent].text = true
+        }
+    }
+    nodes
+}
+
+priv fn seo_html_links(source: str) -> Vec<str> {
+    let links: Vec<str> = []
+    for tag in seo_elements(source) {
+        if tag.name == "a" && tag.attrs.contains("href") { links.push(tag.attr("href")) }
+    }
+    links
+}
+
+priv fn seo_canonical(href: str) -> bool {
+    let url = std.url.parse(href) ?? return false
+    url.scheme == "https" && !url.host.is_empty() && url.userinfo.is_empty() && url.fragment is .None &&
+        !url.host.ends_with(".example") && url.host != "example.com" && !url.host.ends_with(".example.com")
+}
+
+priv fn seo_has_name(tag: SeoElement, named: Set<str>) -> bool {
+    if !tag.attr("aria-label").is_empty() || !tag.attr("title").is_empty() { return true }
+    for id in tag.attr("aria-labelledby").split_whitespace() {
+        if named.contains(id) { return true }
+    }
+    false
+}
+
+priv fn seo_html_findings(source: str, path: str, mut titles_by_text: Map<str, str>) -> Vec<SeoFinding> {
+    let tags = seo_elements(source)
+    let labels = Set.new<str>()
+    let named = Set.new<str>()
+    let language = false
+    let viewport = false
+    let noindex = false
+    let titles = 0u64
+    let title = ""
+    let descriptions = 0u64
+    let description = false
+    let canonicals = 0u64
+    let canonical = false
+    for tag in tags {
+        if tag.text && tag.attrs.contains("id") { let _ = named.insert(tag.attr("id")) }
+        if tag.name == "label" && tag.text && !tag.attr("for").is_empty() { let _ = labels.insert(tag.attr("for")) }
+        if tag.name == "html" { language = !tag.attr("lang").is_empty() }
+        if !tag.in_head { continue }
+        if tag.name == "title" {
+            titles += 1
+            title = tag.title.clone()
+        } else if tag.name == "meta" {
+            let content = tag.attr("content")
+            match tag.attr("name").ascii_lower_str() {
+                "description" => { descriptions += 1; description = !content.is_empty() },
+                "viewport" => {
+                    let directives = std.text.join(content.ascii_lower_str().split_whitespace(), "").split(",")
+                    viewport = directives.contains("width=device-width") && !directives.contains("user-scalable=no") && !directives.contains("user-scalable=0")
+                },
+                "robots" => {
+                    let directives = content.ascii_lower_str().replace(",", " ").split_whitespace()
+                    if directives.contains("noindex") || directives.contains("none") { noindex = true }
+                },
+                _ => {},
+            }
+        } else if tag.name == "link" && tag.attr("rel").ascii_lower_str().split_whitespace().contains("canonical") {
+            canonicals += 1
+            canonical = seo_canonical(tag.attr("href"))
+        }
+    }
+
+    let main = false
+    let heading = false
+    let alt = false
+    let control = false
+    let link = false
+    let button = false
+    for tag in tags {
+        if tag.hidden { continue }
+        let role = tag.attr("role").ascii_lower_str()
+        if tag.name == "main" || role == "main" { main = true }
+        if (tag.name == "h1" || (role == "heading" && tag.attr("aria-level") == "1")) &&
+            (tag.text || seo_has_name(tag, named)) { heading = true }
+        if tag.name == "img" && !tag.attrs.contains("alt") { alt = true }
+        if ((tag.name == "a" && tag.attrs.contains("href")) || role == "link") && !tag.text && !seo_has_name(tag, named) { link = true }
+        if (tag.name == "button" || role == "button") && !tag.text && !seo_has_name(tag, named) { button = true }
+        if tag.name == "input" || tag.name == "textarea" || tag.name == "select" {
+            if tag.name == "input" {
+                let kind = tag.attr("type").ascii_lower_str()
+                if kind == "hidden" || kind == "submit" || kind == "reset" { continue }
+                if kind == "image" { if tag.attr("alt").is_empty() { alt = true }; continue }
+                if kind == "button" {
+                    if tag.attr("value").is_empty() && !seo_has_name(tag, named) { button = true }
+                    continue
+                }
+            }
+            if !seo_has_name(tag, named) && !labels.contains(tag.attr("id")) &&
+                (tag.label == 0 || !tags[tag.label].text) { control = true }
+        }
+    }
+
+    let findings: Vec<SeoFinding> = []
+    if titles != 1 || title.is_empty() {
+        findings.push(.{ code: "seo.title", message: "Write one descriptive, nonempty <title> in <head>." })
+    } else if !noindex {
+        let key = title.ascii_lower_str()
+        if titles_by_text.lookup(key) is .Some(previous) {
+            findings.push(.{ code: "seo.duplicate-title", message: "Give this page a distinct title. It shares one with $previous." })
+        } else { titles_by_text.insert(move key, path.clone()) }
+    }
+    if !noindex && (descriptions != 1 || !description) {
+        findings.push(.{ code: "seo.description", message: "Summarize this page in one <meta name=\"description\"> with nonempty content." })
+    }
+    if !noindex && (canonicals != 1 || !canonical) {
+        findings.push(.{ code: "seo.canonical", message: "Configure the public HTTPS origin in app/pages/vamp_seo.blood or your renderer and emit one absolute canonical link in <head>." })
+    }
+    if !language { findings.push(.{ code: "a11y.lang", message: "Set lang on <html> to the page's language." }) }
+    if !viewport { findings.push(.{ code: "a11y.viewport", message: "Add a viewport meta tag with width=device-width and allow zoom." }) }
+    if !main { findings.push(.{ code: "a11y.main", message: "Wrap the primary content in <main> or use role=\"main\"." }) }
+    if !heading { findings.push(.{ code: "a11y.h1", message: "Give this page a visible, descriptive <h1>." }) }
+    if alt { findings.push(.{ code: "a11y.img-alt", message: "Describe informative images and image buttons with alt. Use alt=\"\" on decorative images." }) }
+    if control { findings.push(.{ code: "a11y.label", message: "Associate each form control with a <label>, aria-label or aria-labelledby." }) }
+    if link { findings.push(.{ code: "a11y.link", message: "Give each link descriptive text, a named image or an accessible label." }) }
+    if button { findings.push(.{ code: "a11y.button", message: "Give each button text or an accessible label describing its action." }) }
+    findings
+}
