@@ -15,6 +15,7 @@ priv fn extension_catalog() -> Vec<Extension> {
     let warning = "Use http.Client.Stub for evaluation. Blood 0.0.24 TLS and crypto are pre-alpha."
     [
         Extension { name: "auth", version: "0.0.2", ffi: true, purpose: "Install Botan 3 before linking. Review native access. Verify bcrypt, TOTP and single-use backup codes through an app-owned Directory. Session routes stay disabled until configured." },
+        Extension { name: "oidc", ffi: true, caps: network.clone(), purpose: "Install Botan 3. Pin the issuer and RSA public key for a public OpenID Connect client. Store each vamp_oidc.Login server-side and consume it once for the same browser before finish_login. Map issuer and subject to a local actor. $warning" },
         Extension { name: "permissions", purpose: "Define allow and deny rules for each operation. Bind vamp_permissions.scope_for to the query before lookup. Check can again at mutation time." },
         Extension { name: "admin", purpose: "Register explicit resources and render scoped index, detail and mutation forms. Recheck the session, CSRF token, permission and version before writing. No routes open automatically." },
         Extension { name: "daisyui", purpose: "Render typed daisyUI fields, feedback and tables. Recompile app/assets/vamp.css with Tailwind and daisyUI before fingerprinting with vamp assets build." },

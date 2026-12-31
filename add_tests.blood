@@ -15,7 +15,7 @@ test "preview is offline, includes native access and produces a typed starter fo
     provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
         let app = previous_app(false)?
         let manifest = std.sys.Fs.read_text("/garden/package.blood")?
-        assert extension_catalog().len() == 22
+        assert extension_catalog().len() == 23
         for item in extension_catalog() {
             let reply = add_to(app, AddOptions { name: item.name.clone(), dry_run: true })
             std.r#test.assert_eq(render(reply), reply.body.ok, true)
@@ -24,7 +24,7 @@ test "preview is offline, includes native access and produces a typed starter fo
             let pin = if item.name == "hemocortex" { "80f44d0c6e953e8eaf6f032cc5328f6141d9adb7" } else { "v${item.version}" }
             assert text.contains("github:VampiricHQ/vamp_${item.name}@$pin")
             assert text.contains("package.lock") && text.contains(starter.path)
-            let native: Vec<str> = ["auth", "sqlite", "mysql", "mongodb"]
+            let native: Vec<str> = ["auth", "oidc", "sqlite", "mysql", "mongodb"]
             assert text.contains("--allow-ffi") == native.contains(item.name)
             if item.name == "image" {
                 assert text.contains("--caps Fs,Process")
