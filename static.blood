@@ -87,7 +87,7 @@ and `vamp server` to preview them. Remove `config/static.blood` to make
 `vamp build` produce the server executable and keep all pages and routes.
 "#
 
-priv fn bundled_static(name: str) -> Vec<Proposal> {
+priv fn bundled_static(name: str, publishing: bool = true) -> Vec<Proposal> {
     let files = bundled_app(name)
     for i in 0..files.len() {
         let path = files[i].path
@@ -99,6 +99,8 @@ priv fn bundled_static(name: str) -> Vec<Proposal> {
             files[i].content.push(SITE_TESTS)
         } else if path == "public/assets/vamp.css" || path == "app/assets/vamp.css" {
             files[i].content.push("\n${static_styles()}\n")
+        } else if !publishing {
+            continue
         } else if path == ".gitignore" {
             files[i].content.push("/dist/\n")
         } else if path == "README.md" {
@@ -193,6 +195,10 @@ priv fn site_inventory(root: str, prefix: str, mut inventory: SiteInventory)
 priv fn site_digest(root: str, mut inventory: SiteInventory) -> str needs { std.sys.Fs }
     fails { Diagnostic, std.sys.IoError } {
     site_inventory(root, "", mut inventory)?
+    inventory_digest(mut inventory)
+}
+
+priv fn inventory_digest(mut inventory: SiteInventory) -> str {
     inventory.entries.sort_by { a, b => a.path.cmp(b.path) }
     std.enc.hex_32(std.crypto.sha256(std.json.encode(inventory.entries)))
 }
@@ -201,13 +207,32 @@ priv fn site_digest(root: str, mut inventory: SiteInventory) -> str needs { std.
 /// unrelated dist/ or remove a locally edited file on a later build.
 priv fn publish_site(root: str, stage: str) -> Data needs { std.sys.Fs }
     fails { Diagnostic, std.sys.IoError } {
+    promote_site(root, stage, || Option.None)?
+}
+
+priv fn promote_site(root: str, stage: str, before_receipt: () -> Option<Diagnostic>) -> Data
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let site = "$stage/site"
     let output = "$root/dist"
     if !inspect_path(stage, "site/index.html", false)? {
         fail site_error(STATIC_EXPORTER, "The static exporter must write index.html at the site root.")
     }
     let inventory = SiteInventory {}
-    let digest = site_digest(site, mut inventory)?
+    site_inventory(site, "", mut inventory)?
+    let receipt = "tmp/static.sha256"
+    let owned = inspect_path(root, receipt, false)?
+    let previous = inspect_path(root, "dist", true)?
+    let report = "$root/tmp/static-report.json"
+    let reported = inspect_path(root, "tmp/static-report.json", false)?
+    let expected = if previous && owned { manifest_text("$root/$receipt")? } else { "" }
+    if previous {
+        let old = SiteInventory {}
+        if expected.is_empty() || expected != site_digest(output, mut old)? {
+            fail site_error("dist", "The output is untracked or edited. Move dist/ aside and rebuild.")
+        }
+    }
+    stage_report(stage, mut inventory)?
+    let digest = inventory_digest(mut inventory)
     let paths: Vec<str> = []
     if inventory.files <= 100 {
         for file in inventory.entries { if !file.path.ends_with("/") { paths.push("dist/${file.path}") } }
@@ -216,16 +241,9 @@ priv fn publish_site(root: str, stage: str) -> Data needs { std.sys.Fs }
     let total = if inventory.files == 1 { "1 file" } else { "${inventory.files} files" }
     let data = Data { summary: "Built $pages, $total in dist/",
                       count: .Some(inventory.pages), files: paths }
-    let receipt = "tmp/static.sha256"
-    let owned = inspect_path(root, receipt, false)?
-    let previous = inspect_path(root, "dist", true)?
-    if previous {
-        let old = SiteInventory {}
-        let expected = if owned { manifest_text("$root/$receipt")? } else { "" }
-        if expected.is_empty() || expected != site_digest(output, mut old)? {
-            fail site_error("dist", "The output is untracked or edited. Move dist/ aside and rebuild.")
-        }
-        if expected == digest { return data }
+    if previous && expected == digest {
+        std.sys.Fs.rename("$stage/report", report)?
+        return data
     }
     exclusive("$stage/digest", digest)?
     if previous { std.sys.Fs.exchange(site, output)? } else { std.sys.Fs.rename(site, output)? }
@@ -233,6 +251,13 @@ priv fn publish_site(root: str, stage: str) -> Data needs { std.sys.Fs }
         if previous { let _ = try std.sys.Fs.exchange(site, output) }
         else { let _ = try std.sys.Fs.rename(output, site) }
     }
+    if reported { std.sys.Fs.exchange("$stage/report", report)? }
+    else { std.sys.Fs.rename("$stage/report", report)? }
+    errdefer {
+        if reported { let _ = try std.sys.Fs.exchange("$stage/report", report) }
+        else { let _ = try std.sys.Fs.rename(report, "$stage/report") }
+    }
+    if before_receipt() is .Some(interruption) { fail interruption }
     std.sys.Fs.rename("$stage/digest", "$root/$receipt")?
     data
 }
@@ -274,6 +299,13 @@ priv fn exporter_arguments(app: Project, executable: str, frozen: bool, reusable
     ["build", app.entry.clone(), "-o", executable.clone(), "--release", "--opt", level, "--slot", slot.clone(), "--frozen"]
 }
 
+// Neither renderer should report private story data or child output.
+priv fn feed_error(root: str, path: str) -> Diagnostic {
+    let problem = site_error(std.path.relative(root, path), "Could not render the JSON feed.")
+    problem.hint = .Some("Check Boolean published flags, unique slugs, titles, bodies and referenced images. Use up to 8 unique lowercase slug tags per published story.")
+    problem
+}
+
 // Generated from the same Blood views, migration registry and data readers
 // as the standalone app. Always read the current source into a fresh stage.
 priv fn render_publication(app: Project, site: str, database: Option<str>, feed: Option<str>, browser: bool)
@@ -281,7 +313,7 @@ priv fn render_publication(app: Project, site: str, database: Option<str>, feed:
     let publication = vamp_publication.Publication { out: site.clone(), root: app.root.clone(), name: app.name.clone(), browser }
     if feed is .Some(path) {
         vamp_publication.publish_feed(publication, path)
-            ?? fail site_error(path, "Check the story fields, unique slugs, theme and referenced images.")
+            ?? fail feed_error(app.root, path)
         return
     }
     let path = database ?? "${app.root}/storage/databases/development.hcx"
@@ -342,9 +374,11 @@ priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: O
     } else if directory {
         // Existing Blood sites can emit binary assets and large documents
         // directly. They share the starter's validation and publication.
+        if config.lines().contains("// vamp:rebuild v1") { prepare_rebuild(app, stage, executable)? }
         let render = site_command(app.root, executable, "$stage/site", database, feed)
         render.timeout_ns = 600_000_000_000
         if ToolRunner.run(render)?.status != 0 {
+            if feed is .Some(path) { fail feed_error(app.root, path) }
             fail site_error(STATIC_EXPORTER, "The static directory exporter failed. Check the site entry point.")
         }
     } else { render_site_pages(app, executable, stage, database, cache)? }
@@ -414,9 +448,18 @@ priv fn render_site_pages(app: Project, executable: str, stage: str, database: O
     exclusive("$assets/manifest.json", "${std.json.encode(manifest)}\n")?
     stage_browser_loader(app.root, assets, manifest)?
     let css = manifest.url("vamp.css") ?? fail asset_problem(ASSET_DECLARATION, "Missing vamp.css")
-    let rendered = ToolRunner.run(site_command(app.root, executable, css, database))?
+    let render = site_command(app.root, executable, css, database)
+    let islands = stage_islands(app, assets)?
+    if islands is .Some(links) { render.args.push(links.json()) }
+    let rendered = ToolRunner.run(render)?
     let invalid = site_error(STATIC_EXPORTER, "Could not render static pages. Check site_pages and render_site_page.")
     if rendered.status != 0 { fail invalid }
-    let pages = std.json.decode<Vec<SiteDocument>>(rendered.stdout) ?? fail invalid
-    write_site_pages("$stage/site", pages)?
+    if islands is .Some {
+        let output = std.json.decode<IslandExport>(rendered.stdout) ?? fail invalid
+        write_site_pages("$stage/site", output.documents)?
+        exclusive("$stage/publication.json", std.json.encode(output.plan))?
+    } else {
+        let pages = std.json.decode<Vec<SiteDocument>>(rendered.stdout) ?? fail invalid
+        write_site_pages("$stage/site", pages)?
+    }
 }

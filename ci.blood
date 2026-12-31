@@ -17,10 +17,37 @@ priv struct CiReport {
     @std.Json(omit_empty) stopped_at: str = ""
 }
 
+priv fn valid_test_env(name: str) -> bool {
+    let suffix = name.strip_prefix("VAMP_TEST_") ?? return false
+    if suffix.is_empty() { return false }
+    for i in 0..suffix.len() {
+        let b = suffix.byte(i)
+        if b != '_' && !(b >= 'A' && b <= 'Z') && !std.text.is_ascii_digit(b) { return false }
+    }
+    true
+}
+
+// Keep the provider out of parsed commands, probes, arguments and reports.
+// Resolve only the single requested name, immediately before test selection.
+priv struct TestProvider { binding: str }
+
+priv fn test_provider(options: TestOptions) -> Option<TestProvider> needs { std.sys.Env } fails { Diagnostic } {
+    let .Some(name) = options.test_env else { return .None }
+    if options.list || !valid_test_env(name) {
+        fail Diagnostic { code: "VAMP_TEST_ENV", message: "Choose one VAMP_TEST_ name for a test run." }
+    }
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() {
+        fail Diagnostic { code: "VAMP_TEST_ENV", message: "Set $name to a nonempty value before running tests." }
+    }
+    .Some(TestProvider { binding: "$name=$value" })
+}
+
 /// Blood assigns private per-case TMPDIRs and isolates the host-effectful cases.
 /// Remove ambient connection settings at the command boundary. Generated
 /// request tests use a fresh SQLite Memory provider for each case.
-priv fn test_command(app: Project, args: Vec<str>, workers: u64, frozen: bool) -> std.sys.Command needs { std.sys.Env } {
+priv fn test_command(app: Project, args: Vec<str>, workers: u64, frozen: bool, provider: Option<TestProvider> = .None)
+    -> std.sys.Command needs { std.sys.Env } {
     let argv: Vec<str> = ["--json"]
     for arg in args { argv.push(arg.clone()) }
     if frozen { argv.push("--frozen") }
@@ -31,7 +58,13 @@ priv fn test_command(app: Project, args: Vec<str>, workers: u64, frozen: bool) -
         env.push(entry.clone())
     }
     if workers > 0 { env.push("BLOOD_JOBS=$workers") }
-    if frozen || workers > 0 { env.push("BLOOD_NO_VERDICT_CACHE=1") }
+    let supplied = !frozen && !args.contains("--list") && provider is .Some
+    if supplied && provider is .Some(item) {
+        env.push(item.binding.clone())
+        // A cold compile and all browser cases share this one process budget.
+        if item.binding.starts_with("VAMP_TEST_BROWSER_BIN=") { command.timeout_ns = 1_800_000_000_000 }
+    }
+    if frozen || workers > 0 || supplied { env.push("BLOOD_NO_VERDICT_CACHE=1") }
     command.env = .Some(env)
     if frozen && command.timeout_ns < 300_000_000_000 { command.timeout_ns = 300_000_000_000 }
     command

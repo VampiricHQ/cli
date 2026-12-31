@@ -1,0 +1,122 @@
+namespace vamp
+
+test "an island starter registers two portable declarations and keeps plain pages host-free" {
+    provide { std.sys.MemFs } {
+        local_fixture()?
+        for site in [false, true] {
+            let root = if site { "/static" } else { "/server" }
+            let request = NewRequest { app: "notes", local: "/source/web", static: site, islands: true, dry_run: true }
+            let files = app_sources("/work", request)?
+            for file in files {
+                let path = "$root/${file.path}"
+                std.sys.Fs.make_dir_all(std.path.parent(path) ?? root)?
+                std.sys.write_text(path, file.content)?
+                assert !file.path.ends_with(".js") && !file.path.ends_with(".wasm")
+            }
+            let bindings = island_bindings(root)?
+            assert bindings.len() == 2 && behavior_bindings(root)?.is_empty()
+            assert bindings[0].binding.name == "archive_filter" && bindings[1].binding.name == "compact"
+            assert std.sys.Fs.exists("$root/config/static.blood")? == site
+            for path in ["README.md", "AGENTS.md", ".agents/skills/vamp-app/SKILL.md"] {
+                let guide = std.sys.Fs.read_text("$root/$path")?
+                assert guide.contains("VAMP_BLOOD_WEB")
+                assert guide.contains("## Build the static site") == site
+                if !site { assert guide.contains("Package the server") && !guide.contains("Remove `config/static.blood`") }
+            }
+            assert !std.sys.Fs.read_text("$root/app/pages/pages.blood")?.contains("page.host(")
+            assert std.sys.Fs.read_text("$root/app/pages/archive.blood")?.contains("page.host(")
+            assert std.sys.Fs.read_text("$root/config/routes.blood")?.contains("config.assets.islands")
+        }
+    }
+}
+
+// A minimal, valid zero-import module with the runtime's five exports and
+// all five DOM entry points. Include a real i64 handle in each signature.
+priv fn dom_sample(extra: Vec<u8> = [], event_index: u8 = 7, notify: u8 = 0) -> Vec<u8> {
+    let module: Vec<u8> = [0, 97, 115, 109, 1, 0, 0, 0]
+    abi_section(mut module, 1, [9, 96, 0, 0, 96, 2, 127, 127, 1, 127,
+        96, 2, 127, 127, 0, 96, 0, 1, 127, 96, 4, 127, 127, 127, 127, 1, 126,
+        96, 3, 126, 127, 127, 1, 127, 96, 6, 126, 127, 127, 127, 127, 127, 1, 127, 96, 1, 126, 0,
+        96, 7, 126, 127, 127, 127, 127, 127, 127, 1, 127])
+    module.append_copy(extra)
+    abi_section(mut module, 3, [10, 0, 1, 2, 3, 4, 5, 5, 6, 7, 8])
+    abi_section(mut module, 5, [1, 0, 17])
+    let exports: Vec<u8> = [if notify == 0 { 10 } else { 11 }]
+    abi_export(mut exports, "memory", 2, 0)
+    abi_export(mut exports, "__wasm_call_ctors", 0, 0)
+    abi_export(mut exports, "blood_alloc", 0, 1)
+    abi_export(mut exports, "blood_free", 0, 2)
+    abi_export(mut exports, "__blood_last_trap_ptr", 0, 3)
+    abi_export(mut exports, "bw_open_entry", 0, 4)
+    abi_export(mut exports, "bw_mount", 0, 5)
+    abi_export(mut exports, "bw_resume", 0, 6)
+    abi_export(mut exports, "bw_event", 0, event_index)
+    abi_export(mut exports, "bw_close", 0, 8)
+    if notify != 0 { abi_export(mut exports, "bw_notify", 0, notify) }
+    module.push(7)
+    module.push((exports.len() % 128 + 128).to_u8())
+    module.push((exports.len() / 128).to_u8())
+    module.append_copy(exports)
+    abi_section(mut module, 10, [10, 2, 0, 11, 4, 0, 65, 1, 11, 2, 0, 11,
+        4, 0, 65, 1, 11, 4, 0, 66, 1, 11, 4, 0, 65, 1, 11,
+        4, 0, 65, 1, 11, 4, 0, 65, 1, 11, 2, 0, 11, 4, 0, 65, 1, 11])
+    module
+}
+
+test "only isolated DOM modules with exact runtime and event signatures can own island assets" {
+    let fixture = dom_sample()
+    assert island_abi(fixture) && !client_abi(fixture)
+    assert !island_abi(abi_sample(AbiSample {}))
+    assert !island_abi(dom_sample([2, 1, 0]))
+    assert !island_abi(dom_sample([8, 1, 0]))
+    assert !island_abi(dom_sample([], 6))
+    assert island_abi(dom_sample([], 7, 9))
+    assert !island_abi(dom_sample([], 7, 7))
+    for i in 0..fixture.len() { assert !island_abi(fixture.slice(0, i)) }
+}
+
+test "the combined island budget counts shared gzip per logical name and shared modules once" {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
+        asset_fixture()?
+        let bindings: Vec<vamp_web.IslandBinding> = []
+        let modules: Vec<vamp_web.IslandModule> = []
+        for key in ["search", "filter"] {
+            bindings.push(vamp_web.IslandBinding { name: key.clone(), module: key.clone(),
+                owner_view: "app/pages/books.blood", source: "query", output: "results", event: .Input })
+            modules.push(vamp_web.IslandModule { name: key.clone(), bytes: dom_sample() })
+        }
+        let plan = vamp_web.plan_islands(bindings, modules, island_abi)?
+        assert plan.files().len() == 1 && plan.bytes() == dom_sample().len()
+        let host = 41_106u64
+        let css = std.text.repeat(".reader{color:navy}", 80)
+        let gzip = std.compress.gzip.compress_level(std.bytes.of_str(css), 6).len()
+        let room = vamp_web.MAX_BUNDLE_BYTES - host - plan.bytes() - 2 * (css.len() + gzip)
+        let size = (room - 1) / 4
+        let tail = room - 4 * size
+        std.sys.Fs.make_dir_all("/app/framework/vamp_server")?
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.write_text("/app/$ENCODING_RUNTIME", ASSET_REQUEST)?
+        std.sys.write_text("/app/config/routes.blood", "vamp_server.asset_request(")?
+        std.sys.write_text("/app/app/assets/encodings.json", "[\"gzip\"]")?
+        std.sys.write_text("/app/public/assets/vamp.css", css)?
+        std.sys.write_text("/app/app/assets/alias.css", css)?
+        std.sys.write_text("/app/$ASSET_DECLARATION",
+            r#"["vamp.css","alias.css","a.png","b.png","c.png","d.png","tail.png"]"#)?
+        for name in ["a", "b", "c", "d"] {
+            std.sys.write_text("/app/app/assets/$name.png", std.text.repeat("x", size))?
+        }
+        std.sys.write_text("/app/app/assets/tail.png", std.text.repeat("t", tail))?
+        let files: Vec<ReleaseFile> = []
+        let _ = package_assets("/app", "/release", mut files)?
+        check_island_budget(.Release("/release"), host, plan)?
+        let excess: Option<()> = try check_island_budget(.Release("/release"), host + 1, plan)
+        assert excess is .None
+
+        // Development loads the source names, ignoring the release's gzip entries.
+        std.sys.write_text("/app/app/assets/tail.png", std.text.repeat("t", tail + 2 * gzip))?
+        check_island_budget(.Development("/app"), host, plan)?
+        std.sys.write_text("/app/app/assets/tail.png", std.text.repeat("t", tail + 2 * gzip + 1))?
+        let overflow: Option<()> = try check_island_budget(.Development("/app"), host, plan)
+        assert overflow is .None
+    }
+}

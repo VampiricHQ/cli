@@ -3,7 +3,7 @@ namespace vamp
 priv fn install_command() -> Command {
     Command { handler: .Install, info: CommandInfo {
         path: "install", usage: "vamp install",
-        description: "Install this verified bundle with Vampiric Studio in ~/.local/bin. Keep the previous launcher for rollback.",
+        description: "Install this verified bundle with Hemocortex Studio in ~/.local/bin. Keep the previous launcher for rollback.",
         examples: ["vamp install", "./bin/vamp install"], mutating: true,
     } }
 }
@@ -11,7 +11,7 @@ priv fn install_command() -> Command {
 priv fn install_local(source: str) -> Reply
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let version = vamp_web.version()
-    let missing = install_issue("Run ./bin/vamp install from an intact Linux x64 release with Vampiric Studio.")
+    let missing = install_issue("Run ./bin/vamp install from an intact Linux x64 release with Hemocortex Studio.")
     let archive: Option<Vec<u8>> = try vamp_distribution.repack(source, version)
     let bytes = archive ?? fail missing
     let home = std.sys.Env.var("HOME") ?? ""
@@ -28,14 +28,14 @@ priv fn install_local(source: str) -> Reply
         if actual.starts_with("$parent/.vamp-releases/$version-") && (try actual.strip_suffix("/bin/vamp")) is .Ok(root) {
             let current: Option<Vec<u8>> = try vamp_distribution.repack(root, version)
             if current is .Some(installed) && installed == bytes {
-                return success("install", Data { version, summary: "Vamp $version and Vampiric Studio are already installed at $path." })
+                return success("install", Data { version, summary: "Vamp $version and Hemocortex Studio are already installed at $path." })
             }
         }
     }
     let reply = install_archive(parent, prior, version, bytes, .None)?
     reply.body.command = "install"
     if reply.body.ok {
-        reply.body.data.summary.push("\nVampiric Studio is included. Run vamp db studio from your project.")
+        reply.body.data.summary.push("\nHemocortex Studio is included. Run vamp db studio from your project.")
         if (std.sys.which("vamp", .BinaryOnly) ?? "") != std.path.join(dir, "vamp") {
             reply.body.data.summary.push("\nPut $dir first on PATH to use this installation in your terminal.")
         }

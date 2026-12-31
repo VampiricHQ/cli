@@ -2,7 +2,7 @@
 
 Use the [Vamp CLI 0.0.17](README.md#install-for-your-user) and Blood
 0.0.24. Run `vamp new journal` and press Enter four times for the
-[Studio blog](#build-from-hemocortex) with Blood WebAssembly and daisyUI.
+[static blog starter](#build-from-hemocortex) with Blood WebAssembly and daisyUI.
 Use `vamp new journal --yes` for the same result in a script. For fixed
 pages written in Blood, choose **Pages in code** or run
 
@@ -30,8 +30,8 @@ and refresh to see changes. Press Ctrl+C to stop.
 
 ## Rebuild after a content edit
 
-The CLI includes a renderer built from the same Blood templates as the Studio
-starter. On a fresh checkout, `vamp build --release` can use it immediately for
+The CLI includes a renderer built from the same Blood templates as the static
+blog starter. On a fresh checkout, `vamp build --release` can use it immediately for
 the original HTML or WASM starter with daisyUI. It checks the project name,
 source paths and bytes, migrations, framework runtime, manifests and lockfile
 against the release. You can change the database, local JSON, media and compiled
@@ -49,7 +49,7 @@ every page and checks the output before replacing it. Deleting a post or
 returning it to draft takes effect on the next build. A manually edited
 `dist/` still stops publication.
 
-The unchanged Studio WASM starter includes its precompiled browser module.
+The unchanged WASM version of the static blog includes its precompiled browser module.
 The CLI runs `wasm-validate` and checks the module's imports and exports
 before publication. Editing the browser code or choosing a custom compiler
 uses the local WASM toolchain. A matching local build can reuse its checked
@@ -71,13 +71,13 @@ build settings. Disabling the Vamp cache leaves Blood's own caches available.
 
 ## Build from a local JSON feed
 
-The Studio starter supports a file as an alternative to an
-embedded database or live Studio connection. For example, save this array
+The static blog starter can read a file, an embedded database or a live
+Hemocortex Studio connection. For example, save this array
 as `content/posts.json` in the project.
 
 ```json
 [
-  {"slug":"violets","title":"Early violets","body":"The first flowers appeared today.","published":true},
+  {"slug":"violets","title":"Early violets","body":"The first flowers appeared today.","published":true,"tags":["garden","early-spring"]},
   {"slug":"maple","title":"Maple notes","body":"Awaiting photos.","published":false}
 ]
 ```
@@ -87,11 +87,26 @@ vamp build --release --feed content/posts.json
 ```
 
 Provide the entries oldest first. The home page and archive display the
-newest published stories first. Each entry needs a unique URL slug, title,
-body and explicit Boolean `published` field. Drafts never contribute images.
+newest published stories first. Give every entry an explicit Boolean
+`published` field. Published stories need a unique URL slug, title and body.
+The reader skips drafts before validating story fields or reading media.
 The feed is a project-relative file of up to 32 MiB. Keep it outside
 `dist/` and the build stage. Choose either `--feed` or `--database` per run.
 The feed reader never opens or modifies your database.
+
+An optional `summary` string supplies the text below a linked title on the
+home page and archive. The article uses it for the search description and
+keeps the full `body` on the page. Use one line of up to 320 Unicode code
+points. Omit the field or leave it empty to skip the list text and use the
+body for the description. Duplicate summary keys, control characters and
+line breaks in a published summary stop the build.
+
+The optional `tags` array accepts up to eight distinct strings. Each tag
+must contain 1–32 lowercase ASCII letters, digits or hyphens, with no
+leading or trailing hyphen. Tags appear in their supplied order beneath
+each linked title and on the story page, separated by ` · ` inside
+`<small class="post-tags">`. Omit `tags` or use `[]` to keep the
+untagged layout. An invalid published tag stops the build.
 
 For a cover, set `cover` to the lowercase SHA-256 digest of the image,
 `alt` to its description and `mime` to `image/png` (default), `image/jpeg`,
@@ -221,7 +236,7 @@ vamp build --release
 vamp db studio
 ```
 
-Edit the **posts** table. Keep a unique lowercase slug such as `first-frost`
+In Hemocortex Studio, edit the **posts** table. Keep a unique lowercase slug such as `first-frost`
 and check **published**. Upload a PNG, JPEG, WebP or still AVIF up to 512 KiB in
 **Assets**, choose it in **cover_id**, then set **cover_alt**.
 For an ordered gallery after the
@@ -296,3 +311,25 @@ Keep source files outside `dist/`. The CLI checks `tmp/static.sha256` before
 replacing a previous build. If the receipt is missing or files in `dist/`
 were edited, move the directory aside and rebuild. A failed renderer leaves
 the last published site in place.
+
+## Opt in to page reuse
+
+For a directory exporter that can enumerate every input, add
+`// vamp:rebuild v1` on its own line alongside `// vamp:static directory`
+in `config/static.blood`. Query the current public set on every build.
+Stage each current asset, populate a `vamp_web.PublicationPlan` with
+zero initial HTML sizes and give `vamp_web.rebuild_publication` one
+`Option<vamp_web.PageInputs>` per page in that same order. The render
+closure receives the page index only on a miss. Use an explicit stable
+value for an unused field. Pass `.None` for dependencies that cannot be
+tracked, which forces a complete render.
+
+The exporter writes `publication.json` and `rebuild.json` beside the
+fresh site tree. The CLI verifies the actual renderer binary, the selected
+Blood version and the previous output receipt before offering reuse.
+The private `tmp/static-report.json` records input fingerprints and
+per-page decisions under `rebuild.pages`. Never deploy that report.
+Unmarked directory exporters keep their full-render behavior. An edited
+release still blocks replacement even if the rebuild cache is damaged.
+The native exporter cache and the decision to skip an HTML render are
+independent.

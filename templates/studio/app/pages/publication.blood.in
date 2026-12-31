@@ -39,14 +39,30 @@ $script</head><body>
 """
 }
 
-priv fn public_index(posts: [PublicPost], home: bool, name: str = "__APP__", browser: bool = PUBLICATION_BROWSER)
+priv struct PublicationNote { labels: str = "", summary: str = "" }
+
+priv fn public_tags(labels: str, list: bool) -> html.Html {
+    if labels.is_empty() { return html.Html.empty() }
+    let line = if list { html"<br>" } else { html.Html.empty() }
+    html"""
+$line<small class="post-tags">$labels</small>
+"""
+}
+
+priv fn public_index(posts: [PublicPost], home: bool, name: str = "__APP__",
+                     browser: bool = PUBLICATION_BROWSER, notes: [PublicationNote] = [])
     -> html.Html fails { std.sys.IoError } {
+    if !notes.is_empty() && notes.len() != posts.len() { fail std.sys.io(.Invalid, "missing post metadata") }
     let items = Vec.new<html.Html>()
     for post in posts {
         if home && items.len() == 5 { break }
         let url = html.Url.parse_local("/posts/${post.slug}/") ?? fail std.sys.io(.Invalid, "invalid post URL")
+        let note = if notes.is_empty() { PublicationNote {} } else { notes[items.len()].clone() }
+        let tags = public_tags(note.labels, true)
+        let summary = if note.summary.is_empty() { html.Html.empty() }
+            else { html"<p class=\"post-summary\">${note.summary}</p>" }
         items.push(html"""
-<li><a href="$url">${post.title}</a></li>
+<li><a href="$url">${post.title}</a>$tags$summary</li>
 """)
     }
     if items.is_empty() { items.push(html"<li>No posts published yet.</li>") }
@@ -59,7 +75,7 @@ priv fn public_index(posts: [PublicPost], home: bool, name: str = "__APP__", bro
 // Both sources resolve and validate their media before entering the view.
 priv fn public_article(post: PublicPost, content: PostContent, links: [PostImage],
                        copied: Map<str, str>, name: str = "__APP__",
-                       browser: bool = PUBLICATION_BROWSER) -> html.Html
+                       browser: bool = PUBLICATION_BROWSER, note: PublicationNote = PublicationNote {}) -> html.Html
     fails { std.sys.IoError } {
     let cover = html.Html.empty()
     if content.cover_id is .Some(id) {
@@ -85,8 +101,8 @@ priv fn public_article(post: PublicPost, content: PostContent, links: [PostImage
     let gallery = if images.is_empty() { html.Html.empty() } else { html"""
 <div class="gallery">${html.Html.concat(images)}</div>
 """ }
-    public_layout(article_head(post, name, content, copied), html"""
-<article><a href="/posts/">← All posts</a><h1>${post.title}</h1>$cover${html.Html.concat(paragraphs)}$gallery</article>
+    public_layout(article_head(post, name, content, copied, note.summary), html"""
+<article><a href="/posts/">← All posts</a><h1>${post.title}</h1>${public_tags(note.labels, false)}$cover${html.Html.concat(paragraphs)}$gallery</article>
 """, name, browser)
 }
 

@@ -10,9 +10,9 @@ Our ambition is to make Vamp CLI **the [Vite+](https://viteplus.dev/guide/) of t
 
 **Available today** — Create and run Web apps, add extensions, try Hemocortex, run tests and build release packages. Install Blood separately. The toolchain manager and Cloud commands are previews.
 
-**[Vampiric Studio](#open-vampiric-studio)** — Run `vamp db studio` to open a local Hemocortex database in your browser. Edit records and connect your app to the same server.
+**[Hemocortex Studio](#open-hemocortex-studio)** — Run `vamp db studio` to open a local Hemocortex database in your browser. Edit records and connect your app to the same server.
 
-**[Static sites](STATIC.md)** — Publish a Studio blog from Hemocortex or a
+**[Static sites](STATIC.md)** — Build a static blog from Hemocortex or a
 local JSON feed. The unmodified starter can use the built-in renderer on the
 first build. Custom Blood exporters compile locally. Run `vamp preview` to
 inspect the generated site.
@@ -43,7 +43,7 @@ sha256sum -c SHA256SUMS &&
   ./vamp-0.0.17/bin/vamp install
 ```
 
-This verifies the manifest and installs Vamp, Vampiric Studio and the matching
+This verifies the manifest and installs Vamp, Hemocortex Studio and the matching
 Web and Server libraries under `~/.local/bin/.vamp-releases/`. It creates the
 `~/.local/bin/vamp` launcher and prints the backup location when replacing
 an existing launcher. You can remove the extracted folder afterward.
@@ -83,6 +83,11 @@ For application development install Blood 0.0.24 and run the
 Vamp selects this installed toolchain for its Blood commands without
 changing the compiler you use outside Vamp.
 
+If your Blood launcher defaults to another compiler, use
+`export BLOOD_TOOLCHAIN=0.0.24` in the current shell before running Vamp.
+Vamp forwards this exact version to Blood commands, including `vamp check`,
+`vamp test` and `vamp build`. Automatic toolchain installation stays disabled.
+
 ```sh
 vamp new journal
 ```
@@ -98,13 +103,15 @@ Explore the plans with `vamp blood` and `vamp cloud`. Blood version management, 
 
 ## Build from source
 
-Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.com/VampiricHQ/cli). The commands below assemble a temporary Blood workspace with a pinned copy of the Web runtime, browser library and integration fixtures. Web has no CLI submodule. The CLI supplies its own workspace manifest, lockfile, [release tools](dev/tools/package_cli/README.md) and source.
+Use Blood 0.0.24 and the matching 0.0.18 development checkouts of [VampiricHQ/cli](https://github.com/VampiricHQ/cli) and [VampiricHQ/web](https://github.com/VampiricHQ/web). Start in the CLI checkout with the Web checkout next to it as `../vampiric-web`, or set `WEB_ROOT` to its path. The CLI supplies its own workspace manifest, lockfile, [release tools](dev/tools/package_cli/README.md) and source.
 
 ```sh
 work=$(mktemp -d)
-git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
-git -C "$work/web-src" archive d0750ac014166b5cd6a5129a4dcc908009b4de0f framework | tar -x -C "$work"
-git archive HEAD:dev | tar -x -C "$work"
+web=${WEB_ROOT:-../vampiric-web}
+cp -R dev/framework dev/tools "$work/"
+for part in web server test client live journal journal_rules probes browser; do
+  cp -R "$web/framework/$part" "$work/framework/"
+done
 cp LICENSE "$work/"
 mkdir "$work/framework/vamp"
 cp -R *.blood docs generate templates README.md "$work/framework/vamp/"
@@ -117,7 +124,7 @@ export VAMP_CLI="$PWD/tmp/bin/vamp"
 "$VAMP_CLI" commands --json
 ```
 
-The build uses the current CLI sources and the committed files in `dev/`. Repeat the copy step after editing CLI sources. Run the tests below in the same temporary workspace. The integration tests use `VAMP_CLI` to select your build.
+Repeat the copy step after editing CLI or Web sources. Run the tests below in the same temporary workspace. The integration tests use `VAMP_CLI` to select your build.
 
 To install the source build permanently, first build Studio in a
 matching [Hemocortex](https://github.com/VampiricHQ/hemocortex/tree/8bfe930621975baa1c2a93278653dba3f0d6ded5) checkout.
@@ -130,7 +137,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.17-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.18-linux-x64.tar -C tmp/extracted
 tmp/extracted/bin/vamp install
 ```
 
@@ -284,6 +291,21 @@ one repeat lacked that metric. Budget limits are optional and apply to
 each page and device. The command exits 1 for failed pages, an unavailable
 budgeted metric or an exceeded budget. Other pages still get measured.
 
+### Pass a test provider setting
+
+Some test suites use an external program such as a browser. Export the variable your suite expects, then give `vamp test` its name.
+
+```sh
+export VAMP_TEST_BROWSER_BIN=/path/to/browser
+vamp test --test-env VAMP_TEST_BROWSER_BIN test/browser_tests.blood
+```
+
+With `--test-env VAMP_TEST_BROWSER_BIN`, compilation and all selected browser tests share a 30-minute timeout. Other test runs retain the 10-minute timeout.
+
+Choose one nonempty variable. Its name must start with `VAMP_TEST_` and continue with one or more uppercase ASCII letters, digits or underscores. Pass the name alone. Assignments such as `NAME=value` are rejected. Every selected test can read the variable, so use a nonsecret setting.
+
+The CLI passes the variable only to the selected Blood test process and disables cached verdicts for that run. Selection probes stay isolated. A watcher repeats the same opt-in until it stops. Ordinary runs, `--list`, `vamp test system` and `vamp ci` keep their existing environment. To rerun failures with the same provider, pass `--test-env VAMP_TEST_BROWSER_BIN` again with `--failed`.
+
 ### Edit, test and debug
 
 Run `vamp docs toolkit`, `vamp docs testing` or `vamp docs debugging` for the
@@ -410,9 +432,9 @@ From `framework/`, run the following with your own executable path.
 VAMP_TEST_HEMOCORTEX_SERVER=/path/to/demo_db blood test --engine native test/provider_smoke_tests.blood
 ```
 
-#### Open Vampiric Studio
+#### Open Hemocortex Studio
 
-[Vampiric Studio](https://github.com/VampiricHQ/hemocortex/tree/main/studio) is a Vampiric Web app. The bundled `hc_studio` executable includes its browser assets, local JSON API and Hemocortex listener. After [installing Vamp](#install-for-your-user), run one command in a project or an empty directory.
+[Hemocortex Studio](https://github.com/VampiricHQ/hemocortex/tree/main/studio) is the open-source database GUI for Hemocortex. The bundled `hc_studio` executable includes its browser assets, local JSON API and Hemocortex listener. After [installing Vamp](#install-for-your-user), run one command in a project or an empty directory.
 
 ```sh
 vamp db studio
@@ -425,12 +447,27 @@ it opens or creates `storage/databases/development.hcx`. This leaves SQLite and 
 default provider unchanged. Relative paths start at the nearest directory
 with `package.blood`, or at the current directory outside a Blood project.
 
+With matching development builds of Vamp and `hc_studio`, run
+`vamp db studio --backend` to manage tables, permissions, API clients and
+app users in a separate local database. The data API uses
+`tmp/backend.hcx` by default, including in generated examples. This keeps
+the backend schema separate from your application's development database.
+Use `--database` to choose a dedicated file or loopback server. This is
+required if your example already uses `tmp/backend.hcx` for development.
+Use `--mcp` separately for database tools.
+
+In backend mode, enter the **Studio key** printed in the launching
+terminal. Keep the key private. Restarting changes the key and ends
+browser sessions. Use the request explorer with a registered client to
+preview a public row query and inspect its JSON response.
+
 The CLI looks beside its own executable and then on `PATH`. For a
 [development build](#build-from-source), set
 `VAMP_HC_STUDIO` to an absolute executable path to override both.
 
 | To work with | Run |
 | --- | --- |
+| A local data API on a separate file | `vamp db studio --backend --database tmp/reader.hcx` |
 | An existing Hemocortex file after stopping the embedded app | `vamp db studio --database tmp/trial.hcx` |
 | A compatible running server without reopening its file | `vamp db studio --database hc://127.0.0.1:4949` |
 | A specific browser port without opening a browser | `vamp db studio --port 54321 --no-open` |
@@ -449,7 +486,7 @@ either port. The browser link grants access to the database for this session.
 With `--json`, the link goes to stderr and the final report goes to stdout.
 Keep the link out of logs and shared terminals.
 
-To publish a [static blog from Studio](https://github.com/VampiricHQ/cli/blob/main/STATIC.md#build-from-hemocortex),
+To use the [static blog starter](STATIC.md#build-from-hemocortex),
 start in a fresh directory with Blood 0.0.24 and access to the pinned
 Hemocortex Git packages.
 
@@ -715,6 +752,8 @@ Journal defaults to one worker, four slots, a five-second drain and `--realtime 
 
 Generated HTML and API servers support the same worker and drain settings. Each HTTP worker hands a complete request to a task with its own SQLite connection. The scheduler reserves capacity for both tasks. An unavailable queue returns 503. A timed-out write may have committed, so check stored state before retrying. API-only apps serve with realtime off. The CLI forwards only requested flags and rejects a child that fails to confirm its settings.
 
+If you omit `--max-in-flight`, `vamp server` and `vamp dev` accept the app’s reported capacity from one slot per worker up to 256 slots. If you set it, the app must report that exact value.
+
 In a generated HTML app with a Post scaffold, inspect `visible_posts_scope` in `app/data/post.blood`. Empty reader results remain private. The generator never opens a model's reader policy.
 
 ```sh
@@ -729,6 +768,39 @@ vamp server --editor --workers 2 --realtime sse
 Each registered resource gets a local stream. The native `post_stream()` client connects to `/posts/events`, fetches `/posts` and refetches on a `posts_changed` hint. Use `post_stream(.Some(7))` for one detail. The editor signals only after a successful visible change. Browsers use the ordinary Refresh link. Restart with `--realtime off` to disable streams. This SQLite adapter has no cross-process delivery.
 
 `vamp dev` accepts the same arguments. It watches Blood, CSS and HTML files, keeps the previous build serving on compiler errors and restarts after a successful build. Stop with Ctrl-C. With `--json`, readiness and progress go to stderr and one final result goes to stdout.
+
+For an optional local Chromium session, set `VAMP_DEV_SESSION` to your
+ChromeDriver session URL on `http://127.0.0.1` and use a fixed HTTP port.
+For registered Wasm components also set `VAMP_BLOOD_WEB` to the pinned
+host checkout. Run `vamp dev --port 3000` and navigate that session to
+`http://127.0.0.1:3000/`. Only this exact page is eligible. The server
+still restarts. After readiness the CLI can swap the stylesheet or
+replace one immediate GET filter rendered with key `public_filter_v1`.
+Reserve that key for a public, initially empty `query` field. Only the
+focused field is eligible. Values over 128 bytes and non-printable or non-ASCII
+values cause a refresh prompt. Shared, server or incompatible changes
+leave the page untouched until you refresh. No reload endpoint is added
+to the running application.
+
+### Local HTTPS
+
+HTTP is the default. An app that implements TLS can opt in by accepting both
+path flags, passing them to `vamp_server.serve_tls_workers` and declaring
+`// vamp:server tls` on a line by itself in `config/boot.blood`. Add that
+marker only after the app can refuse invalid credentials before readiness.
+Generated apps without this support reject the flags.
+
+```sh
+vamp server --port 3443 --tls-cert ../cert.pem --tls-key ../key.pem
+vamp dev --port 3443 --tls-cert ../cert.pem --tls-key ../key.pem
+```
+
+Run either command and open `https://127.0.0.1:3443/` with a trusted local
+certificate for that address. Use regular files for the leaf-first PEM chain
+and matching unencrypted PEM key. Keep keys outside source control. The CLI
+resolves relative paths from the app root and forwards paths only. Restart
+after replacing a certificate or key. A dev rebuild rechecks the marker and
+files before replacing the running app.
 
 ### Generate a private channel for a local native fixture
 
@@ -760,7 +832,7 @@ no socket and installs no public route. Browsers keep the HTML refresh link.
 
 From Night Journal, run `vamp db status --json` for the ordered migration list. A missing database has pending migrations and stays absent. Run `vamp db prepare` to create the database and apply pending versions. Use `db create` for an empty database, `db migrate` for pending migrations and `db seed` for a fictional draft in a prepared database. Repeating these commands preserves existing data.
 
-Night Journal defaults to `storage/databases/development.sqlite3`. Use `--environment test` for `tmp/test.sqlite3`. The [Studio blog](STATIC.md#build-from-hemocortex) uses `storage/databases/development.hcx` and `tmp/test.hcx`. Each environment reserves its default file. `--database PATH` accepts a custom file relative to the app root or an absolute path. Use separate custom files for each environment. Writes announce the target on stderr before launching the app. If another prepare holds the database lock, retry when it finishes.
+Night Journal defaults to `storage/databases/development.sqlite3`. Use `--environment test` for `tmp/test.sqlite3`. The [static blog starter](STATIC.md#build-from-hemocortex) uses `storage/databases/development.hcx` and `tmp/test.hcx`. Each environment reserves its default file. `--database PATH` accepts a custom file relative to the app root or an absolute path. Use separate custom files for each environment. Writes announce the target on stderr before launching the app. If another prepare holds the database lock, retry when it finishes.
 
 ## Validate fixtures in a generated app
 
@@ -991,9 +1063,9 @@ already omit them. Downloaded `--example` projects keep their pinned source.
 | Wizard defaults | `vamp new journal --yes` | Same as `--static --hemocortex --wasm --style daisyui` |
 | [Static site](STATIC.md) | `vamp new coast --static` | Fixed pages in Blood, HTML and CSS in `dist/` |
 | [Preview the export](STATIC.md#preview-the-exported-files) | `vamp preview [--port PORT]` | Serve `dist/` locally after a build |
-| [Studio blog](STATIC.md#build-from-hemocortex) | `vamp new myblog --static --hemocortex` | HTML, CSS and published posts with covers and galleries |
+| [Static blog starter](STATIC.md#build-from-hemocortex) | `vamp new myblog --static --hemocortex` | HTML, CSS and published posts with covers and galleries |
 | Full stack | `vamp new garden --full-stack` | Server, SQLite and a Blood WebAssembly package |
-| Full stack with Hemocortex | `vamp new garden --full-stack --hemocortex` | The same server backed by the Studio database |
+| Full stack with Hemocortex | `vamp new garden --full-stack --hemocortex` | The same server backed by Hemocortex |
 | JSON API with Hemocortex | `vamp new catalog --api --hemocortex` | Hemocortex and a JSON service without browser dependencies |
 | JSON API | `vamp new catalog --api` | SQLite service for independently managed clients |
 
@@ -1047,7 +1119,7 @@ and custom settings, following these paths.
 
 | Earlier path | New path | What belongs here |
 | --- | --- | --- |
-| `vendor/vamp_web`, `vendor/vamp_server` | `framework/vamp_web`, `framework/vamp_server` | Code managed by `vamp web update` |
+| `vendor/vamp_web`, `framework/vamp_server` | `framework/vamp_web`, `framework/vamp_server` | Code managed by `vamp web update` |
 | `db/migrate` | `database/changes` | Changes to tables and columns, in order |
 | `db/migrations.blood`, `db/schema.json` | `database/migrations.blood`, `database/schema.json` | List of changes and a snapshot of the table structure |
 | `db/seeds.blood` | `database/starting_data.blood` | Records to start with |
@@ -1084,6 +1156,11 @@ versions. It checks a staged copy with `blood check --frozen` before applying
 changes. Run the project's tests and rebuild before deployment.
 `vamp web update --offline` uses the local runtime. To preview a matching
 checkout explicitly use `vamp web update --local /path/to/framework/web --dry-run`.
+
+When the server adds a direct Blood TLS dependency, the plan also removes
+the obsolete HTTP-to-TLS grant from `workspace.blood` and adds the toolchain
+ref to the existing TLS entry in `package.lock`. The commit, hash and other
+package pins stay unchanged. The update leaves HTTP as the default.
 
 ## Upgrade a generated application
 

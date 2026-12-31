@@ -1,0 +1,47 @@
+namespace vamp
+
+test "island inspection finds editable sources without running the component or requiring a v1 behavior" {
+    provide { std.sys.MemFs } {
+        for dir in ["config", "app/interactions", "app/pages", "test"] { std.sys.Fs.make_dir_all("/site/$dir")? }
+        let registry = "/site/config/interactions.blood"
+        let source = "/site/app/interactions/archive_filter.blood"
+        let block = r#"// vamp:key island archive_filter
+    islands.push(archive_filter_island())
+    // vamp:done island archive_filter"#
+        let code = "// vamp:begin islands\n$block\n// vamp:end islands"
+        let declaration = r#"priv fn archive_filter_island() -> vamp_web.IslandBinding {
+    vamp_web.IslandBinding {
+        name: "archive_filter",
+        module: "archive",
+        owner_view: "app/pages/posts.blood",
+        source: "query",
+        output: "matches",
+        event: .Input,
+        version: 1,
+    }
+}"#
+        std.sys.write_text(registry, "// vamp:begin behaviors\n// vamp:end behaviors")?
+        assert island_bindings("/site")?.is_empty()
+        std.sys.write_text(registry, code)?
+        std.sys.write_text(source, declaration)?
+        assert (try island_bindings("/site")) is .Err(d) && d.path == .Some("app/pages/posts.blood")
+        std.sys.write_text("/site/app/pages/posts.blood", "namespace site")?
+        assert (try island_bindings("/site")) is .Err(d) && d.path == .Some("test/archive_filter_tests.blood")
+        std.sys.write_text("/site/test/archive_filter_tests.blood", "namespace site")?
+        assert behavior_bindings("/site")?.is_empty()
+        let entries = island_bindings("/site")?
+        assert entries.len() == 1 && entries[0].binding.module == "archive"
+        assert entries[0].declaration == "app/interactions/archive_filter.blood"
+        assert entries[0].focused_test == "test/archive_filter_tests.blood"
+        for broken in [declaration.replace("version: 1", "version: 2"), declaration.replace("matches", "query"),
+                       declaration.replace(".Input", ".Blur"), declaration.replace("posts.blood", "../posts.blood")] {
+            std.sys.write_text(source, broken)?
+            assert (try island_bindings("/site")) is .Err(d) && d.path == .Some("app/interactions/archive_filter.blood")
+        }
+        std.sys.write_text(source, declaration)?
+        for bad in [code.replace(block, "$block\n$block"), code.replace("end islands", "done islands"), block.clone()] {
+            std.sys.write_text(registry, bad)?
+            assert (try island_bindings("/site")) is .Err(d) && d.path == .Some("config/interactions.blood")
+        }
+    }
+}

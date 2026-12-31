@@ -48,7 +48,7 @@ priv fn index_head(heading: str, name: str, _home: bool) -> html.Html {
     html"<title>$heading · $name</title>"
 }
 
-priv fn article_head(post: PublicPost, name: str, _content: PostContent, _copied: Map<str, str>) -> html.Html {
+priv fn article_head(post: PublicPost, name: str, _content: PostContent, _copied: Map<str, str>, _summary: str = "") -> html.Html {
     html"<title>${post.title} · $name</title>"
 }
 "#

@@ -4,7 +4,7 @@ This application uses Vampiric Web and Blood 0.0.24. Run commands here.
 Start with `vamp check`, `vamp db prepare`, then `vamp server`.
 
 // vamp:hemocortex
-## Hemocortex and Vampiric Studio
+## Edit records in Hemocortex Studio
 
 Development uses `storage/databases/development.hcx`. Test commands use `tmp/test.hcx`.
 Run `vamp db prepare` after adding migrations. For an embedded database,

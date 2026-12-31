@@ -61,6 +61,7 @@ priv struct Data {
     @std.Json(omit_empty) compensation: Option<CompensationReport> = .None
     @std.Json(omit_empty) resource: Option<vamp_web.ResourceInfo> = .None
     @std.Json(omit_empty) behaviors: Vec<BehaviorInfo> = []
+    @std.Json(omit_empty) islands: Vec<IslandInfo> = []
     @std.Json(omit_empty) routes: Vec<vamp_web.RouteInfo> = []
     @std.Json(omit_empty) hooks: Vec<vamp_web.HookInfo> = []
     @std.Json(omit_empty) files: Vec<str> = []
@@ -160,6 +161,11 @@ priv fn render_terminal(reply: Reply, color: bool) -> str {
     for behavior in body.data.behaviors {
         text.push("${behavior.frame}  ${behavior.name}  ${behavior.source} → ${behavior.output}  ${behavior.rule}  ${behavior.owner_view}  ${behavior.declaration}  Needs ${std.text.join(behavior.capabilities, ", ")}\n")
         text.push("vamp test ${behavior.focused_test}\n")
+    }
+    for island in body.data.islands {
+        let item = island.binding
+        text.push("Island  ${item.name}  ${item.module}  ${item.source} → ${item.output}  ${item.owner_view}  ${island.declaration}\n")
+        text.push("vamp test ${island.focused_test}\n")
     }
     if body.data.impact is .Some(selection) {
         if !selection.fallback.is_empty() {

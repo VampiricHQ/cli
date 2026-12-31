@@ -1,0 +1,79 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+priv struct IslandInfo {
+    binding: vamp_web.IslandBinding
+    declaration: str
+    focused_test: str
+}
+
+// Keep inspection independent of execution. Read only the generator's literal
+// registration, and delegate the actual target/version rules to Web.
+priv fn read_island(root: str, name: str) -> IslandInfo needs { std.sys.Fs } fails { Diagnostic } {
+    let file = "app/interactions/$name.blood"
+    let invalid = binding_error(file, "Check the literal $name island declaration, local targets and version.")
+    let body = context_source(root, file) ?? fail invalid
+    let head = "priv fn ${name}_island() -> vamp_web.IslandBinding {"
+    if body.count(head) != 1 { fail invalid }
+    let parts = body.split_once(head) ?? fail invalid
+    let fields = parts.after.trim().lines()
+    if fields.len() < 10 || fields[0].trim() != "vamp_web.IslandBinding {" ||
+       fields[7].trim() != "version: 1," || fields[8].trim() != "}" || fields[9].trim() != "}" { fail invalid }
+    if binding_value(fields[1], "name", invalid)? != name { fail invalid }
+    let binding = vamp_web.IslandBinding {
+        name: name.clone(),
+        module: binding_value(fields[2], "module", invalid)?,
+        owner_view: binding_value(fields[3], "owner_view", invalid)?,
+        source: binding_value(fields[4], "source", invalid)?,
+        output: binding_value(fields[5], "output", invalid)?,
+        event: match fields[6].trim() {
+            "event: .Input," => .Input,
+            "event: .Click," => .Click,
+            _ => fail invalid,
+        },
+    }
+    vamp_web.check_island(binding) ?? fail invalid
+    let focused_test = "test/${name}_tests.blood"
+    if context_source(root, binding.owner_view) is .None {
+        fail binding_error(binding.owner_view, "Restore the owner view registered in $file.")
+    }
+    if context_source(root, focused_test) is .None {
+        fail binding_error(focused_test, "Restore the focused test for $name.")
+    }
+    IslandInfo { binding, declaration: file, focused_test }
+}
+
+priv fn island_bindings(root: str) -> Vec<IslandInfo> needs { std.sys.Fs } fails { Diagnostic } {
+    let path = "config/interactions.blood"
+    let invalid = binding_error(path, "Keep one keyed entry per component inside the islands block.")
+    if !(inspect_path(root, path, false) ?? fail invalid) { return [] }
+    let body = context_source(root, path) ?? fail invalid
+    let lines = body.lines()
+    let registrations: Vec<IslandInfo> = []
+    let seen = Set.new<str>()
+    let inside = false
+    let closed = false
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i].trim()
+        i += 1
+        if line == "// vamp:begin islands" {
+            if inside || closed { fail invalid }
+            inside = true
+        } else if line == "// vamp:end islands" {
+            if !inside { fail invalid }
+            inside = false
+            closed = true
+        } else if inside && !line.is_empty() {
+            let key = line.strip_prefix("// vamp:key island ") ?? fail invalid
+            if !valid_identifier(key) || !seen.insert(key.clone()) || i + 1 >= lines.len() ||
+                lines[i].trim() != "islands.push(${key}_island())" ||
+                lines[i + 1].trim() != "// vamp:done island $key" { fail invalid }
+            i += 2
+            registrations.push(read_island(root, key)?)
+        } else if line.starts_with("islands.push(") || line.starts_with("// vamp:key island ") ||
+            line.starts_with("// vamp:done island ") { fail invalid }
+    }
+    if inside { fail invalid }
+    registrations
+}

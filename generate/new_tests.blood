@@ -165,6 +165,10 @@ test "a static Hemocortex site previews a complete publishing app without openin
                 assert file.content.contains("myblog.publish_database") && file.content.contains("myblog.setup_publication")
                 assert file.content.lines().contains("// vamp:feed json site.feed.main")
             }
+            if file.path == "README.md" {
+                assert file.content.contains("static blog starter") && file.content.contains("Hemocortex Studio")
+                assert file.content.contains("vamp db studio")
+            }
             if file.path == "config/static_feed.blood" {
                 assert file.content.contains("namespace myblog.site.feed") && file.content.contains("pub fn main()")
                 assert file.content.contains("myblog.publish_feed") && file.content.contains("VAMP_FEED")
@@ -179,7 +183,7 @@ test "a static Hemocortex site previews a complete publishing app without openin
                 std.sys.write_text("/trial/config/database.blood", file.content)?
             }
         }
-        for path in ["config/static.blood", "config/static_feed.blood", "app/data/publication.blood", "app/pages/publication.blood",
+        for path in ["README.md", "config/static.blood", "config/static_feed.blood", "app/data/publication.blood", "app/pages/publication.blood",
                      "database/changes/001_create_studio_assets.blood", "database/changes/002_create_posts.blood",
                      "database/changes/003_create_post_images.blood", "test/publication_tests.blood",
                      "app/assets/vamp.css", "public/assets/vamp.css", "app/data/publication_feed.blood"] {

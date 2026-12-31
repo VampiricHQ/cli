@@ -167,6 +167,14 @@ priv fn detailed_context(app: Project, req: InspectRequest, index: vamp_web.Meta
     if req.explain {
         details.effects = proof.effects.clone()
         reply.body.data.behaviors = behavior_bindings(app.root, true, .Some(resource.name.clone()))?
+        for island in island_bindings(app.root)? {
+            if island.binding.owner_view != resource.view { continue }
+            stamp.push(std.json.encode(island))
+            for path in [island.declaration.clone(), island.focused_test.clone()] {
+                stamp.push(std.enc.hex_str(std.crypto.sha256(context_source(app.root, path) ?? "")))
+            }
+            reply.body.data.islands.push(island.clone())
+        }
         for binding in reply.body.data.behaviors {
             stamp.push(std.json.encode(binding))
             for path in [binding.declaration.clone(), binding.focused_test.clone()] {

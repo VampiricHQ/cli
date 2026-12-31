@@ -14,6 +14,7 @@ priv layer ToolRunner.OfflineInstall: ToolRunner {
 test "install discovers the complete offline bundle and retains a previous launcher" {
     assert dispatch(["install"]).action is .Install
     assert immediate(["help", "install"]).body.data.commands[0].mutating
+    assert immediate(["help", "install"]).body.data.commands[0].description.contains("Hemocortex Studio")
     assert exit_code(immediate(["install", "--other"]).status) == 2
     for existing in [false, true] {
         provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.OfflineInstall } {
@@ -35,6 +36,7 @@ test "install discovers the complete offline bundle and retains a previous launc
             }
             let first = install_local("/bundle")?
             assert first.body.ok && first.body.command == "install"
+            assert first.body.data.summary.contains("Hemocortex Studio")
             let destination = std.sys.Fs.resolve("$bin/vamp")?
             assert destination.starts_with("$bin/.vamp-releases/")
             let installed = destination.strip_suffix("/bin/vamp")?
@@ -44,7 +46,8 @@ test "install discovers the complete offline bundle and retains a previous launc
                 let backup = first.body.data.summary.split_once("Previous launcher saved at ")?.after.lines()[0]
                 assert std.sys.Fs.read_text(backup)? == "original"
             }
-            assert install_local("/bundle")?.body.data.summary.contains("already installed")
+            let repeat = install_local("/bundle")?.body.data.summary
+            assert repeat.contains("already installed") && repeat.contains("Hemocortex Studio")
             assert std.sys.Fs.resolve("$bin/vamp")? == destination
             std.sys.Fs.write("/bundle/bin/hc_studio", [0,0])?
             let failed: Option<Reply> = try install_local("/bundle")

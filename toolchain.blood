@@ -40,7 +40,11 @@ priv fn tool_command(cwd: str, program: str, move args: Vec<str>) -> std.sys.Com
         cmd.timeout_ns = 600_000_000_000
     }
     let env: Vec<str> = ["BLOOD_TOOLCHAIN_AUTO=0"]
-    if program == "blood" { env.push("BLOOD_TOOLCHAIN=$VAMP_BLOOD") }
+    // Allow an installed compiler selected by the caller. Leave selection
+    // to Blood for every other value, including paths and floating versions.
+    if program == "blood" && std.sys.Env.var("BLOOD_TOOLCHAIN") == .Some(VAMP_BLOOD) {
+        env.push("BLOOD_TOOLCHAIN=$VAMP_BLOOD")
+    }
     if program == "blood" && std.sys.Env.var("BLOOD_JOBS") is .Some(value) {
         let n = value.parse_u64() ?? 0
         if n > 0 { env.push("BLOOD_JOBS=$n") }
@@ -74,6 +78,7 @@ priv struct TestOptions {
     watch: bool = false
     list: bool = false
     failed: bool = false
+    test_env: Option<str> = .None
     parallel: Option<u64> = .None
     changed: bool = false
     base: Option<str> = .None
@@ -129,15 +134,15 @@ priv fn tool_commands() -> Vec<Command> {
             requires_app: true, examples: ["vamp targets --json"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "build", usage: "vamp build [--release [--target linux-x64|linux-arm64]] [--database FILE.hcx|URL | --feed FILE.json] [--limit N] [--verbose]", description: "Export static pages to dist/, build the application or package a release. Studio sites can read Hemocortex or an explicit local JSON feed.",
+            path: "build", usage: "vamp build [--release [--target linux-x64|linux-arm64]] [--database FILE.hcx|URL | --feed FILE.json] [--limit N] [--verbose]", description: "Export static pages to dist/, build the application or package a release. The static blog starter can read Hemocortex or a local JSON feed.",
             arguments: ["[--release]", "[--target linux-x64|linux-arm64]", "[--database FILE.hcx|hc://127.0.0.1:PORT]", "[--feed FILE.json]", "[--limit N]", "[--verbose]"],
             requires_app: true, mutating: true, examples: ["vamp build", "vamp build --release --database hc://127.0.0.1:4949", "vamp build --release --feed content/posts.json"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "test", usage: "vamp test [PATH | --changed [--base REV] | --route METHOD_PATH] [-k TEXT [--exact]] [--parallel N] [--list | --watch] [--fail-fast] [--limit N] [--verbose] | vamp test --failed",
-            arguments: ["[PATH]", "[--changed]", "[--base REV]", "[--route METHOD_PATH]", "[-k TEXT]", "[--exact]", "[--parallel N]", "[--list]", "[--watch]", "[--fail-fast]", "[--failed]", "[--limit N]", "[--verbose]"],
-            description: "Run, watch or list application tests.", requires_app: true,
-            examples: ["vamp test test/posts_tests.blood --watch", "vamp test -k draft --fail-fast", "vamp test --failed"],
+            path: "test", usage: "vamp test [PATH | --changed [--base REV] | --route METHOD_PATH] [-k TEXT [--exact]] [--parallel N] [--list | --watch] [--test-env NAME] [--fail-fast] [--limit N] [--verbose] | vamp test --failed [--test-env NAME]",
+            arguments: ["[PATH]", "[--changed]", "[--base REV]", "[--route METHOD_PATH]", "[-k TEXT]", "[--exact]", "[--parallel N]", "[--list]", "[--watch]", "[--test-env NAME]", "[--fail-fast]", "[--failed]", "[--limit N]", "[--verbose]"],
+            description: "Run, watch or list application tests. Use --test-env with one exported VAMP_TEST_ name for an uncached run.", requires_app: true,
+            examples: ["vamp test test/posts_tests.blood --watch", "vamp test --test-env VAMP_TEST_BROWSER_BIN test/browser_tests.blood", "vamp test -k draft --fail-fast", "vamp test --failed"],
         } },
     ]
 }
@@ -368,6 +373,12 @@ priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = fal
 priv fn build_project(app: Project, options: ReportOptions, frozen: bool = false, release: bool = false,
                       target: Option<str> = .None, database: Option<str> = .None, feed: Option<str> = .None) -> Reply
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if mixed_mode(app.root)? is .Some(mode) {
+        if target is .Some || database is .Some || feed is .Some {
+            fail site_error(MIXED_CONFIG, "Mixed builds use the local host and development database.")
+        }
+        return build_mixed(app, options, mode)?
+    }
     if inspect_path(app.root, STATIC_EXPORTER, false)? {
         if target is .Some { return failure("build", site_error(STATIC_EXPORTER, "Static pages run on any host. Omit --target.")) }
         return build_site(app, options, frozen || release, database, feed)?
@@ -401,6 +412,7 @@ priv fn compile_app(app: Project, path: str, options: ReportOptions, frozen: boo
 priv fn check_app_bindings(root: str, mut result: Reply) needs { std.sys.Fs } fails { Diagnostic } {
     check_engine_mounts(root)?
     result.body.data.behaviors = behavior_bindings(root)?
+    result.body.data.islands = island_bindings(root)?
 }
 
 priv fn check_project(app: Project, tool: ToolRequest, options: ReportOptions) -> Reply
@@ -443,14 +455,15 @@ priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Clock, std.sys.
             return build_project(app, options, false, tool.package_release, tool.target, tool.database, tool.feed)?
         }
         if tool.name == "check" { return check_project(app, tool, options)? }
-        if tool.options.changed || tool.options.route is .Some { return run_selection(app, tool, options)? }
+        let provider: Option<TestProvider> = if tool.name == "test" { test_provider(tool.options)? } else { .None }
+        if tool.options.changed || tool.options.route is .Some { return run_selection(app, tool, options, provider)? }
         let args: Vec<str> = if tool.name == "test" {
             test_arguments(app, tool.options)?
         } else {
             [tool.name.clone(), app.member.clone()]
         }
         let child = if tool.name == "test" {
-            ToolRunner.run(test_command(app, args, tool.options.parallel ?? 0, false))?
+            ToolRunner.run(test_command(app, args, tool.options.parallel ?? 0, false, provider))?
         } else { run_blood(app, args)? }
         let result = adapt_report(app, tool.name, child, options)
         if tool.name == "test" { locate_test_errors(app, tool.options.path, mut result) }

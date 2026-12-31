@@ -188,7 +188,7 @@ priv fn diff_selection(app: Project, opts: TestOptions) -> Impact
     selected
 }
 
-priv fn run_selection(app: Project, tool: ToolRequest, opts: ReportOptions) -> Reply
+priv fn run_selection(app: Project, tool: ToolRequest, opts: ReportOptions, provider: Option<TestProvider>) -> Reply
     needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let selected = diff_selection(app, tool.options)?
     let args: Vec<str> = ["test"]
@@ -202,7 +202,7 @@ priv fn run_selection(app: Project, tool: ToolRequest, opts: ReportOptions) -> R
         }
     }
     test_flags(mut args, tool.options)
-    let child = ToolRunner.run(test_command(app, args, tool.options.parallel ?? 0, false))?
+    let child = ToolRunner.run(test_command(app, args, tool.options.parallel ?? 0, false, provider))?
     let result = adapt_report(app, "test", child, opts)
     locate_test_errors(app, .None, mut result)
     result.body.data.impact = .Some(selected)

@@ -23,6 +23,10 @@ test "HTML starters install the reviewed SEO package and the same editable adapt
                 if request.static {
                     let view = if request.hemocortex { "app/pages/metadata.blood" } else { "app/pages/pages.blood" }
                     assert upgrade_file(files, view)?.contains("seo_head(") == enabled
+                    if request.hemocortex {
+                        assert upgrade_file(files, "app/pages/publication.blood")?.contains("article_head(post, name, content, copied, note.summary)")
+                        assert upgrade_file(files, view)?.contains("summary: str = \"\") -> html.Html")
+                    }
                 }
                 if request.preact { assert upgrade_file(files, "config/frontend.blood")?.contains("seo_head(") == enabled }
                 for file in files {

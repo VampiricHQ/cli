@@ -1,0 +1,62 @@
+namespace vamp
+
+priv fn stage_rebuild(stage: str, text: str, renderer: str) -> vamp_web.RebuildReport
+    needs { std.sys.Fs } fails { std.sys.IoError, vamp_web.PublicationError } {
+    if std.sys.Fs.exists(stage)? { std.sys.Fs.remove_tree(stage)? }
+    std.sys.Fs.make_dir_all("$stage/site")?
+    std.sys.write_text("$stage/render", renderer)?
+    prepare_rebuild(context_app(), stage, "$stage/render")?
+    let plan = vamp_web.PublicationPlan { origin: "https://orchard.example",
+        pages: [.{ path: "/", view: "orchard", html_bytes: 0 }] }
+    let key = vamp_web.PageInputs { record: text.clone(), listing: "none", boundary: "public",
+        layout: "normal", locale: "en", media: "none", assets: "none" }
+    vamp_web.rebuild_publication("$stage/site", mut plan, [.Some(key)], |_| html"<main>$text</main>")?
+}
+
+test "only an unchanged renderer and verified owned output permit reuse" {
+    provide { std.sys.MemFs } {
+        let stage = "/app/tmp/vamp-static"
+        let first = stage_rebuild(stage, "One", "A")?
+        assert !first.pages[0].reused
+        let _ = publish_site("/app", stage)?
+        let same = stage_rebuild(stage, "One", "A")?
+        assert same.pages[0].reused
+        let _ = publish_site("/app", stage)?
+        assert !std.sys.Fs.exists("/app/dist/rebuild.json")?
+        assert std.sys.Fs.read_text("/app/tmp/static-report.json")?.contains("verified unchanged inputs")
+        let changed = stage_rebuild(stage, "One", "B")?
+        assert !changed.pages[0].reused && changed.pages[0].reason == "renderer changed"
+        std.sys.write_text("$stage/site/index.html", "<main>Bad</main>")?
+        assert publication_refused(stage)
+        assert std.sys.Fs.read_text("/app/dist/index.html")? == "<main>One</main>"
+        std.sys.write_text("/app/tmp/static-report.json", "truncated")?
+        let recovered = stage_rebuild(stage, "One", "A")?
+        assert !recovered.pages[0].reused
+        let _ = publish_site("/app", stage)?
+        std.sys.write_text("/app/dist/index.html", "hand edit")?
+        assert !stage_rebuild(stage, "One", "A")?.pages[0].reused
+        assert publication_refused(stage)
+        assert std.sys.Fs.read_text("/app/dist/index.html")? == "hand edit"
+    }
+}
+
+test "a failed publication after both exchanges restores the old site, report and receipt" {
+    provide { std.sys.MemFs } {
+        let stage = "/app/tmp/vamp-static"
+        let _ = stage_rebuild(stage, "One", "A")?
+        let _ = publish_site("/app", stage)?
+        let report = std.sys.Fs.read_text("/app/tmp/static-report.json")?
+        let receipt = std.sys.Fs.read_text("/app/tmp/static.sha256")?
+        let _ = stage_rebuild(stage, "Two", "A")?
+        let result: Option<Data> = try promote_site("/app", stage, || Option.Some(site_error(stage, "Interrupted")))
+        assert result is .None
+        assert std.sys.Fs.read_text("/app/dist/index.html")? == "<main>One</main>"
+        assert std.sys.Fs.read_text("/app/tmp/static-report.json")? == report
+        assert std.sys.Fs.read_text("/app/tmp/static.sha256")? == receipt
+        assert std.sys.Fs.read_text("$stage/site/index.html")? == "<main>Two</main>"
+        let next = stage_rebuild(stage, "Two", "A")?
+        assert next.pages[0].reason == "record changed"
+        let _ = publish_site("/app", stage)?
+        assert std.sys.Fs.read_text("/app/dist/index.html")? == "<main>Two</main>"
+    }
+}

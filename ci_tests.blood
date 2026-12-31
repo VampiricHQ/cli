@@ -74,3 +74,108 @@ test "an explicitly selected unavailable suite fails while listing remains possi
     let listed = ChildReport { status: 0, stdout: r#"{"ok":true,"listing":true,"picked":2,"passed":0}"# }
     assert adapt_report(context_app(), "test", listed).body.ok
 }
+
+test "test-env accepts one provider name on test runs and keeps supplied values out of usage and help" {
+    let cases: Vec<Vec<str>> = [
+        ["test", "--test-env", "VAMP_TEST_BROWSER_BIN", "test/posts_tests.blood"],
+        ["test", "--changed", "--test-env", "VAMP_TEST_DB_2"],
+        ["test", "--test-env", "VAMP_TEST_3", "--route", "GET /posts"],
+        ["test", "--watch", "--test-env", "VAMP_TEST_TOOLS"],
+    ]
+    for args in cases { assert dispatch(args).action is .Tool(_) }
+    let invalid: Vec<Vec<str>> = [
+        ["test", "--test-env"], ["test", "--test-env", ""], ["test", "--test-env", "VAMP_TEST_"],
+        ["test", "--test-env", "DATABASE_URL"], ["test", "--test-env", "VAMP_TEST_Café"],
+        ["test", "--test-env", "VAMP_TEST_port"], ["test", "--test-env", "VAMP_TEST_X-Y"],
+        ["test", "--test-env", "VAMP_TEST_A", "--test-env", "VAMP_TEST_B"],
+        ["test", "--test-env", "VAMP_TEST_A=fixture-value"], ["test", "--test-env=VAMP_TEST_A=fixture-value"],
+        ["test", "--list", "--test-env", "VAMP_TEST_A"], ["test", "system", "--test-env", "VAMP_TEST_A"],
+        ["ci", "--test-env", "VAMP_TEST_A"], ["check", "--test-env=VAMP_TEST_A=fixture-value"],
+    ]
+    for args in invalid {
+        let reply = immediate(args)
+        assert reply.status is .Usage && reply.body.errors[0].code == "VAMP_TEST_ENV"
+        assert !std.json.encode(reply.body).contains("fixture-value")
+    }
+    let help = immediate(["test", "--test-env", "VAMP_TEST_BIN=fixture-value", "--help"])
+    assert help.body.ok && help.body.data.commands[0].arguments.contains("[--test-env NAME]")
+    assert !std.json.encode(help.body).contains("fixture-value")
+}
+
+test "only explicit browser test runs get a thirty minute compile and execution budget" {
+    provide { std.sys.Env.Test } {
+        let binding = "VAMP_TEST_BROWSER_BIN=/fixture/browser"
+        let browser: Option<TestProvider> = .Some(TestProvider { binding: binding.clone() })
+        let other = TestProvider { binding: "VAMP_TEST_BROWSER_BIN_ALT=/fixture/browser" }
+        let run = test_command(context_app(), ["test", "test/", "--verbose"], 2, false, browser)
+        assert run.timeout_ns == 1_800_000_000_000
+        assert test_command(context_app(), ["test"], 0, false, .Some(other)).timeout_ns == 600_000_000_000
+        let list = test_command(context_app(), ["test", "--list"], 0, false, browser)
+        let frozen = test_command(context_app(), ["test"], 2, true, browser)
+        assert list.timeout_ns == 120_000_000_000 && frozen.timeout_ns == 600_000_000_000
+        assert !(list.env ?? []).contains(binding) && !(frozen.env ?? []).contains(binding)
+    }
+}
+
+priv layer ToolRunner.ProviderTest: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let invalid = Diagnostic { code: "VAMP_CANCELLED", message: "Unexpected test process settings" }
+        let env = cmd.env ?? []
+        let selected = env.contains("VAMP_TEST_BROWSER_BIN=/fixture/with spaces=ok")
+        if env.contains("VAMP_TEST_UNSELECTED=other") || env.contains("DATABASE_URL=unrelated") ||
+            std.json.encode(cmd.args).contains("fixture") || std.json.encode(cmd.args).contains("VAMP_TEST_") { fail invalid }
+        if cmd.program == "git" {
+            if selected { fail invalid }
+            return ChildReport { status: 128, stdout: "" }
+        }
+        if cmd.program != "blood" || cmd.args[1] != "test" { fail invalid }
+        if cmd.args.contains("--list") {
+            if selected { fail invalid }
+            return ChildReport { status: 0, stdout: r#"{"ok":true,"picked":1,"listing":true}"# }
+        }
+        if cmd.args.contains("--last") {
+            if selected { fail invalid }
+            return ChildReport { status: 0, stdout: r#"{"failures":[{"name":"garden.case"}]}"# }
+        }
+        if !env.contains("VAMP_ENV=test") || selected != env.contains("BLOOD_NO_VERDICT_CACHE=1") { fail invalid }
+        if selected && cmd.timeout_ns != 1_800_000_000_000 { fail invalid }
+        if !selected && cmd.timeout_ns != 600_000_000_000 { fail invalid }
+        let picked: u64 = if selected { 2 } else { 1 }
+        ChildReport { status: 0, stdout: "{\"ok\":true,\"picked\":$picked,\"passed\":$picked}" }
+    }
+}
+
+test "test provider goes only to explicitly requested test children, including impact and failed selections" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.MemFs, EngineProject,
+              std.sys.Env.Test, ToolRunner.ProviderTest } {
+        std.sys.Fs.make_dir_all("/project/test")?
+        std.sys.write_text("/project/package.blood", "Package {\n name: \"garden\"\n entry: \"garden.main\"\n toolchain: \"0.0.24\"\n}")?
+        let name = "VAMP_TEST_BROWSER_BIN"
+        let .Tool(run) = dispatch(["test", "--test-env", name.clone(), "test/"]).action else { fail std.NotFound {} }
+        for _ in 0..2 {
+            let failure = execute_tool(run)
+            assert !failure.body.ok && failure.body.errors[0].code == "VAMP_TEST_ENV"
+            assert failure.body.errors[0].message.contains(name)
+            std.sys.Env.Test.set(name, "")
+        }
+        std.sys.Env.Test.set(name, "/fixture/with spaces=ok")
+        std.sys.Env.Test.set("VAMP_TEST_UNSELECTED", "other")
+        std.sys.Env.Test.set("DATABASE_URL", "unrelated")
+        let target = execute_tool(run)
+        assert target.body.ok && target.body.data.count == .Some(2)
+        assert !std.json.encode(target.body).contains("/fixture/")
+        for flag in ["--changed", "--failed"] {
+            let .Tool(tool) = dispatch(["test", flag.clone(), "--test-env", name.clone()]).action else { fail std.NotFound {} }
+            let focused = execute_tool(tool)
+            assert focused.body.ok && focused.body.data.count == .Some(2)
+        }
+        let defaults: Vec<Vec<str>> = [["test", "--list"], ["test", "test/"]]
+        for args in defaults {
+            let .Tool(ordinary) = dispatch(args).action else { fail std.NotFound {} }
+            let reply = execute_tool(ordinary)
+            assert reply.body.ok && reply.body.data.count == .Some(1)
+        }
+        let clean = test_command(context_app(), ["test"], 2, true)
+        assert !std.json.encode(clean.env).contains("VAMP_TEST_")
+    }
+}

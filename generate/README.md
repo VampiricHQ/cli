@@ -29,7 +29,7 @@ Receipts preserve the original rendering choice on replay and removal.
 See [the audit guide](../README.md#audit-seo-and-accessibility).
 
 In [new.blood](new.blood), `app_sources` starts with the API, fixed site
-or server template. The [Studio blog](../STATIC.md#build-from-hemocortex)
+or server template. The [static blog starter](../STATIC.md#build-from-hemocortex)
 adds the database adapter and publication files to the server template.
 Its migrations create `studio_assets`, `posts` and the ordered `post_images`
 links. Generation prepares and seeds a private `storage/databases/development.hcx`.

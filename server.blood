@@ -5,6 +5,8 @@ priv struct ServerOptions {
     @cli.Command(default: "3000")
     port: u16
     database: Option<str>
+    tls_cert: Option<str>
+    tls_key: Option<str>
     editor: bool
     workers: Option<u64>
     max_in_flight: Option<u64>
@@ -72,8 +74,50 @@ priv fn standalone_database(app: Project, path: str, sqlite_only: bool = false) 
     path.starts_with("hc://")
 }
 
+// Keep TLS paths and malformed input out of usage errors, including JSON.
+priv fn tls_options(args: [str]) -> bool {
+    for arg in args {
+        if arg.starts_with("--tls") { return true }
+    }
+    false
+}
+
+priv fn tls_usage(name: str) -> Action {
+    .Print(usage_error(name, code: "VAMP_SERVER_TLS",
+        message: "Pass --tls-cert PATH and --tls-key PATH together, once each, using local files.", next: "vamp help $name"))
+}
+
+priv fn tls_path(value: str) -> bool {
+    if value.is_empty() || value.trim() != value || value.starts_with("-") || value.contains("://") { return false }
+    for i in 0..value.len() {
+        if value.byte(i) < 32 || value.byte(i) == 127 { return false }
+    }
+    true
+}
+
+// Only the application reads and validates key material. Never pass these
+// arguments to an older executable that might ignore them and serve HTTP.
+priv fn server_tls(app: Project, options: ServerOptions) -> Vec<str> needs { std.sys.Fs } fails { Diagnostic } {
+    if options.tls_cert is .None && options.tls_key is .None { return [] }
+    let unsupported = Diagnostic { code: "VAMP_SERVER_TLS_UNSUPPORTED", message: "This app has not declared TLS server support." }
+    let boot = std.sys.Fs.read_regular_bounded_nofollow("${app.root}/config/boot.blood", 1_048_576) ?? fail unsupported
+    if !(boot.to_str() ?? fail unsupported).lines().contains("// vamp:server tls") { fail unsupported }
+    let args: Vec<str> = []
+    for (flag, path) in [("--tls-cert", options.tls_cert.clone() ?? ""), ("--tls-key", options.tls_key.clone() ?? "")] {
+        let invalid = Diagnostic { code: "VAMP_SERVER_TLS_FILE", message: "Supply a nonempty local file for $flag." }
+        if !tls_path(path) { fail invalid }
+        let full = std.path.normalize(std.path.join(app.root, path))
+        let info = std.sys.Fs.lstat(full) ?? fail invalid
+        if info.kind != .File || info.len == 0 { fail invalid }
+        args.push(flag.clone())
+        args.push(full)
+    }
+    args
+}
+
 priv fn server_command(app: Project, options: ServerOptions) -> std.sys.Command
     needs { std.sys.Fs, std.sys.Env } fails { Diagnostic } {
+    let tls = server_tls(app, options)?
     let environment = std.sys.Env.var("VAMP_PROFILE") ?? "development"
     let flags: Vec<(str, str)> = []
     if options.editor { flags.push(("editor", "true")) }
@@ -83,7 +127,8 @@ priv fn server_command(app: Project, options: ServerOptions) -> std.sys.Command
     let database = database_path(app, options.database, environment)?
     let found = standalone_database(app, database)? || (try { std.sys.Fs.stat(database)?.kind is .File } catch { std.sys.IoError { .. } => false })
     if !found {
-        fail Diagnostic { code: "VAMP_DATABASE_MISSING", message: "Missing database $database.", hint: .Some("Run vamp db prepare with the same database path.") }
+        let message = if tls.is_empty() { "Missing database $database." } else { "Missing database." }
+        fail Diagnostic { code: "VAMP_DATABASE_MISSING", message, hint: .Some("Run vamp db prepare with the same database path.") }
     }
     let args: Vec<str> = ["server", "--port", "${options.port}", "--database", database]
     if options.editor { args.push("--editor") }
@@ -103,6 +148,7 @@ priv fn server_command(app: Project, options: ServerOptions) -> std.sys.Command
         args.push("--realtime")
         args.push(mode.clone())
     }
+    for arg in move tls { args.push(arg) }
     let cmd = tool_command(app.root, "${app.root}/tmp/bin/${app.name}", move args)
     let env = cmd.env ?? []
     for item in move runtime_environment(app.root, options.max_request_bytes, options.requests_per_minute)? { env.push(item) }
@@ -206,7 +252,18 @@ priv fn watched_build(cmd: std.sys.Command, signals: std.sys.SignalWatcher) -> C
 
 priv struct ServerRequest { name: str, options: ServerOptions, limits: vamp_web.ServerLimits }
 
-priv fn parse_server(name: str, move options: ServerOptions) -> Action {
+priv fn parse_server(name: str, args: [str], move options: ServerOptions) -> Action {
+    if tls_options(args) {
+        let certs: u64 = 0
+        let keys: u64 = 0
+        for arg in args {
+            if arg == "--tls-cert" { certs += 1 }
+            if arg == "--tls-key" { keys += 1 }
+        }
+        if certs != 1 || keys != 1 || !tls_path(options.tls_cert ?? "") || !tls_path(options.tls_key ?? "") {
+            return tls_usage(name)
+        }
+    }
     let limits = try {
         vamp_web.server_limits(options.workers, options.max_in_flight, options.drain_ms, options.realtime)?
     } catch {
@@ -223,7 +280,14 @@ priv fn controls_requested(options: ServerOptions) -> bool {
 // A port-only app remains compatible unless the caller explicitly asked it to apply controls.
 priv fn verify_controls(request: ServerRequest, ready: vamp_web.ServerReady) fails { Diagnostic } {
     if !controls_requested(request.options) && ready == vamp_web.server_ready(ready.port, .None) { return }
-    if ready != vamp_web.server_ready(ready.port, .Some(request.limits)) {
+    // An app can choose its own capacity within the worker and connection
+    // bounds. Keep comparing the complete readiness message in either case.
+    let limits = request.limits
+    if request.options.max_in_flight is .None && ready.max_in_flight is .Some(slots) &&
+       slots >= limits.workers && slots <= vamp_web.SERVER_CONNECTIONS {
+        limits.max_in_flight = slots
+    }
+    if ready != vamp_web.server_ready(ready.port, .Some(limits)) {
         fail Diagnostic { code: "VAMP_SERVER_CONTROLS", message: "App did not confirm the requested server controls.",
             hint: .Some("Omit worker, drain and realtime options or use an app with worker controls such as journal.") }
     }
@@ -233,10 +297,11 @@ priv fn server_commands() -> Vec<Command> {
     let entries: Vec<Command> = []
     for name in ["server", "dev"] {
         let info = CommandInfo {
-            path: name.clone(), usage: "vamp $name [--port N] [--database PATH] [--editor] [--workers N] [--max-in-flight N] [--drain-ms N] [--realtime off|sse] [--max-request-bytes N] [--requests-per-minute N]",
+            path: name.clone(), usage: "vamp $name [--port N] [--database PATH] [--tls-cert PATH --tls-key PATH] [--editor] [--workers N] [--max-in-flight N] [--drain-ms N] [--realtime off|sse] [--max-request-bytes N] [--requests-per-minute N]",
             description: if name == "dev" { "Restart on source changes." } else { "Run the local server." },
-            arguments: ["[--port N]", "[--database PATH]", "[--editor]", "[--workers N]", "[--max-in-flight N]", "[--drain-ms N]", "[--realtime off|sse]", "[--max-request-bytes N]", "[--requests-per-minute N]"],
-            requires_app: true, examples: ["vamp $name --port 3000", "vamp $name --workers 2 --max-in-flight 8 --drain-ms 5000 --realtime sse"],
+            arguments: ["[--port N]", "[--database PATH]", "[--tls-cert PATH --tls-key PATH]", "[--editor]", "[--workers N]", "[--max-in-flight N]", "[--drain-ms N]", "[--realtime off|sse]", "[--max-request-bytes N]", "[--requests-per-minute N]"],
+            requires_app: true, examples: ["vamp $name --port 3000", "vamp $name --workers 2 --max-in-flight 8 --drain-ms 5000 --realtime sse",
+                "vamp $name --tls-cert ../cert.pem --tls-key ../key.pem"],
         }
         entries.push(Command { info, handler: .Server })
     }
@@ -263,7 +328,9 @@ priv fn read_ready(mut child: std.sys.IoChild, signals: std.sys.SignalWatcher, r
             break
         }
     }
-    let hint: Option<str> = if controls_requested(request.options) {
+    let hint: Option<str> = if request.options.tls_cert is .Some {
+        .Some("Check the app's TLS support, certificate and matching key.")
+    } else if controls_requested(request.options) {
         .Some("Check the app's worker support and scheduler capacity or retry without server controls.")
     } else { .None }
     fail Diagnostic { code: "VAMP_SERVER_START", message: "Server did not report readiness. Check the port and database schema.", hint }
@@ -312,9 +379,18 @@ priv fn server_exit(name: str, status: std.sys.Exit) -> Reply {
     error
 }
 
-priv fn compile_server(app: Project, signals: std.sys.SignalWatcher) -> Reply
+priv fn compile_server(app: Project, signals: std.sys.SignalWatcher, watching: bool) -> Reply
     needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process } fails { std.sys.IoError, Diagnostic } {
-    provide { ToolRunner.Watched(signals) } { build_app(app)? }
+    provide { ToolRunner.Watched(signals) } {
+        let result = build_app(app)?
+        if result.body.ok && watching && vamp_browser.local_driver(std.sys.Env.var("VAMP_DEV_SESSION") ?? "") {
+            try { compile_dev_islands(app)? } catch {
+                std.sys.IoError { path, .. } => fail island_problem(path, "Could not prepare development modules."),
+                _ => ?,
+            }
+        }
+        result
+    }
 }
 
 priv fn development_command(move cmd: std.sys.Command) -> std.sys.Command {
@@ -344,12 +420,14 @@ priv fn refresh_development(app: Project, options: ServerOptions, mut current: s
 }
 
 priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std.sys.SignalWatcher) -> Reply
-    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Diagnostic } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } fails { std.sys.IoError, Diagnostic } {
     let watching = request.name == "dev"
     let cmd = server_command(app, request.options)?
     if watching { cmd = development_command(move cmd) }
     let edits = EditWatch { snapshot: if watching { source_snapshot(app)? } else { [] } }
-    let initial = compile_server(app, signals)?
+    let active = edits.snapshot.clone()
+    let pending: Option<DevChange> = .None
+    let initial = compile_server(app, signals, watching)?
     if !initial.body.ok {
         initial.body.command = request.name.clone()
         return initial
@@ -359,6 +437,11 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
         // Covers failed startup, read errors and timeouts as well as a reaped child.
         defer child.abort()
         let ready = read_ready(mut child, signals, request)?
+        if pending is .Some(edit) {
+            announce_update(edit, ready.port)
+            active = edits.snapshot.clone()
+            pending = .None
+        }
         let line = std.json.encode(ready)
         if json { std.sys.Stdio.eprintln(line) } else { std.sys.Stdio.write_out_no_sigpipe("$line\n")? }
         loop {
@@ -368,8 +451,9 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
                 return server_exit(request.name, drain(mut child, signal, request.limits.drain_ms)?)
             }
             if !watching || !edit_ready(mut edits, source_snapshot(app)?) { continue }
-            std.sys.Stdio.eprintln("Rebuilding…")
-            let rebuilt = try { compile_server(app, signals)? } catch {
+            let edit = development_change(app.root, active, edits.snapshot)
+            std.sys.Stdio.eprintln("Rebuilding after ${std.json.encode(edit.path)}…")
+            let rebuilt = try { compile_server(app, signals, watching)? } catch {
                 Diagnostic { code: "VAMP_CANCELLED", .. } => return server_exit(request.name, drain(mut child, .Term, request.limits.drain_ms)?),
                 Diagnostic { code, message, .. } => failure("dev", Diagnostic { code, message }),
                 _ => ?,
@@ -388,20 +472,22 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
             }
             let status = drain(mut child, .Term, request.limits.drain_ms)?
             if status != .Code(0) { return server_exit(request.name, status) }
+            pending = .Some(edit)
             break
         }
     }
 }
 
 priv fn run_server(request: ServerRequest, json: bool) -> Reply
-    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer signals.close()?
         supervise(app, request, json, signals)?
     } catch {
-        std.sys.IoError { path, .. } => failure(request.name, Diagnostic { code: "VAMP_SERVER_IO", message: "Server I/O failed at $path." }),
+        std.sys.IoError { path, .. } => failure(request.name, Diagnostic { code: "VAMP_SERVER_IO",
+            message: if request.options.tls_cert is .Some { "Server I/O failed." } else { "Server I/O failed at $path." } }),
         diagnostic => failure(request.name, diagnostic),
     }
 }

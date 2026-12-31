@@ -1,5 +1,94 @@
 namespace vamp_publication
 
+test "published summaries reach both lists and the matching description without replacing article text" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/public/assets")?
+        std.sys.write_text("/app/public/assets/vamp.css", "body {}")?
+        std.sys.write_text("/app/posts.json", r#"[
+          {"slug":"hill","published":true,"title":"Hill","body":"Full hill article","summary":"A <hill> & café","tags":["walks"]},
+          {"slug":"sea","published":true,"title":"Sea","body":"Quiet waves"},
+          {"slug":"secret","published":false,"summary":{"draft":"hidden"}}
+        ]"#)?
+        for browser in [true, false] {
+            let out = "/blog-$browser"
+            publish_feed(.{ out: out.clone(), root: "/app", browser }, "/app/posts.json")?
+            for page in ["index.html", "posts/index.html"] {
+                let text = std.sys.Fs.read_text("$out/$page")?
+                assert text.count("A &lt;hill&gt; &amp; café") == 1
+                assert !text.contains("hidden") && !text.contains("Full hill article")
+            }
+            let hill = std.sys.Fs.read_text("$out/posts/hill/index.html")?
+            assert hill.contains(r#"name="description" content="A &lt;hill&gt; &amp; café""#)
+            assert hill.contains("Full hill article") && hill.contains("walks")
+            let sea = std.sys.Fs.read_text("$out/posts/sea/index.html")?
+            assert sea.contains(r#"name="description" content="Quiet waves""#) && !sea.contains("café")
+        }
+    }
+}
+
+test "malformed, duplicated and oversized published summaries are rejected" {
+    let head = r#"[{"slug":"story","title":"Story","published":true,"body":"Full article","summary":"#
+    for raw in ["null", "17", r#""one","summary":"two""#, r#""two\nlines""#, r#""bad\u0000value""#] {
+        let text = "$head$raw}]"
+        assert (try published_feed(text)) is .Err(_)
+    }
+    let full = ""
+    for _ in 0..320 { full.push("é") }
+    assert published_feed("$head\"$full\"}]")?.len() == 1
+    assert (try published_feed("$head\"${full}x\"}]")) is .Err(_)
+}
+
+test "feed tags preserve their order in each view and invalid drafts are never rendered" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/public/assets")?
+        std.sys.write_text("/app/public/assets/vamp.css", "body {}")?
+        std.sys.write_text("/app/posts.json", r#"[
+            {"slug":"night","title":"Night walk","body":"At dusk.","published":true,"tags":["walks","city-life","2026"]},
+            {"slug":"noon","title":"Midday","body":"A pause.","published":true,"tags":[]},
+            {"slug":"private","published":false,"tags":{"malformed":true},"cover":"missing"}
+        ]"#)?
+        for browser in [false, true] {
+            let out = "/site-$browser"
+            publish_feed(.{ out: out.clone(), root: "/app", browser }, "/app/posts.json")?
+            for path in ["index.html", "posts/index.html", "posts/night/index.html"] {
+                let page = std.sys.Fs.read_text("$out/$path")?
+                assert page.count(r#"<small class="post-tags">walks · city-life · 2026</small>"#) == 1
+                assert !page.contains("private") && !page.contains("malformed")
+            }
+            assert !std.sys.Fs.read_text("$out/posts/noon/index.html")?.contains("post-tags")
+            assert !std.sys.Fs.exists("$out/posts/private/index.html")?
+        }
+    }
+}
+
+test "published feed tags are unique short lowercase URL labels" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/public/assets")?
+        std.sys.write_text("/app/public/assets/vamp.css", "body {}")?
+        let site = Publication { out: "/out", root: "/app" }
+        let start = r#"[{"slug":"hill","title":"Hill","body":"View","published":true,"tags":"#
+        for tags in [r#"["a","a"]"#, r#"["a","b","c","d","e","f","g","h","i"]"#,
+                     r#"[""]"#, r#"["-x"]"#, r#"["x-"]"#, r#"["A"]"#, r#"["a_b"]"#, r#"["a/b"]"#,
+                     r#"["two words"]"#, r#"["<em>"]"#, r#"["é"]"#, r#"["123456789012345678901234567890123"]"#,
+                     r#""walks""#, "null", "[1]", "[false]"] {
+            std.sys.write_text("/app/posts.json", "$start$tags}]")?
+            assert (try publish_feed(site, "/app/posts.json")) is .Err(_)
+            assert !std.sys.Fs.exists("/out")?
+        }
+        for invalid in [r#"[{"published":false,"published":true,"slug":"p","title":"x","body":"x"}]"#,
+                        r#"[{"slug":"p","title":"x","body":"x","published":"false"}]"#,
+                        r#"[{"slug":"p","title":"x","body":"x","published":true,"tags":[],"tags":["a"]}]"#] {
+            std.sys.write_text("/app/posts.json", invalid)?
+            assert (try publish_feed(site, "/app/posts.json")) is .Err(_)
+            assert !std.sys.Fs.exists("/out")?
+        }
+        let limit = r#"["12345678901234567890123456789012","x","2","y","a--b","3","z","b-1"]"#
+        std.sys.write_text("/app/posts.json", "$start$limit}]")?
+        publish_feed(site, "/app/posts.json")?
+        assert std.sys.Fs.read_text("/out/index.html")?.contains("12345678901234567890123456789012 · x · 2 · y · a--b · 3 · z · b-1")
+    }
+}
+
 test "the in-process renderer uses the specified root, brand and browser with a real Hemocortex file" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
         let temp = std.r#test.TempDir.new_in("/tmp", "vamp-factory-publication")?

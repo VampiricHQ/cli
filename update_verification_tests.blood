@@ -89,6 +89,61 @@ test "frozen staging verifies the static exporter and keeps generated output out
     }
 }
 
+test "TLS-aware runtimes replace just the transitive grant and pin on generation and refresh" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, std.sys.Env.Test, ToolRunner.Upgrade("ok") } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        std.sys.Env.Test.set("TMPDIR", "/tmp")
+        let app = runtime_fixture(true)?
+        let grant = "        Grant { via: [\"http\", \"tls\"], caps: [.Fs] },\n"
+        let original_space = postgres_workspace(std.sys.Fs.read_text("/garden/workspace.blood")?)?
+        assert original_space.contains(grant)
+        std.sys.write_text("/garden/workspace.blood", original_space)?
+        let source = "/source/server/package.blood"
+        let server = std.sys.Fs.read_text(source)?
+        let dep = r#"Dep { name: "tls", source: .Blood, caps: [.Fs] }"#
+        std.sys.write_text(source, server.replace("Package {", "Package {\n    deps: [\n        $dep,\n    ]"))?
+        let lock = r#"Lock {
+    LockedDep {
+      name: "tls"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "same-commit"
+      hash: "same-hash"
+      path: "pkg/tls"
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "tls.io"
+      commit: "unrelated"
+    }
+}
+"#
+        std.sys.write_text("/garden/package.lock", lock)?
+        std.sys.write_text("/garden/config/static.blood", STATIC_SOURCE)?
+        let work = refresh_preview(app)?
+        let names: Vec<str> = []
+        for edit in work.plan.edits {
+            assert !names.contains(edit.change.path)
+            names.push(edit.change.path.clone())
+        }
+        assert names.contains("workspace.blood") && names.contains("package.lock")
+        assert std.sys.Fs.read_text("/garden/workspace.blood")? == original_space
+        assert std.sys.Fs.read_text("/garden/package.lock")? == lock
+        verify_upgrade(app, work)?
+        let next = lock.replace("commit: \"same-commit\"", "ref: \"refs/tags/v0.0.24\"\n      commit: \"same-commit\"")
+        assert std.sys.Fs.read_text("/garden/workspace.blood")? == original_space.replace(grant, "")
+        assert std.sys.Fs.read_text("/garden/package.lock")? == next
+        assert refresh_preview(app)?.plan.edits.is_empty()
+        std.sys.Fs.make_dir_all("/work")?
+        for api in [true, false] {
+            let files = app_sources("/work", NewRequest { app: "demo", local: "/source/web", dry_run: true, api })?
+            let grants = upgrade_file(files, "workspace.blood")?
+            assert !grants.contains(grant) && grants.contains("\"http\", \"tls.io\"")
+        }
+    }
+}
+
 test "a failed final receipt exchange rolls back the template and both vendored libraries" {
     provide { std.sys.MemFs } {
         let app = runtime_fixture(true)?

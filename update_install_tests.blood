@@ -47,6 +47,12 @@ priv layer ToolRunner.InstallTest(mode: str): ToolRunner {
         if cmd.cwd != "/garden" || cmd.args.len() < 5 ||
            cmd.args.slice(0, 5) != ["app", "update", "--local", "/release/web", "--json"] { fail unexpected }
         let preview = cmd.args.contains("--dry-run")
+        if mode == "islands" {
+            let env = cmd.env ?? []
+            if !env.contains("VAMP_BLOOD_WEB=/local/blood-web") || env.contains("OTHER_SETTING=leave-out") {
+                fail unexpected
+            }
+        }
         if mode == "conflict" || (!preview && mode == "failed") {
             let issue = plan_problem("config/boot.blood", "Keep local edits")
             return ChildReport { status: 3, stdout: std.json.encode(plan_reply("app update", Plan { errors: [issue] }).body) }
@@ -67,6 +73,17 @@ priv fn test_launcher(link: bool) -> Launcher needs { std.sys.Fs } fails { Diagn
         std.sys.Fs.symlink("old", "/bin/vamp")?
     } else { std.sys.write_text("/bin/vamp", "old")? }
     launcher_for("/bin/vamp", std.sys.Fs.resolve("/bin/vamp")?)?
+}
+
+test "island builds keep the explicit upstream path through candidate preview and application" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.InstallTest("islands") } {
+        let app = previous_app(true)?
+        std.sys.Env.Test.set("VAMP_BLOOD_WEB", "/local/blood-web")
+        std.sys.Env.Test.set("OTHER_SETTING", "leave-out")
+        for preview in [true, false] {
+            assert run_app_update("/release", .Some(app.clone()), preview)?.body.ok
+        }
+    }
 }
 
 test "verified candidates keep the original launcher for both regular files and relative links" {

@@ -268,6 +268,11 @@ priv fn verify_upgrade(app: Project, work: Prepared) needs { std.sys.Clock, std.
     copy_upgrade(app, root, work, inputs)?
     let staged = locate_project(root)?
     let lock = original(work.state, "package.lock")?
+    for edit in work.plan.edits {
+        if edit.change.path == "package.lock" && edit.change.operation == "replace" {
+            lock = .Some(server_lock(lock ?? "")?)
+        }
+    }
     if lock is .None || !matches_bytes("$root/package.lock", lock) {
         fail plan_problem("package.lock", "Restore the application lock before updating")
     }

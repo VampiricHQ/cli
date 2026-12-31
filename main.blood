@@ -21,7 +21,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .StaticPreview(options) => provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Signals.Live } {
             run_preview(options, plan.json)
         },
-        .Server(request) => provide { std.sys.Signals.Live } { run_server(request, plan.json) },
+        .Server(request) => provide { std.sys.Signals.Live, std.sys.Clock.Live, std.sys.Net.Live,
+            std.sys.Poll.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_server(request, plan.json) },
         .Studio(options) => provide { std.sys.Signals.Live } { run_studio(options, plan.json) },
         .Database(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_database(request) },
         .Assets(request) => provide { ToolRunner.Local } { execute_assets(request) },
