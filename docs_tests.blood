@@ -86,6 +86,9 @@ test "Rails navigation and package installation are available offline in text an
     assert body.data.topics[0].summary.contains("blood pkg add")
     assert body.data.topics[0].summary.contains("package.lock")
     assert body.data.topics[0].summary.contains("vamp docs postgres")
+    assert body.data.topics[0].summary.contains("auto-run-setup")
+    assert render(doc_result(["docs", "image"])).contains("vamp add image --setup")
+    assert render(doc_result(["docs", "oidc"])).contains("No local setup prompt.")
     let pg = render(doc_result(["docs", "postgres"]))
     assert pg.contains("sql.pg.Open") && pg.contains("vamp add postgres --dry-run")
 }

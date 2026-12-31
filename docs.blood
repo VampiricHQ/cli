@@ -105,12 +105,15 @@ priv fn recipes() -> Vec<Recipe> {
     let names: Vec<str> = []
     for item in extension_catalog() {
         names.push(item.name.clone())
-        result.push(Recipe { name: item.name.clone(), command: "add", summary: "${item.purpose}\n  ${extension_install(item)}",
+        let local = if bundled_setup(item.name) is .Some(script) {
+            "After installation, press Enter to run setup.blood. ${script.summary} Retry with vamp add ${item.name} --setup."
+        } else { "No local setup prompt." }
+        result.push(Recipe { name: item.name.clone(), command: "add", summary: "${item.purpose}\n  $local\n  ${extension_install(item)}",
             example: "vamp add ${item.name} --dry-run", related: ["vamp check", "vamp test", "vamp docs extensions"] })
     }
     let list = std.text.join(names, ", ")
     result.push(Recipe { name: "extensions", command: "add",
-        summary: "Choose $list. For Blood's built-in PostgreSQL driver see vamp docs postgres. Run vamp docs NAME for use cases and the blood pkg add command. Preview capabilities and starter files with vamp add NAME --dry-run, then apply and track package.blood and package.lock.",
+        summary: "Choose $list. For Blood's built-in PostgreSQL driver see vamp docs postgres. Run vamp docs NAME for the blood pkg add command. Preview with vamp add NAME --dry-run. Track package.blood, package.lock and the starter. For local setup press Enter to accept or n to skip. Use --setup or --no-setup to override vamp settings auto-run-setup true. JSON, CI and pipes never prompt.",
         example: "vamp add stripe --dry-run --json", related: ["vamp docs credentials", "vamp docs rails", "vamp generate plugin Reports --dry-run --json"] })
     result
 }

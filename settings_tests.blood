@@ -1,0 +1,43 @@
+namespace vamp
+
+test "settings are user-scoped, persistent, and read-only until set" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        assert dispatch(["settings"]).action is .Settings(.None)
+        assert dispatch(["settings", "auto-run-setup", "true", "--json"]).action is .Settings(.Some(true))
+        assert dispatch(["settings", "auto-run-setup", "false"]).action is .Settings(.Some(false))
+        assert !immediate(["settings", "unknown", "true"]).body.ok
+        assert !immediate(["settings", "auto-run-setup", "1"]).body.ok
+        assert !immediate(["settings", "auto-run-setup", "true", "false"]).body.ok
+        assert !execute_settings(.Some(true)).body.ok
+        std.sys.Env.Test.set("HOME", "/home/dev")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", ".")
+        assert execute_settings(.None).body.data.summary == "auto-run-setup false"
+        assert !std.sys.Fs.exists("/home/dev/.config/vamp/settings.json")?
+        assert execute_settings(.Some(true)).body.ok
+        assert std.sys.Fs.exists("/home/dev/.config/vamp/settings.json")?
+        assert read_settings()?.auto_run_setup
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/prefs")
+        assert !read_settings()?.auto_run_setup
+        assert execute_settings(.Some(true)).body.ok
+        let show = execute_settings(.None)
+        assert show.body.data.settings is .Some(prefs) && prefs.auto_run_setup
+        assert std.sys.Fs.exists("/prefs/vamp/settings.json")?
+        assert execute_settings(.Some(false)).body.ok
+        assert !read_settings()?.auto_run_setup
+    }
+}
+
+test "malformed preferences and linked files cannot opt a user into running setup" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/prefs")
+        std.sys.Fs.make_dir_all("/prefs/vamp")?
+        let path = "/prefs/vamp/settings.json"
+        std.sys.write_text(path, "invalid")?
+        assert !execute_settings(.None).body.ok && !execute_settings(.Some(true)).body.ok
+        assert std.sys.Fs.read_text(path)? == "invalid"
+        std.sys.Fs.remove(path)?
+        std.sys.write_text("/untrusted", r#"{"auto_run_setup":true}"#)?
+        std.sys.Fs.symlink("/untrusted", path)?
+        assert !execute_settings(.None).body.ok
+    }
+}

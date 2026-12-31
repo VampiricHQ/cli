@@ -1,0 +1,23 @@
+namespace setups
+
+test "packing takes only explicit registry entries and rejects duplicates" {
+    let source = "    Extension { name: \"events\", purpose: \"A fixture.\" },\n"
+    assert catalog_names("$source    return .Some(Extension { name: \"postgres\" })\n")? == ["events"]
+    assert (try catalog_names("$source$source")) is .Err(_)
+    assert (try catalog_names("")) is .Err(_)
+}
+
+test "an empty summary skips setup and only matching modules with a run function can opt in" {
+    let header = "namespace vamp_events.setup\n\npub const SUMMARY: str = "
+    let blank = "$header\"\"\n"
+    let active = "$header\"Create tmp/events.\"\n"
+    let run = "\npub fn run() needs { std.sys.Fs } fails { std.sys.IoError } {\n    std.sys.Fs.make_dir_all(\"tmp/events\")?\n}\n"
+    assert pack("events", blank)? == ""
+    assert (try pack("events", "$blank$run")) is .Err(_)
+    assert (try pack("events", active)) is .Err(_)
+    assert (try pack("other", "$active$run")) is .Err(_)
+    assert (try pack("events", "$active$run\npub fn main() {}\n")) is .Err(_)
+    let packed = pack("events", "$active$run")?
+    assert packed.contains("\"events\" => .Some(") && packed.contains("$active$run")
+    assert pack("events", "$active$run// \"#\n")?.contains("source: r##\"")
+}

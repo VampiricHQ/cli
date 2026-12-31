@@ -40,6 +40,8 @@ priv struct Data {
     @std.Json(omit_empty) commands: Vec<CommandInfo> = []
     @std.Json(omit_empty) topics: Vec<DocTopic> = []
     @std.Json(omit_empty) summary: str = ""
+    @std.Json(omit_empty) setup: Option<SetupReport> = .None
+    @std.Json(omit_empty) settings: Option<CliSettings> = .None
     @std.Json(omit_empty) child_status: Option<u8> = .None
     @std.Json(omit_empty) count: Option<u64> = .None
     @std.Json(omit_empty) lint_findings: Option<u64> = .None

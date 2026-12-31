@@ -1,0 +1,84 @@
+namespace vamp
+
+priv struct SetupScript { summary: str, source: str }
+
+@derive(std.Json, Eq)
+priv struct SetupReport { status: str, summary: str }
+
+priv fn confirm_setup(name: str, summary: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out_no_sigpipe("Installed vamp_$name. $summary\n") ?? return false
+    loop {
+        let answer = new_answer("Run local setup (setup.blood)? [Y/n] ") ?? return false
+        if answer.is_empty() || answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes") { return true }
+        if answer.eq_ignore_ascii_case("n") || answer.eq_ignore_ascii_case("no") { return false }
+        std.sys.Stdio.eprintln("Press Enter for yes or type n to skip.")
+    }
+}
+
+// Keep main out of the extension library. A failed filesystem operation
+// returns its app-relative path without forwarding arbitrary child output.
+priv const SETUP_ENTRY: str = r#"
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        run()?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.write_out_no_sigpipe(path) ?? return 1
+            1
+        },
+    }
+}
+"#
+
+// The only executable input is the reviewed copy shipped with this CLI.
+// Run outside the staged install, with the app root as the working directory.
+priv fn run_setup(root: str, script: SetupScript) needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic } {
+    try {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = "${temp.path()}/setup.blood"
+        std.sys.write_text(path, "${script.source}$SETUP_ENTRY")?
+        let report = ToolRunner.run(tool_command(root, "blood", ["run", path]))?
+        if report.status != 0 {
+            fail Diagnostic { code: "VAMP_SETUP_FAILED", path: if safe_relative(report.stdout) { .Some(report.stdout) } else { .None },
+                message: "setup.blood exited with status ${report.status}. Check permissions and conflicting files or links." }
+        }
+    } catch {
+        std.sys.IoError { .. } => fail Diagnostic { code: "VAMP_SETUP_FAILED", message: "Cannot prepare setup.blood. Check temporary directory access." },
+        _ => ?,
+    }
+}
+
+priv fn setup_status(root: str, options: AddOptions, script: SetupScript, json: bool, unchanged: bool) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ToolRunner } fails { Diagnostic } {
+    if options.dry_run { return "preview" }
+    if options.no_setup { return "skipped" }
+    if !options.setup && !read_settings()?.auto_run_setup {
+        if unchanged || json || std.sys.Env.var("CI") is .Some || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) ||
+            !confirm_setup(options.name, script.summary) { return "skipped" }
+    }
+    run_setup(root, script)?
+    "completed"
+}
+
+priv fn finish_setup(app: Project, options: AddOptions, script: SetupScript, json: bool, unchanged: bool, mut reply: Reply)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ToolRunner } {
+    let retry = "vamp add ${options.name} --setup"
+    let status = try { setup_status(app.root, options, script, json, unchanged)? } catch {
+        issue => {
+            issue.hint = .Some("The extension is installed. Retry with $retry.")
+            reply.body.errors.push(issue)
+            reply.body.ok = false
+            reply.status = .Failed
+            reply.body.next = [retry.clone()]
+            "failed"
+        },
+    }
+    reply.body.data.setup = .Some(SetupReport { status: status.clone(), summary: script.summary.clone() })
+    reply.body.data.summary.push("\nLocal setup ($status)  ${script.summary}")
+    if status == "skipped" {
+        reply.body.data.summary.push("\nRun later with $retry")
+        reply.body.next.push(retry)
+    }
+}

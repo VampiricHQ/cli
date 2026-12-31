@@ -1,6 +1,6 @@
 namespace vamp
 
-/// The CLI ships a reviewed, offline catalog. Never evaluate a package-supplied install script.
+/// The CLI ships a reviewed, offline catalog. Local setup is a separate step after installation.
 priv struct Extension {
     name: str
     purpose: str

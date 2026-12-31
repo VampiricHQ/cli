@@ -322,6 +322,29 @@ The [catalog](https://github.com/VampiricHQ/web/blob/main/extensions/README.md) 
 
 For OpenID Connect, install Botan 3 and run `vamp add oidc`. The starter in `app/services/vamp_oidc.blood` supports [issuer discovery and automatic JWKS rotation](https://github.com/VampiricHQ/vamp_oidc/tree/v0.0.2) alongside a pinned RSA key option. Configure trusted origins on the server and reuse one client per configuration. Evaluate with `http.Client.Stub` and fictional data.
 
+### Run local setup
+
+With Vamp CLI 0.0.14 or later, run `vamp add image --dry-run` in an HTML app to preview the changes. Run `vamp add image` to install the extension. After the staged check and install, Vamp shows what its reviewed copy of `setup.blood` will do. Press **Enter** or type `y` to create `app/images/`, `tmp/bin/` and `storage/`. Type `n` to skip. ImageMagick is a separate prerequisite. Packages without local work finish without a prompt.
+
+- `vamp add image --setup` runs setup explicitly, including on an existing install. If setup fails, Vamp keeps the installation and exits with an error. Fix the reported conflict and retry the same command.
+- `vamp add image --no-setup` skips setup even when automatic setup is on. An unchanged installation never prompts.
+- `vamp settings` shows your preference. Use `vamp settings auto-run-setup true` to run reviewed setup across projects without asking. Use `vamp settings auto-run-setup false` to restore the default. The CLI stores this in `$XDG_CONFIG_HOME/vamp/settings.json` or `~/.config/vamp/settings.json`.
+
+JSON, CI and redirected input or output never prompt. Setup runs in these modes only with `--setup` or automatic setup enabled. A dry run always stays offline and skips execution. For extensions with local work, JSON includes `data.setup.summary` and `data.setup.status` (`preview`, `skipped`, `completed` or `failed`).
+
+### Maintain extension setup
+
+Follow the [extension setup contract](https://github.com/VampiricHQ/web/blob/main/CONTRIBUTING.md#extension-setup). Each reviewed extension repository supplies a root `setup.blood`. An empty `SUMMARY` means no local work. For an active script the CLI supplies a small `main` that calls `run()` with filesystem access from the app root. Review all paths and file edits. A package download, an app-local script or a website listing cannot supply executable code to this step.
+
+Place reviewed source checkouts in `../vampiric-extensions/vamp_NAME/` and run these commands from the CLI root with Blood 0.0.24.
+
+```sh
+blood run dev/tools/setups/main.blood -- ../vampiric-extensions
+blood run dev/tools/setups/main.blood -- ../vampiric-extensions --check
+```
+
+Review the generated `bundled_setups.blood` against the extension source and the pinned dependency. Include it in the CLI change. Test the prompt, retry, automatic setup and skip paths in a fresh app. Update the [ecosystem listing](https://github.com/VampiricHQ/vampiric.dev/tree/main/site/ecosystem) when local work changes.
+
 ### Try Hemocortex
 
 The wizard selects Hemocortex by default for a blog, full-stack application

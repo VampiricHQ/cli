@@ -57,7 +57,9 @@ priv layer Progress(width: Option<u64>, label: str): ToolRunner needs { std.sys.
     fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
         let columns = width ?? return provide { ToolRunner.Local } { ToolRunner.run(cmd)? }
         let phase = if label == "add" {
-            if cmd.args.contains("check") { "Checking staged app" } else { "Resolving extension" }
+            if cmd.args.contains("check") { "Checking staged app" }
+            else if cmd.args.contains("run") { "Running local setup" }
+            else { "Resolving extension" }
         } else if label == "new" {
             if cmd.args.contains("lock") { "Locking dependencies" }
             else if cmd.args.contains("check") { "Checking new app" }

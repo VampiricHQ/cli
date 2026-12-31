@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Preview, Explain, Add, Install, Update, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview, Server, Database, Studio, Inspect, SeoAudit, Lighthouse, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials }
+priv enum Handler { Preview, Explain, Add, Settings, Install, Update, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview, Server, Database, Studio, Inspect, SeoAudit, Lighthouse, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials }
 
 priv struct Command {
     info: CommandInfo
@@ -58,6 +58,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     entries.push(lighthouse_command())
     entries.push(new_command())
     entries.push(add_command())
+    entries.push(settings_command())
     entries.push(explain_command())
     entries.push(install_command())
     entries.push(update_command("update"))
@@ -119,7 +120,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Add(AddOptions), Install, Update(UpdateRequest), Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), StaticPreview(PreviewOptions), Server(ServerRequest), Database(DatabaseRequest), Studio(StudioOptions), Inspect(InspectRequest), SeoAudit(SeoOptions), Lighthouse(LighthouseOptions), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(AssetRequest), Credentials(str) }
+priv enum Action { Add(AddOptions), Settings(Option<bool>), Install, Update(UpdateRequest), Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), StaticPreview(PreviewOptions), Server(ServerRequest), Database(DatabaseRequest), Studio(StudioOptions), Inspect(InspectRequest), SeoAudit(SeoOptions), Lighthouse(LighthouseOptions), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(AssetRequest), Credentials(str) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -185,6 +186,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .Mail => mail_action(args),
             .Expand => expand_action(cli.parse<ExpandRequest>(args)?),
             .Add => parse_add(cli.parse<AddOptions>(args)?),
+            .Settings => parse_settings(args),
             .SeoAudit => parse_seo(cli.parse<SeoOptions>(args)?),
             .Lighthouse => parse_lighthouse(cli.parse<LighthouseOptions>(args)?),
             .Install => {

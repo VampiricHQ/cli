@@ -22,7 +22,9 @@ The packer builds `vamp.main` with frozen dependencies, reads the CLI version
 and checks the CLI, web and server package versions before publishing.
 The archive contains `bin/vamp`, `bin/hc_studio`, the matching `web/` and `server/` runtime
 sources, the license, the CLI guide and a manifest. The executable embeds
-the generator templates and offline recipe index. Keep the whole directory
+the generator templates, reviewed extension setup scripts and offline recipe index. Before
+packaging, [check the bundled setup sources](../../../README.md#maintain-extension-setup)
+against the reviewed extension checkouts from the CLI repository root. Keep the whole directory
 together when moving the installation.
 
 ### Verify the built-in publication renderer

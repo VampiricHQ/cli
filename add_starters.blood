@@ -1,6 +1,6 @@
 namespace vamp
 
-// Code in this file becomes editable application source. No package is allowed to run setup hooks.
+// These editable starters install before any reviewed local setup runs.
 priv fn extension_starter(name: str, app: str) -> Proposal {
     let place = match name {
         "admin" => "admin",

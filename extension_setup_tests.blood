@@ -1,0 +1,158 @@
+namespace vamp
+
+// Simulate the package manager and require the verified starter and dependency
+// to be published in the real app before the setup command can succeed.
+priv layer ToolRunner.ImageInstall(mode: str): ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let unexpected = plan_problem(".", "Unexpected setup or installation command")
+        let ok = ChildReport { status: 0, stdout: "" }
+        let item = find_extension("image") ?? fail unexpected
+        let url = "https://github.com/VampiricHQ/vamp_image.git"
+        let tag = extension_pin(item)
+        let root = cmd.cwd
+        if cmd.program != "blood" { fail unexpected }
+        if root != "/garden" {
+            if cmd.args == extension_arguments(item) {
+                let manifest = std.sys.Fs.read_text("$root/package.blood") ?? fail unexpected
+                let grants = if item.caps.is_empty() { "" } else { ", caps: [.${std.text.join(item.caps.split(","), ", .")}]" }
+                let dep = "Dep { name: \"vamp_image\", source: .Git { url: \"$url\", tag: \"$tag\" }$grants }"
+                let lock = "name: \"vamp_image\"\n      url: \"$url\"\n      version: \"${item.version}\"\n      ref: \"refs/tags/$tag\""
+                std.sys.write_text("$root/package.blood", "$manifest\n$dep\n") ?? fail unexpected
+                std.sys.write_text("$root/package.lock", lock) ?? fail unexpected
+                return ok
+            }
+            if cmd.args != ["--json", "check", "--frozen"] { fail unexpected }
+            if mode == "check" { return ChildReport { status: 1, stdout: "" } }
+            return ok
+        }
+        if mode == "skip" || cmd.args.len() != 2 || cmd.args[0] != "run" ||
+           !cmd.args[1].starts_with("/tmp/") || !cmd.args[1].ends_with("/setup.blood") { fail unexpected }
+        let source = std.sys.Fs.read_text(cmd.args[1]) ?? fail unexpected
+        if !source.contains("namespace vamp_image.setup") || !source.contains("pub fn main()") ||
+           !(std.sys.Fs.exists("/garden/app/pages/vamp_image.blood") ?? false) ||
+           !(std.sys.Fs.read_text("/garden/package.lock") ?? "").contains(url) { fail unexpected }
+        if mode == "fail" { return ChildReport { status: 1, stdout: "storage" } }
+        std.sys.Fs.make_dir_all("/garden/app/images") ?? fail unexpected
+        ok
+    }
+}
+
+priv fn setup_app() -> Project needs { std.sys.Fs, std.sys.Env.TestControl } fails { Diagnostic, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/tmp")?
+    std.sys.Env.Test.set("TMPDIR", "/tmp")
+    std.sys.Env.Test.set("HOME", "/home/dev")
+    previous_app(false)?
+}
+
+test "setup flags are mutually exclusive and preview only describes reviewed work" {
+    assert !immediate(["add", "image", "--no-setup", "--setup"]).body.ok
+    let .Add(options) = dispatch(["add", "vamp_image", "--setup", "--dry-run"]).action else { fail std.NotFound {} }
+    assert options.setup && options.dry_run && !options.no_setup
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, OfflineAdd } {
+        let app = setup_app()?
+        std.sys.Stdio.Capture.set_tty(true)
+        assert execute_settings(.Some(true)).body.ok
+        let reply = add_to(app, options)
+        assert reply.body.ok && reply.body.data.setup is .Some(plan) && plan.status == "preview"
+        assert render(reply).contains("tmp/bin") && !std.sys.Fs.exists("/garden/app/images")?
+        for item in extension_catalog() {
+            if item.name != "image" { assert bundled_setup(item.name) is .None }
+        }
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "interactive add prompts after installation, accepts Enter and preserves edits on repeat" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, ToolRunner.ImageInstall("ok") } {
+        let app = setup_app()?
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("maybe\n\nn\n")
+        let options = AddOptions { name: "image" }
+        let reply = add_to(app, options)
+        std.r#test.assert_eq(render(reply), reply.body.ok, true)
+        assert reply.body.data.setup is .Some(report) && report.status == "completed"
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("[Y/n]")
+        assert std.sys.Fs.exists("/garden/app/images")? && std.sys.Fs.list("/tmp")?.is_empty()
+        std.sys.write_text("/garden/app/pages/vamp_image.blood", "edited")?
+        assert add_to(app, options).body.ok && std.sys.Stdio.Capture.stdin_left() == 2
+        assert std.sys.Fs.read_text("/garden/app/pages/vamp_image.blood")? == "edited"
+    }
+}
+
+test "decline, EOF and unattended adds skip setup without losing the install" {
+    for mode in ["decline", "eof", "ci", "json", "pipe", "override"] {
+        provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, ToolRunner.ImageInstall("skip") } {
+            let app = setup_app()?
+            std.sys.Stdio.Capture.set_tty(mode != "pipe")
+            if mode != "eof" { std.sys.Stdio.Capture.feed_text("No\n") }
+            if mode == "ci" { std.sys.Env.Test.set("CI", "1") }
+            if mode == "override" { assert execute_settings(.Some(true)).body.ok }
+            let reply = add_to(app, AddOptions { name: "image", no_setup: mode == "override" }, mode == "json")
+            std.r#test.assert_eq(render(reply), reply.body.ok, true)
+            assert reply.body.data.setup is .Some(report) && report.status == "skipped"
+            assert reply.body.next.contains("vamp add image --setup")
+            assert std.sys.Fs.exists("/garden/config/image_worker.blood")?
+            if mode != "decline" && mode != "eof" {
+                assert std.sys.Stdio.Capture.stdin_left() == 3 && std.sys.Stdio.Capture.stdout_text()? == ""
+            }
+        }
+    }
+}
+
+test "failed install never prompts and failed setup keeps the install for a noninteractive retry" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let app = setup_app()?
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("yes\n")
+        let options = AddOptions { name: "image" }
+        provide { ToolRunner.ImageInstall("check") } {
+            assert !add_to(app, options).body.ok && std.sys.Stdio.Capture.stdin_left() == 4
+            assert !std.sys.Fs.exists("/garden/config/image_worker.blood")?
+        }
+        provide { ToolRunner.ImageInstall("fail") } {
+            let failed = add_to(app, options)
+            assert exit_code(failed.status) == 1 && !failed.body.ok
+            assert failed.body.errors[0].code == "VAMP_SETUP_FAILED" && failed.body.errors[0].path == .Some("storage")
+            assert failed.body.next == ["vamp add image --setup"]
+            assert std.sys.Fs.exists("/garden/config/image_worker.blood")?
+        }
+        provide { ToolRunner.ImageInstall("ok") } {
+            let retry = add_to(app, AddOptions { name: "image", setup: true }, true)
+            assert retry.body.ok && retry.body.data.changes.is_empty()
+            assert retry.body.data.setup is .Some(report) && report.status == "completed"
+            assert std.sys.Fs.exists("/garden/app/images")?
+        }
+    }
+}
+
+test "per-user automatic setup works in JSON without a prompt" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, ToolRunner.ImageInstall("ok") } {
+        let app = setup_app()?
+        assert execute_settings(.Some(true)).body.ok
+        std.sys.Stdio.Capture.set_tty(true)
+        let reply = add_to(app, AddOptions { name: "image" }, true)
+        assert reply.body.ok && std.sys.Fs.exists("/garden/app/images")?
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+@timeout(ms: 240_000)
+test "the bundled Image setup runs with Blood in the app and refuses a conflicting path" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, ToolRunner.Local } {
+        let app = std.r#test.TempDir.new()?
+        defer app.close_quiet()
+        let root = app.path()
+        let script = bundled_setup("image") ?? fail std.NotFound {}
+        std.sys.write_text("$root/setup.blood", "An app file is never a setup source.")?
+        std.sys.write_text("$root/storage", "keep")?
+        let conflict = try run_setup(root, script)
+        assert conflict is .Err(issue) && issue.path == .Some("storage")
+        assert std.sys.Fs.read_text("$root/storage")? == "keep" && !std.sys.Fs.exists("$root/tmp")?
+        std.sys.Fs.remove("$root/storage")?
+        run_setup(root, script)?
+        for name in ["app/images", "tmp/bin", "storage"] {
+            assert std.sys.Fs.lstat("$root/$name")?.kind == .Dir
+        }
+        assert std.sys.Fs.read_text("$root/setup.blood")? == "An app file is never a setup source."
+    }
+}

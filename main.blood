@@ -38,7 +38,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             execute_lighthouse(options)
         },
         .Expand(request) => provide { ToolRunner.Local } { execute_expand(request) },
-        .Add(options) => provide { std.tasks.PoolTasks, Progress(width, "add") } { execute_add(options) },
+        .Add(options) => provide { std.tasks.PoolTasks, Progress(width, "add") } { execute_add(options, plan.json) },
+        .Settings(value) => execute_settings(value),
         .Install => provide { ToolRunner.Local } { execute_install() },
         .Update(request) => provide { ToolRunner.Local, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } { execute_update(request) },
         .New(request) => provide { std.tasks.PoolTasks, Progress(width, "new"),

@@ -5,23 +5,29 @@ priv struct AddOptions {
     @cli.Command(positional: true)
     name: str
     dry_run: bool = false
+    setup: bool = false
+    no_setup: bool = false
 }
 
 priv fn add_command() -> Command {
     Command { handler: .Add, info: CommandInfo {
-        path: "add", usage: "vamp add NAME [--dry-run]", arguments: ["NAME", "[--dry-run]"],
-        description: "Install a reviewed extension and editable starter. Preview the pinned source and access offline.",
-        mutating: true, requires_app: true, examples: ["vamp add stripe --dry-run --json", "vamp add permissions", "vamp add hemocortex --dry-run"],
+        path: "add", usage: "vamp add NAME [--dry-run] [--setup|--no-setup]", arguments: ["NAME", "[--dry-run]", "[--setup|--no-setup]"],
+        description: "Install a reviewed extension and starter. Preview offline or choose whether to run local setup after installation.",
+        mutating: true, requires_app: true, examples: ["vamp add stripe --dry-run --json", "vamp add image --setup", "vamp add image --no-setup"],
     } }
 }
 
 priv fn parse_add(options: AddOptions) -> Action {
+    if options.setup && options.no_setup {
+        return .Print(usage_error("add", code: "VAMP_INVALID_ARGUMENT",
+            message: "Choose either --setup or --no-setup.", next: "vamp help add"))
+    }
     let name = options.name.strip_prefix("vamp_") ?? options.name.clone()
     if find_extension(name) is .None {
         return .Print(usage_error("add", code: "VAMP_UNKNOWN_EXTENSION",
             message: "Choose a reviewed extension by its short name.", next: "vamp docs extensions"))
     }
-    .Add(AddOptions { name, dry_run: options.dry_run })
+    .Add(AddOptions { name, dry_run: options.dry_run, setup: options.setup, no_setup: options.no_setup })
 }
 
 priv fn install_label(item: Extension) -> str {
@@ -224,7 +230,7 @@ priv fn stage_add(app: Project, item: Extension, mut work: Prepared)
     if !valid_files(app.root, inputs) { fail plan_problem(".", "Application changed during installation. Preview again") }
 }
 
-priv fn add_to(app: Project, options: AddOptions) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+priv fn add_to(app: Project, options: AddOptions, json: bool = false) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ToolRunner } {
     let item = find_extension(options.name) ?? return usage_error("add", code: "VAMP_UNKNOWN_EXTENSION",
         message: "Unknown extension.", next: "vamp docs extensions")
     try {
@@ -240,6 +246,9 @@ priv fn add_to(app: Project, options: AddOptions) -> Reply needs { std.sys.Fs, s
         reply.body.next = if options.dry_run && !unchanged { ["vamp add ${item.name}"] } else {
             ["vamp docs ${item.name}", "vamp check", "vamp test"]
         }
+        if bundled_setup(item.name) is .Some(script) {
+            finish_setup(app, options, script, json, unchanged, mut reply)
+        }
         reply
     } catch {
         std.sys.IoError { .. } => plan_reply("add", Plan { errors: [plan_problem(".", "Check application and temporary directory access")] }),
@@ -247,9 +256,9 @@ priv fn add_to(app: Project, options: AddOptions) -> Reply needs { std.sys.Fs, s
     }
 }
 
-priv fn execute_add(options: AddOptions) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+priv fn execute_add(options: AddOptions, json: bool) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ToolRunner } {
     let cwd = std.sys.Fs.resolve(".") ?? return plan_reply("add", Plan { errors: [plan_problem(".", "Check app directory")] })
-    try { add_to(locate_project(cwd)?, options) } catch {
+    try { add_to(locate_project(cwd)?, options, json) } catch {
         issue => plan_reply("add", Plan { errors: [issue] }),
     }
 }

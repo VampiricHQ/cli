@@ -1,0 +1,71 @@
+namespace vamp
+
+@derive(std.Json, Eq, Copy)
+priv struct CliSettings {
+    auto_run_setup: bool = false
+}
+
+priv fn settings_command() -> Command {
+    Command { handler: .Settings, info: CommandInfo {
+        path: "settings", usage: "vamp settings [auto-run-setup [true|false]]", arguments: ["[auto-run-setup [true|false]]"],
+        description: "Show per-user preferences or enable automatic local extension setup. Set false to ask in a terminal again.",
+        mutating: true, examples: ["vamp settings", "vamp settings auto-run-setup true", "vamp settings auto-run-setup false"],
+    } }
+}
+
+priv fn parse_settings(args: [str]) -> Action {
+    if args.is_empty() { return .Settings(.None) }
+    if args[0] == "auto-run-setup" {
+        if args.len() == 1 { return .Settings(.None) }
+        if args.len() == 2 && (args[1] == "true" || args[1] == "false") {
+            return .Settings(.Some(args[1] == "true"))
+        }
+    }
+    .Print(usage_error("settings", code: "VAMP_INVALID_ARGUMENT",
+        message: "Use vamp settings or vamp settings auto-run-setup true|false.", next: "vamp help settings"))
+}
+
+// An app checkout must never supply consent. Ignore relative config paths.
+priv fn settings_directory() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && dir.starts_with("/") {
+        return .Some(std.path.join(dir, "vamp"))
+    }
+    if std.sys.Env.var("HOME") is .Some(home) && home.starts_with("/") {
+        return .Some(std.path.join(home, ".config/vamp"))
+    }
+    .None
+}
+
+priv fn read_settings() -> CliSettings needs { std.sys.Fs, std.sys.Env } fails { Diagnostic } {
+    let dir = settings_directory() ?? return CliSettings {}
+    let path = "$dir/settings.json"
+    let invalid = Diagnostic { code: "VAMP_SETTINGS", path: .Some(path.clone()),
+        message: "Cannot read Vamp settings. Check the file and its auto_run_setup boolean." }
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, 16384)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return CliSettings {},
+        _ => fail invalid,
+    }
+    std.json.decode<CliSettings>(bytes.to_str() ?? fail invalid) ?? fail invalid
+}
+
+priv fn execute_settings(value: Option<bool>) -> Reply needs { std.sys.Fs, std.sys.Env } {
+    try {
+        let settings = read_settings()?
+        if value is .Some(enabled) {
+            let dir = settings_directory() ?? fail Diagnostic { code: "VAMP_SETTINGS",
+                message: "Set an absolute XDG_CONFIG_HOME or HOME to save Vamp settings." }
+            settings.auto_run_setup = enabled
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.write_atomic("$dir/settings.json", "${std.json.encode(settings)}\n")?
+        }
+        success("settings", Data { summary: "auto-run-setup ${settings.auto_run_setup}", settings: .Some(settings) })
+    } catch {
+        std.sys.IoError { path, .. } => settings_failure(Diagnostic { code: "VAMP_SETTINGS", path: .Some(path),
+            message: "Cannot save Vamp settings. Check directory permissions." }),
+        issue => settings_failure(issue),
+    }
+}
+
+priv fn settings_failure(issue: Diagnostic) -> Reply {
+    Reply { status: .Failed, body: Envelope { ok: false, command: "settings", errors: [issue.clone()] } }
+}
