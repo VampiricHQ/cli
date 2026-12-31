@@ -106,7 +106,7 @@ __EDITOR_ROUTES__        ],
 }
 
 priv fn __PLURAL___handle(req: http.Request, action: str, config: AppConfig) -> http.Response
-    needs { sql.Db, vamp_web.AssetUrls, vamp_web.Events } {
+    needs { sql.Db, vamp_web.AssetUrls__EVENTS__ } {
     if action == "__PLURAL___index" {
         let rows = __PLURAL___index() ?? return http.Response.status(500)
         return render___PLURAL__(rows)
@@ -145,7 +145,8 @@ __EDITOR_DISPATCH__    http.Response.status(404)
         source = source.replace("config: AppConfig", "_config: AppConfig")
             .replace("__EDITOR_DISPATCH__    http.Response.status(404)", "    __PLURAL___private(req, false)")
     }
-    render_component(source.replace("__MIGRATION__", migration).replace("__EDITOR_ROUTES__", extra)
+    let events = if editor || spec.owned { ", vamp_web.Events" } else { "" }
+    render_component(source.replace("__EVENTS__", events).replace("__MIGRATION__", migration).replace("__EDITOR_ROUTES__", extra)
         .replace("__EDITOR_DISPATCH__", serve), ctx, spec)
 }
 

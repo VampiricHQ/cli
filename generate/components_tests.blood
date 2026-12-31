@@ -155,7 +155,9 @@ test "generated resource routes share the typed expansion and writes stay opt in
     assert reader.contains("vamp_web.resource_routes(")
     assert reader.contains("model: \"BlogPost\", path: \"blog_posts\"")
     assert !reader.contains("/editor/") && !reader.contains(".Post")
+    assert reader.contains("needs { sql.Db, vamp_web.AssetUrls }")
     let writer = routing_source(.{ app: "garden" }, spec, true)
+    assert writer.contains("needs { sql.Db, vamp_web.AssetUrls, vamp_web.Events }")
     assert writer.contains("vamp_web.resource_routes(") && writer.contains("/editor/blog_posts/new")
     assert writer.contains("endpoints: [") && writer.count("        ],\n") == 1
     let found = false
