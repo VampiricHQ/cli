@@ -529,8 +529,10 @@ both processes. All data lives in disposable directories.
 
 #### Generate one of the three database examples
 
-Use Vamp CLI 0.0.17 with Blood 0.0.24, GitHub access,
-`curl` and `tar`. Previewing the files works offline. Installing downloads
+The 0.0.18 development CLI installs the Web 0.0.18 examples with gzip
+stylesheets. The published 0.0.17 CLI still selects the earlier revisions.
+Use Blood 0.0.24, GitHub access, `curl` and `tar`.
+Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
 it. The first argument is the destination. The application keeps its original
 package name and framework code.

@@ -24,6 +24,9 @@ test "the local CLI installs each pinned application outside a source tree and p
             assert project.name == name && project.member == "." && project.example_targets is .Some
             assert !std.sys.Fs.exists("$dir/.git")?
             assert std.sys.Fs.exists("$dir/.vamp/generators/new.json")?
+            let version = std.sys.Fs.read_text("$dir/framework/vamp_web/version.blood")?
+            assert version.contains("\"${vamp_web.version()}\"")
+            assert std.sys.Fs.read_text("$dir/app/assets/encodings.json")?.trim() == "[\"gzip\"]"
             assert std.json.decode<Envelope>(run_acceptance(cli, temp.path(), args)?)?.data.changes.is_empty()
             for expected in [4u64, 0u64] {
                 let db = std.json.decode<Envelope>(run_acceptance(cli, dir, ["db", "prepare"])?)?
