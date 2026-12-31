@@ -2,7 +2,7 @@ namespace __APP__.site.feed
 
 // The feed build needs only the filesystem. Keep the database driver and
 // project setup outside its compilation graph.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() != 1 { return 2 }
     let path = std.sys.Env.var("VAMP_FEED") ?? return 2
