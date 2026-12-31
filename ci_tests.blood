@@ -19,7 +19,8 @@ priv layer ToolRunner.CiBindings: ToolRunner {
 }
 
 test "CI stops at check when valid Blood has a broken behavior registration" {
-    provide { std.sys.Env.Test, std.sys.MemFs, ToolRunner.CiBindings } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Env.Test, std.sys.MemFs, ToolRunner.CiBindings } {
         std.sys.Fs.make_dir_all("/app/config")?
         std.sys.write_text("/app/package.lock", "Lock { deps: [] }")?
         std.sys.write_text("/app/config/behaviors.blood", "namespace garden\n// vamp:begin behaviors\n")?

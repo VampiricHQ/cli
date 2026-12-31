@@ -1,0 +1,57 @@
+namespace vamp_publication
+
+test "the in-process renderer uses the specified root, brand and browser with a real Hemocortex file" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-factory-publication")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let db = "$root/tmp/development.hcx"
+        std.sys.Fs.make_dir_all("$root/tmp")?
+        std.sys.Fs.make_dir_all("$root/public/assets")?
+        std.sys.write_text("$root/public/assets/vamp.css", "/* winter theme */")?
+        let invalid: Option<vamp_web.DatabaseReport> = try prepare(["db", "seed", "--database", "$root/other.hcx"])
+        assert invalid is .None && !std.sys.Fs.exists("$root/other.hcx")?
+        assert (try publish_database(.{ name: "winter", out: "$root/early", root: root.clone() }, db)) is .Err(_)
+        assert !std.sys.Fs.exists(db)?
+        let migrated = prepare(["db", "prepare", "--database", db.clone()])?
+        assert migrated.error.is_empty() && migrated.applied == 3
+        assert prepare(["db", "seed", "--database", db.clone()])?.error.is_empty()
+        for browser in [false, true] {
+            let out = "$root/site-$browser"
+            publish_database(.{ name: "winter", out: out.clone(), root: root.clone(), browser }, db)?
+            assert std.sys.Fs.read_text("$out/assets/vamp.css")?.starts_with("/* winter theme */")
+            for path in ["index.html", "posts/index.html", "posts/first-frost/index.html"] {
+                let page = std.sys.Fs.read_text("$out/$path")?
+                assert page.contains(" · winter</title>") && page.contains(">winter</a>")
+                assert !page.contains("vamp_publication") && !page.contains("field-draft")
+                assert page.count("/assets/vamp-browser.js") == (if browser { 1 } else { 0 })
+            }
+            assert !std.sys.Fs.exists("$out/posts/field-draft")?
+        }
+    }
+}
+
+test "feed and database render identical files for the same published story" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let _ = sql"INSERT INTO posts (id, slug, title, body, published)
+            VALUES (1, 'frost', 'Cold & clear', 'Time for <ice>', TRUE)".exec()?
+        std.sys.Fs.make_dir_all("/project/public/assets")?
+        std.sys.write_text("/project/public/assets/vamp.css", "body {}")?
+        std.sys.write_text("/project/entries.json", r#"[
+            {"slug":"frost","title":"Cold & clear","body":"Time for <ice>","published":true},
+            {"slug":"draft","title":"Never shown","body":"private","published":false,"cover":"missing"}
+        ]"#)?
+        for browser in [false, true] {
+            let database = "/db-$browser"
+            let feed = "/feed-$browser"
+            publish_site(database, "body {}", "winter & spring", browser)?
+            publish_feed(.{ name: "winter & spring", out: feed.clone(), root: "/project", browser }, "/project/entries.json")?
+            for path in ["index.html", "posts/index.html", "posts/frost/index.html", "assets/vamp.css"] {
+                assert std.sys.Fs.read_text("$database/$path")? == std.sys.Fs.read_text("$feed/$path")?
+            }
+            assert std.sys.Fs.read_text("$feed/index.html")?.contains("winter &amp; spring")
+            assert !std.sys.Fs.exists("$feed/posts/draft")?
+        }
+    }
+}

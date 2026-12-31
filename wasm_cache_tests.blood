@@ -1,0 +1,113 @@
+namespace vamp
+
+// The fake compiler emits a real ABI fixture. Count both the compiler and
+// validator calls so accepting a cached module without validation fails here.
+priv layer ToolRunner.CountWasm(log: str): ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let bad = client_source_error("clients/browser/main.blood")
+        let prior = std.sys.Fs.read_text(log) ?? ""
+        if cmd.program == "wasm-validate" {
+            let path = cmd.args[0]
+            if !path.starts_with("${cmd.cwd}/") || !(std.sys.Fs.exists(path) ?? false) { fail bad }
+            let cached = path.ends_with("/cached.wasm")
+            let action = if cached { "hit " } else { "validate " }
+            std.sys.write_text(log, "$prior$action") ?? fail bad
+            if cached && (std.sys.Fs.exists("$log.reject") ?? false) { return ChildReport { status: 1, stdout: "" } }
+        } else {
+            if cmd.program != "blood" || !cmd.args.contains("wasm32-unknown") { fail bad }
+            std.sys.write_text(log, "${prior}compile ") ?? fail bad
+            std.sys.Fs.write(cmd.args[cmd.args.len() - 1], abi_sample(.{})) ?? fail bad
+        }
+        ChildReport { status: 0, stdout: "" }
+    }
+}
+
+priv fn wasm_cache_fixture(root: str) -> Project needs { std.sys.Fs } fails { std.sys.IoError } {
+    for tool in ["blood", "clang", "wasm-ld", "wasm-validate"] { cache_test_binary("$root/$tool", tool)? }
+    let app = context_app()
+    app.root = "$root/app"
+    app.workspace = app.root.clone()
+    std.sys.Fs.make_dir_all("${app.root}/clients/browser")?
+    std.sys.write_text("${app.root}/package.lock", "locked")?
+    let files = Vec.new<Proposal>()
+    add_browser_starter(mut files)
+    for file in files { std.sys.write_text("${app.root}/${file.path}", file.content)? }
+    app
+}
+
+priv fn expect_wasm(app: Project, cache: Option<ExporterCache>, log: str, trace: str)
+    needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError, std.Malformed } {
+    std.sys.write_text(log, "")?
+    let bytes = compile_client(app, cache)?
+    assert client_abi(bytes.view_of())
+    assert std.sys.Fs.read_text(log)? == trace
+}
+
+test "static Wasm reuses validated starter output and follows staged source, SDK and environment changes" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-wasm-cache")?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        std.sys.Env.Test.set("HOME", root)
+        std.sys.Env.Test.set("PATH", root)
+        std.sys.Env.Test.set("TMPDIR", root)
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "$root/cache")
+        let app = wasm_cache_fixture(root)?
+        let cache = exporter_cache(app, true)
+        assert cache is .Some(_)
+        let log = "$root/calls"
+        let miss = "compile validate "
+        provide { ToolRunner.CountWasm(log) } {
+            expect_wasm(app, cache, log, miss)?
+            expect_wasm(app, cache, log, "hit ")?
+            expect_wasm(app, .None, log, miss)?
+            // Deliberately hold the outer key fixed while changing staged inputs.
+            let source = "${app.root}/clients/browser/main.blood"
+            std.sys.write_text(source, std.sys.Fs.read_text(source)?.replace("1024", "1023"))?
+            expect_wasm(app, cache, log, miss)?
+            for tool in ["clang", "wasm-ld"] {
+                cache_test_binary("$root/$tool", "updated $tool")?
+                expect_wasm(app, cache, log, miss)?
+            }
+            std.sys.Env.Test.set("BLOOD_WASM_LD", "$root/wasm-ld")
+            expect_wasm(app, cache, log, miss)?
+            expect_wasm(app, cache, log, "hit ")?
+            std.sys.Env.Test.set("VAMP_STATIC_CACHE", "0")
+            expect_wasm(app, exporter_cache(app, true), log, miss)?
+        }
+    }
+}
+
+test "a tampered, symlinked, invalid or ABI-incompatible Wasm hit is recompiled" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-wasm-cache")?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        std.sys.Env.Test.set("HOME", root)
+        std.sys.Env.Test.set("PATH", root)
+        std.sys.Env.Test.set("TMPDIR", root)
+        let app = wasm_cache_fixture(root)?
+        let site: Option<ExporterCache> = .Some(ExporterCache { binary: "$root/exporter", key: "site-key" })
+        let binary = "$root/exporter.wasm"
+        let log = "$root/calls"
+        let miss = "compile validate "
+        provide { ToolRunner.CountWasm(log) } {
+            expect_wasm(app, site, log, miss)?
+            std.sys.write_text(binary, "damaged")?
+            expect_wasm(app, site, log, miss)?
+            for path in [binary.clone(), "$binary.key"] {
+                std.sys.Fs.rename(path, "$path.original")?
+                std.sys.Fs.symlink("$path.original", path)?
+                expect_wasm(app, site, log, miss)?
+                assert std.sys.Fs.lstat(path)?.kind == .File
+            }
+            std.sys.write_text("$log.reject", "reject cached module")?
+            expect_wasm(app, site, log, "hit compile validate ")?
+            std.sys.Fs.remove("$log.reject")?
+            let key = std.sys.Fs.read_text("$binary.key")?.split(" ")[0].clone()
+            remember_wasm(ExporterCache { binary, key }, abi_sample(AbiSample { extra: true }))
+            expect_wasm(app, site, log, "hit compile validate ")?
+            expect_wasm(app, site, log, "hit ")?
+        }
+    }
+}

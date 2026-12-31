@@ -154,7 +154,34 @@ priv fn client_command(cwd: str, program: str, move args: Vec<str>) -> std.sys.C
     cmd
 }
 
-priv fn compile_client(app: Project) -> std.bytes.Bytes
+priv fn validate_client(stage: str, path: str, bytes: [u8]) needs { ToolRunner, std.sys.Env } fails { Diagnostic } {
+    if ToolRunner.run(client_command(stage, "wasm-validate", [path.clone()]))?.status != 0 {
+        fail Diagnostic { code: "VAMP_WASM_MODULE", message: "The compiler output failed Wasm validation." }
+    }
+    if !client_abi(bytes) {
+        fail Diagnostic { code: "VAMP_WASM_ABI", message: "Expected the v1 Blood client exports with no imports or start function." }
+    }
+}
+
+// Only a byte-for-byte match of the entire generated project is eligible.
+// Validate the portable module just like one produced by a local compiler.
+priv fn publication_browser(app: Project) -> std.bytes.Bytes
+    needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if compatibility_issue(app) is .Some(issue) { fail issue }
+    if std.sys.which("wasm-validate", .BinaryOnly) is .None {
+        fail Diagnostic { code: "VAMP_WASM_VALIDATOR", message: "Provide wasm-validate on PATH." }
+    }
+    let bytes = std.enc.base64_decode_vec(BROWSER_MODULE_BYTES, .Standard)
+        ?? fail Diagnostic { code: "VAMP_WASM_MODULE", message: "Cannot read the built-in browser module." }
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let path = temp.join(vamp_web.CLIENT_ASSET)?
+    std.sys.Fs.write_atomic(path, bytes.view_of())?
+    validate_client(temp.path(), path, bytes.view_of())?
+    std.bytes.Bytes.from_vec(move bytes)
+}
+
+priv fn compile_client(app: Project, cache: Option<ExporterCache> = .None) -> std.bytes.Bytes
     needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic } {
     if compatibility_issue(app) is .Some(issue) { fail issue }
     let linker = std.sys.Env.var("BLOOD_WASM_LD") ?? "wasm-ld"
@@ -183,6 +210,9 @@ priv fn compile_client(app: Project) -> std.bytes.Bytes
             "--json", "build", entry, "--frozen", "--target", "wasm32-unknown",
             "--emit", "cdylib", "-o", path.clone(),
         ])
+        // Only the generated, unregistered browser starter has a closed input set.
+        let snapshot: Option<ExporterCache> = if starter { wasm_cache(cache, stage, build) } else { .None }
+        if snapshot is .Some(hit) && cached_wasm(hit, stage) is .Some(module) { return module }
         // Check all registered sources, including actions the v1 host does
         // not dispatch. Unreachable definitions cannot borrow server code.
         let check = client_command(stage, "blood", ["--json", "check", "--frozen"])
@@ -198,11 +228,9 @@ priv fn compile_client(app: Project) -> std.bytes.Bytes
                 hint: .Some(hint) }
         }
         let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, vamp_web.MAX_ASSET_BYTES)?
-        if ToolRunner.run(client_command(stage, "wasm-validate", [path.clone()]))?.status != 0 {
-            fail Diagnostic { code: "VAMP_WASM_MODULE", message: "The compiler output failed Wasm validation." }
-        }
-        if !client_abi(bytes.view_of()) {
-            fail Diagnostic { code: "VAMP_WASM_ABI", message: "Expected the v1 Blood client exports with no imports or start function." }
+        validate_client(stage, path, bytes.view_of())?
+        if snapshot is .Some(before) && wasm_cache(cache, stage, build) is .Some(after) && after.key == before.key {
+            remember_wasm(before, bytes.view_of())
         }
         bytes
     } catch {

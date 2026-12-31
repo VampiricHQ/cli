@@ -1,0 +1,44 @@
+namespace vamp
+
+// The release key covers the app, lock, runtime and Blood compiler. Also
+// identify the actual staged sources, target, compiler environment and SDK.
+// The last build argument is a fresh private output path, never an input.
+priv fn wasm_cache(site: Option<ExporterCache>, stage: str, build: std.sys.Command) -> Option<ExporterCache>
+    needs { std.sys.Env, std.sys.Fs } {
+    let .Some(cache) = site else { return .None }
+    let inputs = exporter_inputs(stage) ?? return .None
+    let identity: Vec<str> = ["static-wasm-v1", cache.key.clone(), inputs, std.json.encode(build.env)]
+    for arg in build.args.slice(0, build.args.len() - 1) { identity.push(arg.clone()) }
+    for tool in ["blood", std.sys.Env.var("BLOOD_CC") ?? "clang", std.sys.Env.var("BLOOD_WASM_LD") ?? "wasm-ld"] {
+        let path = std.sys.which(tool, .BinaryOnly) ?? return .None
+        if !std.path.is_abs(path) { return .None }
+        let real = std.sys.Fs.resolve(path) ?? return .None
+        identity.push(exporter_stamp(real) ?? return .None)
+        identity.push(real)
+    }
+    let key = std.enc.hex_32(std.crypto.sha256(std.json.encode(identity)))
+    .Some(ExporterCache { binary: "${cache.binary}.wasm", key })
+}
+
+priv fn wasm_receipt(cache: ExporterCache, bytes: [u8]) -> str {
+    "${cache.key} ${std.enc.hex_32(std.crypto.sha256(bytes))}"
+}
+
+// Validate a private copy, so the validator sees exactly the bytes returned
+// to the publisher even if another process replaces the shared cache entry.
+priv fn cached_wasm(cache: ExporterCache, stage: str) -> Option<std.bytes.Bytes>
+    needs { ToolRunner, std.sys.Env, std.sys.Fs } {
+    let receipt = std.sys.Fs.read_regular_bounded_nofollow("${cache.binary}.key", 129) ?? return .None
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(cache.binary, vamp_web.MAX_ASSET_BYTES) ?? return .None
+    if (receipt.to_str() ?? "") != wasm_receipt(cache, bytes.view_of()) { return .None }
+    let path = "$stage/cached.wasm"
+    std.sys.Fs.write_atomic(path, bytes.view_of()) ?? return .None
+    validate_client(stage, path, bytes.view_of()) ?? return .None
+    .Some(bytes)
+}
+
+// An interrupted write or an unavailable cache must never break a build.
+priv fn remember_wasm(cache: ExporterCache, bytes: [u8]) needs { std.sys.Fs } {
+    std.sys.Fs.write_atomic(cache.binary, bytes) ?? return
+    std.sys.Fs.write_atomic("${cache.binary}.key", wasm_receipt(cache, bytes)) ?? return
+}

@@ -60,7 +60,8 @@ priv layer ToolRunner.Upgrade(mode: str): ToolRunner needs { std.sys.Fs } {
 }
 
 test "frozen staging verifies the static exporter and keeps generated output outside the app" {
-    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.Upgrade("ok") } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, std.sys.Env.Test, ToolRunner.Upgrade("ok") } {
         std.sys.Fs.make_dir_all("/tmp")?
         std.sys.Env.Test.set("TMPDIR", "/tmp")
         let app = runtime_fixture(true)?
@@ -108,7 +109,8 @@ test "a failed final receipt exchange rolls back the template and both vendored 
 
 test "compiler failures, skipped tests, lock drift, failed exports and source edits preserve the original app" {
     for mode in ["check", "skips", "lock", "export", "drift"] {
-        provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.Upgrade(mode) } {
+        provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, std.sys.Env.Test, ToolRunner.Upgrade(mode) } {
             std.sys.Fs.make_dir_all("/tmp")?
             std.sys.Env.Test.set("TMPDIR", "/tmp")
             let app = previous_app(false)?

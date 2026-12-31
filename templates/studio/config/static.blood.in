@@ -1,23 +1,27 @@
 namespace __APP__.site
 
 // vamp:static directory
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+// vamp:feed json site.feed
+// The feed build needs only the filesystem. Keep the database driver and
+// project setup outside its compilation graph.
+pub fn feed() -> u8 needs { std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() != 1 { return 2 }
-    let db = std.sys.Env.var("VAMP_DATABASE") ?? "tmp/development.hcx"
+    let path = std.sys.Env.var("VAMP_FEED") ?? return 2
+    provide { std.sys.SystemFs } {
+        __APP__.publish_feed(.{ out: args[0].clone() }, path)?
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
-        if !db.starts_with("hc://") && !std.sys.Fs.exists(db)? {
-            std.sys.Stdio.eprintln("Prepare the project with vamp db prepare and vamp db seed before building.")
-            return 1
-        }
-        try {
-            provide { vamp_hemocortex.Open(db) } {
-                __APP__.publish_site(args[0], std.sys.Fs.read_text("public/assets/vamp.css")?)?
-            }
-        } catch {
-            std.sys.IoError { kind, .. } => fail std.sys.io(kind, "check article slugs, referenced images and output directory"),
-            _ => fail std.sys.io(.Invalid, "check the database schema and file ownership or pass the live Studio address with --database")
-        }
+        // Project creation and publication share a native entry point. A
+        // normal export takes only the staging path and never runs seeds.
+        if args.len() != 1 { return __APP__.setup_publication(args)? }
+        let site = __APP__.Publication { out: args[0].clone() }
+        __APP__.publish_database(site, std.sys.Env.var("VAMP_DATABASE") ?? "tmp/development.hcx")?
     }
     0
 }

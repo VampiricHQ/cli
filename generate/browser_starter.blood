@@ -41,17 +41,6 @@ priv const BROWSER_LOADER: str = r#"// Vamp substitutes the verified module URL 
 })()
 "#
 
-priv const BROWSER_PACKAGE: str = """
-    Package {
-        name: "vamp_client"
-        entry: "vamp_client.main"
-        version: "0.0.1"
-        caps: []
-        ffi: Ffi { symbols: ["vamp_client_abi_v1", "vamp_title_utf8_v1"] }
-        deps: []
-    }
-    """
-
 priv fn add_browser_starter(mut files: Vec<Proposal>) {
     let site = false
     let script = r#"<script defer src="/assets/vamp-browser.js"></script>"#
@@ -66,26 +55,14 @@ priv fn add_browser_starter(mut files: Vec<Proposal>) {
         } else if files[i].path == STATIC_EXPORTER {
             files[i].content = files[i].content.replace("render_site_page(page, args[0])", "render_site_page(page, args[0], true)")
         } else if files[i].path == "app/views/publication.blood" {
-            files[i].content = files[i].content.replace("</head>", "$script</head>")
+            files[i].content = files[i].content.replace("const PUBLICATION_BROWSER: bool = false",
+                                                       "const PUBLICATION_BROWSER: bool = true")
             site = true
         }
     }
     if site { files.push(Proposal { path: BROWSER_BOOT, content: BROWSER_LOADER }) }
     files.push(Proposal { path: BROWSER_MANIFEST, content: BROWSER_PACKAGE })
-    files.push(Proposal { path: "clients/browser/main.blood", content: r#"namespace vamp_client
-// vamp:browser v1
-
-@export("vamp_client_abi_v1")
-pub fn main() -> u32 { 1 }
-
-// Hint only. The server still validates the submitted title.
-@export("vamp_title_utf8_v1")
-pub fn title_utf8(data: [u8]) -> u32 {
-    if data.len() > 1024 { return 4 }
-    let title = std.bytes.to_str(data) ?? return 3
-    if title.trim().is_empty() { 1 } else { 0 }
-}
-"# })
+    files.push(Proposal { path: "clients/browser/main.blood", content: BROWSER_SOURCE })
     files.push(Proposal { path: "clients/browser/title_tests.blood", content: r#"namespace vamp_client
 
 test "browser rule distinguishes blank input and valid UTF-8" {

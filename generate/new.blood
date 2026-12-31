@@ -184,7 +184,7 @@ priv fn stage_boot(root: str, app: str, files: Vec<Proposal>)
     exclusive("$root/.vamp/generators/new.json", "${std.json.encode(receipt)}\n")?
 }
 
-priv fn create_app(parent: str, request: NewRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+priv fn create_app(parent: str, request: NewRequest) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } {
     let app = request.app
     if request.example is .Some(source) { return create_example(parent, app, source, request.dry_run) }
     try {
@@ -208,7 +208,7 @@ priv fn create_app(parent: str, request: NewRequest) -> Reply needs { std.sys.Fs
             std.sys.Fs.create_dir_mode(stage, 448)?
             errdefer { let _ = try std.sys.Fs.remove_tree(stage) }
             stage_boot(stage, app, files)?
-            if publication { prepare_publication(stage)? }
+            if publication { prepare_publication(stage, std.path.join(parent, app))? }
             publish_app(parent, leaf, app)?
         }
         let next: Vec<str> = ["cd $app", "vamp check", "vamp test"]
@@ -237,7 +237,7 @@ priv fn create_app(parent: str, request: NewRequest) -> Reply needs { std.sys.Fs
     }
 }
 
-priv fn execute_new(request: NewRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+priv fn execute_new(request: NewRequest) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } {
     let parent = std.sys.Fs.resolve(".") ?? return failure("new", plan_problem(".", "Cannot resolve working directory"))
     create_app(parent, request)
 }

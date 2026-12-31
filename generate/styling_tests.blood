@@ -44,7 +44,9 @@ test "the publication exporter consumes the selected theme without changing arti
     let view = "app/views/publication.blood"
     let original = upgrade_file(files, view)?
     assert original.contains("class=\"link font-semibold\"")
-    assert upgrade_file(files, "config/static.blood")?.contains("public/assets/vamp.css")
+    assert upgrade_file(files, "config/static.blood")?.contains("notes.publish_database")
+    assert original.contains("public/assets/vamp.css")
+    assert upgrade_file(files, "app/models/publication_feed.blood")?.contains("public/assets/vamp.css")
     install_tailwind(mut files)?
     let styled = upgrade_file(files, view)?
     assert styled.contains("class=\"underline font-semibold\"")

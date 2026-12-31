@@ -11,7 +11,8 @@ test "a configured Vampiric installation cannot inject a local runtime into an e
 }
 
 test "pinned example previews are deterministic offline and reject mixed modes or remote input" {
-    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.OfflinePreview } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, std.sys.Env.Test, ToolRunner.OfflinePreview } {
         std.sys.Fs.create_dir("/work")?
         for name in ["coven", "nightwire", "fangmates"] {
             let plan = dispatch(["new", "demo", "--example", name.clone(), "--database", "hemocortex", "--dry-run", "--json"])

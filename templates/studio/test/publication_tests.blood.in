@@ -1,5 +1,42 @@
 namespace __APP__
 
+test "a local feed renders only published media and uses the generated browser setting" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/public/assets")?
+        std.sys.Fs.make_dir_all("/app/public/media")?
+        std.sys.write_text("/app/public/assets/vamp.css", "body {}")?
+        let bytes = b"RIFF\x0c\x00\x00\x00WEBPVP8L1234".to_vec()
+        let cover = std.enc.hex_str(std.crypto.sha256(bytes))
+        std.sys.Fs.write("/app/public/media/$cover.webp", bytes)?
+        bytes[19] = 5
+        let sky = std.enc.hex_str(std.crypto.sha256(bytes))
+        std.sys.Fs.write("/app/public/media/$sky.webp", bytes)?
+        let story = FeedStory { slug: "lake", title: "Lake", body: "Time for <ice>", published: true,
+            cover: cover.clone(), mime: "image/webp", alt: "Ice", gallery: [
+                FeedImage { id: cover.clone(), mime: "image/webp", alt: "Repeat cover" },
+                FeedImage { id: sky.clone(), mime: "image/webp", alt: "Sky & snow" },
+                FeedImage { id: sky.clone(), mime: "image/webp", alt: "Repeat gallery" }
+            ] }
+        let draft = FeedStory { slug: "draft", title: "Private", body: "Hidden", published: false, cover: "missing" }
+        let stories: Vec<FeedStory> = [story.clone(), draft]
+        std.sys.write_text("/app/posts.json", std.json.encode(stories))?
+        publish_feed(.{ out: "/out", root: "/app", name: "Winter" }, "/app/posts.json")?
+        assert !std.sys.Fs.exists("/out/posts/draft")? && std.sys.Fs.list("/out/media")?.len() == 2
+        let page = std.sys.Fs.read_text("/out/posts/lake/index.html")?
+        assert page.contains("Time for &lt;ice&gt;") && page.contains("Sky &amp; snow")
+        assert page.count("/media/$cover.webp") == 1 && page.count("/media/$sky.webp") == 1
+        assert !page.contains("Repeat") && page.contains("Lake · Winter</title>")
+        assert page.count("/assets/vamp-browser.js") == (if PUBLICATION_BROWSER { 1 } else { 0 })
+
+        story.cover = "../other"
+        let unsafe_stories: Vec<FeedStory> = [story]
+        for invalid in [std.json.encode(unsafe_stories), r#"[{"slug":"maybe","title":"Maybe","body":"hidden"}]"#] {
+            std.sys.write_text("/app/posts.json", invalid)?
+            assert (try publish_feed(.{ out: "/invalid", root: "/app", name: "Winter" }, "/app/posts.json")) is .Err(_)
+        }
+    }
+}
+
 priv fn fixture_asset(marker: u8) -> str needs { sql.Db } fails { sql.Error } {
     // The exporter validates the container and digest, not the full image codec.
     let bytes = b"RIFF\x0c\x00\x00\x00WEBPVP8L1234".to_vec()
@@ -46,6 +83,42 @@ test "galleries order ties by ID, deduplicate across pages and leave draft media
         assert std.sys.Fs.exists("/withdrawn/media/$sky.webp")?
         assert !std.sys.Fs.exists("/withdrawn/media/$draft.webp")?
         assert !std.sys.Fs.exists("/withdrawn/posts/first-frost")?
+    }
+}
+
+test "article windows cross metadata pages without reading draft bodies or gallery links" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        for id in 1i64..135i64 {
+            let slug = "article-$id"
+            let visible = id != 131
+            let _ = sql"INSERT INTO posts (id, slug, title, body, published)
+                VALUES ($id, $slug, 'Field trip', 'Trail notes', $visible)".exec()?
+        }
+        let asset = fixture_asset(8)?
+        let _ = sql"INSERT INTO post_images (post_id, asset_id, alt)
+            VALUES (131, $asset, 'Private'), (132, $asset, 'Public')".exec()?
+        let posts = published_posts()?
+        assert posts.len() == 133
+        let ids = article_window(posts, 0)
+        assert ids.len() == 32 && ids[0] == 134 && ids[3] == 130 && ids[31] == 102
+        assert article_window(posts, 128) == [5i64, 4, 3, 2, 1]
+        let content = post_content(ids)?
+        assert content.len() == ids.len()
+        for i in 0..ids.len() { assert content[i].id == ids[i] }
+        let images = post_images(ids)?
+        assert images.len() == 1 && images.contains(132) && !images.contains(131)
+        assert post_content([])?.is_empty() && post_images([])?.is_empty()
+
+        // Text length counts characters. The alt text shares the body budget.
+        let body = std.text.repeat("é", 131_071)
+        let _ = sql"UPDATE posts SET body = $body, cover_alt = 'x' WHERE id = 134".exec()?
+        let _ = sql"UPDATE posts SET body = $body, cover_alt = 'xx' WHERE id = 133".exec()?
+        let large = published_posts()?
+        assert large[0].content_size == 131_072 && large[1].content_size == 131_073
+        assert article_window(large, 0) == [134i64]
+        assert article_window(large, 1) == [133i64]
+        assert post_content([133i64])?[0].body == body
     }
 }
 

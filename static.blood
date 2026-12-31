@@ -252,18 +252,64 @@ priv fn site_database(root: str, source: Option<str>) -> Option<str>
 
 // Pass only the requested source to the renderer. The compiler, asset
 // builder and application release process never inherit database settings.
-priv fn site_command(root: str, executable: str, argument: str, database: Option<str>) -> std.sys.Command needs { std.sys.Env } {
+priv fn site_command(root: str, executable: str, argument: str, database: Option<str>, feed: Option<str> = .None) -> std.sys.Command needs { std.sys.Env } {
     let cmd = tool_command(root, executable, [argument.clone()])
     if database is .Some(source) {
         let env = cmd.env ?? []
         env.push("VAMP_DATABASE=$source")
         cmd.env = .Some(env)
+    } else if feed is .Some(file) {
+        let env = cmd.env ?? []
+        env.push("VAMP_FEED=$file")
+        cmd.env = .Some(env)
     }
     cmd
 }
 
-priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: Option<str>) -> Reply
-    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+// Only the generated files ship. Spend less time optimizing a one-shot
+// renderer, and keep lightweight optimization for repeated publications.
+priv fn exporter_arguments(app: Project, executable: str, frozen: bool, reusable: bool, slot: str = "vamp-static") -> Vec<str> {
+    if !frozen { return build_arguments(app, executable, false, true, slot) }
+    let level = if reusable { "1" } else { "0" }
+    ["build", app.entry.clone(), "-o", executable.clone(), "--release", "--opt", level, "--slot", slot.clone(), "--frozen"]
+}
+
+// Generated from the same Blood views, migration registry and data readers
+// as the standalone app. Always read the current source into a fresh stage.
+priv fn render_publication(app: Project, site: str, database: Option<str>, feed: Option<str>, browser: bool)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let publication = vamp_publication.Publication { out: site.clone(), root: app.root.clone(), name: app.name.clone(), browser }
+    if feed is .Some(path) {
+        vamp_publication.publish_feed(publication, path)
+            ?? fail site_error(path, "Check the story fields, unique slugs, theme and referenced images.")
+        return
+    }
+    let path = database ?? "${app.root}/tmp/development.hcx"
+    if !path.starts_with("hc://") && !std.sys.Fs.exists(path)? {
+        fail site_error(STATIC_EXPORTER, "Prepare the database with vamp db prepare and vamp db seed, or pass --database.")
+    }
+    vamp_publication.publish_database(publication, path)
+        ?? fail site_error(STATIC_EXPORTER, "Check the Hemocortex database, article slugs, theme and referenced images.")
+}
+
+priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: Option<str>, input: Option<str> = .None) -> Reply
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let config = manifest_text("${app.root}/$STATIC_EXPORTER")?
+    let directory = config.lines().contains(STATIC_DIRECTORY)
+    // A dedicated entry keeps setup and database code out of a feed build.
+    // Older exporters handle both sources in site.main.
+    let separate_feed = input is .Some && config.lines().contains("// vamp:feed json site.feed")
+    let feed: Option<str> = .None
+    if input is .Some(file) {
+        if source is .Some || !directory || (!separate_feed && !config.lines().contains("// vamp:feed json")) {
+            fail site_error(STATIC_EXPORTER, "Use --feed alone with a static exporter that supports JSON feeds.")
+        }
+        if !file.ends_with(".json") || file.starts_with("dist/") || file.starts_with("tmp/vamp-static/") ||
+           !inspect_path(app.root, file, false)? {
+            fail site_error(file, "Choose an existing local feed outside dist/ and staging.")
+        }
+        feed = .Some(std.path.join(app.root, file))
+    }
     let database = site_database(app.root, source)?
     if !inspect_path(app.root, "tmp", true)? { std.sys.Fs.create_dir("${app.root}/tmp")? }
     let stage = "${app.root}/tmp/vamp-static"
@@ -271,22 +317,32 @@ priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: O
     defer { let _ = try std.sys.Fs.remove_tree(stage) }
     let executable = "$stage/render"
     let exporter = app.clone()
-    exporter.entry = "${app.name}.site.main"
-    let args = build_arguments(exporter, executable, frozen, true, "vamp-static")
-    let built = adapt_report(app, "build", run_blood(app, args)?, options)
-    if !built.body.ok { return built }
+    exporter.entry = if separate_feed { "${app.name}.site.feed" } else { "${app.name}.site.main" }
+    let browser = directory && starter_wasm(app.root)?
+    let (stock, cache) = select_exporter(exporter, frozen, directory, browser)
+    if !stock {
+        if !(cache is .Some(hit) && stage_exporter(hit, executable)) {
+            let args = exporter_arguments(exporter, executable, frozen, cache is .Some)
+            let built = adapt_report(app, "build", run_blood(app, args)?, options)
+            if !built.body.ok { return built }
+            if cache is .Some(before) && exporter_cache(exporter, frozen) is .Some(after) && before.key == after.key {
+                remember_exporter(before, executable)
+            }
+        }
+    }
     std.sys.Fs.create_dir("$stage/site")?
-    let config = manifest_text("${app.root}/$STATIC_EXPORTER")?
-    if config.lines().contains(STATIC_DIRECTORY) {
+    if stock {
+        render_publication(app, "$stage/site", database, feed, browser)?
+    } else if directory {
         // Existing Blood sites can emit binary assets and large documents
         // directly. They share the starter's validation and publication.
-        let render = site_command(app.root, executable, "$stage/site", database)
+        let render = site_command(app.root, executable, "$stage/site", database, feed)
         render.timeout_ns = 600_000_000_000
         if ToolRunner.run(render)?.status != 0 {
             fail site_error(STATIC_EXPORTER, "The static directory exporter failed. Check the site entry point.")
         }
-        if starter_wasm(app.root)? { stage_directory_browser(app, "$stage/site")? }
-    } else { render_site_pages(app, executable, stage, database)? }
+    } else { render_site_pages(app, executable, stage, database, cache)? }
+    if browser { stage_directory_browser(app, "$stage/site", cache, stock)? }
     let _ = stage_frontend(app.root, "$stage/site")?
     success("build", publish_site(app.root, stage)?)
 }
@@ -305,11 +361,13 @@ priv fn stage_browser_loader(root: str, assets: str, manifest: vamp_web.AssetMan
     exclusive("$assets/vamp-browser.js", source.replace(BROWSER_MODULE, module))?
 }
 
-priv fn stage_directory_browser(app: Project, site: str)
+priv fn stage_directory_browser(app: Project, site: str, cache: Option<ExporterCache>, stock: bool)
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let assets = "$site/assets"
     if !inspect_path(site, "assets", true)? { std.sys.Fs.create_dir(assets)? }
-    let client = compile_client(app)?
+    let client = if stock && std.sys.Env.var("BLOOD_CC") is .None && std.sys.Env.var("BLOOD_WASM_LD") is .None {
+        publication_browser(app)?
+    } else { compile_client(app, cache)? }
     let emitted = Vec.new<str>()
     let entry = try {
         stage_asset(app.root, assets, .None, mut emitted, vamp_web.CLIENT_ASSET, client.view_of())?
@@ -323,14 +381,14 @@ priv fn stage_directory_browser(app: Project, site: str)
     stage_browser_loader(app.root, assets, manifest)?
 }
 
-priv fn render_site_pages(app: Project, executable: str, stage: str, database: Option<str>)
+priv fn render_site_pages(app: Project, executable: str, stage: str, database: Option<str>, cache: Option<ExporterCache>)
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let assets = "$stage/site/assets"
     std.sys.Fs.make_dir_all(assets)?
     let emitted: Vec<str> = []
     let manifest = try {
         if starter_wasm(app.root)? {
-            let client = compile_client(app)?
+            let client = compile_client(app, cache)?
             stage_assets(app.root, assets, .None, mut emitted, client.view_of())?
         } else { stage_assets(app.root, assets, .None, mut emitted, [])? }
     } catch {

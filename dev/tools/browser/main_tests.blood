@@ -1,0 +1,10 @@
+namespace browser_pack
+
+test "the packed starter quotes interpolated Blood and preserves binary bytes" {
+    let code = "let title = \"$$name\"\n"
+    let generated = pack("Package {}", code, b"\x00asm\x01\x00\x00\x00")
+    assert generated.contains(r#"BROWSER_PACKAGE: str = "Package {}""#)
+    assert generated.contains(r#"BROWSER_SOURCE: str = "let title = \"$$name\"\n""#)
+    assert generated.contains(r#"BROWSER_MODULE_BYTES: str = "AGFzbQEAAAA=""#)
+    assert generated != pack("Package {}", code, b"\x00asm")
+}

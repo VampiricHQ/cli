@@ -51,7 +51,9 @@ priv layer ToolRunner.Site: ToolRunner needs { std.sys.Fs } {
     fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
         let unexpected = site_error("test", "Unexpected build command")
         if cmd.program == "blood" && cmd.args.contains("garden.site.main") {
-            if !cmd.args.contains("--frozen") { fail unexpected }
+            if !cmd.args.contains("--frozen") || !cmd.args.contains("--release") || cmd.args.contains("--dev") {
+                fail unexpected
+            }
             for item in cmd.env ?? [] { if item.starts_with("VAMP_DATABASE=") { fail unexpected } }
             return ChildReport { status: 0, stdout: r#"{"ok":true}"# }
         }
@@ -80,7 +82,8 @@ priv layer ToolRunner.Site: ToolRunner needs { std.sys.Fs } {
 }
 
 test "static builds fingerprint only declared assets, rebuild safely and clean stale pages" {
-    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.Site } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, std.sys.Env.Test, ToolRunner.Site } {
         asset_fixture()?
         std.sys.Fs.create_dir("/app/config")?
         std.sys.write_text("/app/config/static.blood", STATIC_SOURCE)?
@@ -158,7 +161,8 @@ test "independent directory exporters can vendor libraries without skipping chec
 }
 
 test "static build passes only the explicitly selected Hemocortex target to each renderer" {
-    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.Site } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, std.sys.Env.Test, ToolRunner.Site } {
         std.sys.Env.Test.set("VAMP_DATABASE", "ambient")
         asset_fixture()?
         std.sys.Fs.make_dir_all("/app/config")?
@@ -186,6 +190,74 @@ test "static build passes only the explicitly selected Hemocortex target to each
         assert exit_code(immediate(["build", "--database", bad.clone()]).status) == 2
     }
     assert exit_code(immediate(["build", "--release", "--target", "linux-x64", "--database", "db.hcx"]).status) == 2
+}
+
+test "feed builds require explicit local JSON input and a supporting static exporter" {
+    for bad in ["../posts.json", "/posts.json", "posts.hcx", "dist/data.json", "tmp/vamp-static/a.json"] {
+        assert exit_code(immediate(["build", "--feed", bad.clone()]).status) == 2
+    }
+    for pair in [["--database", "content.hcx"], ["--target", "linux-x64"]] {
+        assert exit_code(immediate(["build", "--release", "--feed", "data.json", pair[0].clone(), pair[1].clone()]).status) == 2
+    }
+    let .Tool(tool) = dispatch(["build", "--release", "--feed", "posts.json"]).action else { fail std.NotFound {} }
+    assert tool.feed == .Some("posts.json") && tool.database is .None && tool.package_release
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, ToolRunner.Site } {
+        std.sys.Env.Test.set("VAMP_DATABASE", "ambient.hcx")
+        std.sys.Env.Test.set("VAMP_FEED", "ambient.json")
+        let app = context_app()
+        asset_fixture()?
+        assert !build_project(app, .{}, true, false, .None, .None, tool.feed)?.body.ok
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.write_text("/app/posts.json", "[]")?
+        std.sys.write_text("/app/config/static.blood", STATIC_DIRECTORY)?
+        let unsupported: Option<Reply> = try build_site(app, .{}, true, .None, tool.feed)
+        assert unsupported is .None
+        std.sys.write_text("/app/config/static.blood", "$STATIC_DIRECTORY\n// vamp:feed json\n")?
+        std.sys.Fs.symlink("posts.json", "/app/alias.json")?
+        for path in ["alias.json", "missing.json"] {
+            let refused: Option<Reply> = try build_site(app, .{}, true, .None, .Some(path.clone()))
+            assert refused is .None
+        }
+        let render = site_command(app.root, "render", "site", .None, .Some("/app/posts.json"))
+        assert (render.env ?? []).contains("VAMP_FEED=/app/posts.json")
+        for item in render.env ?? [] {
+            assert !item.starts_with("VAMP_DATABASE=") && !item.contains("ambient.json")
+        }
+    }
+}
+
+priv layer ToolRunner.FeedEntry(expected: str): ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let unexpected = site_error("test", "Unexpected feed build command")
+        if cmd.program == "blood" {
+            if !cmd.args.contains(expected) { fail unexpected }
+            return ChildReport { status: 0, stdout: r#"{"ok":true}"# }
+        }
+        if cmd.program != "/app/tmp/vamp-static/render" || cmd.args != ["/app/tmp/vamp-static/site"] ||
+           !(cmd.env ?? []).contains("VAMP_FEED=/app/posts.json") { fail unexpected }
+        std.sys.write_text("${cmd.args[0]}/index.html", "published") ?? fail unexpected
+        ChildReport { status: 0, stdout: "" }
+    }
+}
+
+test "only a feed build with the separate entry declaration compiles site.feed" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let app = context_app()
+        asset_fixture()?
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.write_text("/app/posts.json", "[]")?
+        std.sys.write_text("/app/config/static.blood", "$STATIC_DIRECTORY\n// vamp:feed json\n")?
+        provide { ToolRunner.FeedEntry("garden.site.main") } {
+            assert build_site(app, .{}, true, .None, .Some("posts.json"))?.body.ok
+        }
+        std.sys.write_text("/app/config/static.blood", "$STATIC_DIRECTORY\n// vamp:feed json site.feed\n")?
+        provide { ToolRunner.FeedEntry("garden.site.feed") } {
+            assert build_site(app, .{}, true, .None, .Some("posts.json"))?.body.ok
+        }
+        provide { ToolRunner.Site } {
+            assert build_site(app, .{}, true, .None)?.body.ok
+        }
+    }
 }
 
 test "publication rejects journals, their metadata and renamed database files" {

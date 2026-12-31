@@ -254,6 +254,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 let system = name == "test system"
                 let release_target: Option<str> = .None
                 let database: Option<str> = .None
+                let feed: Option<str> = .None
                 let options = if name == "test" {
                     cli.parse<TestOptions>(args)?
                 } else if name == "ci" {
@@ -267,6 +268,13 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 } else if name == "build" {
                     let build = cli.parse<BuildOptions>(args)?
                     package_release = build.release
+                    if build.feed is .Some(path) && (build.target is .Some || build.database is .Some ||
+                        !safe_relative(path) || !path.ends_with(".json") || path.starts_with("dist/") || path.starts_with("tmp/vamp-static/")) {
+                        return .Print(usage_error("build", code: "VAMP_FEED_PATH",
+                            message: "Choose a project-relative .json file outside dist/ and staging. Omit --database and --target.",
+                            next: "vamp help build"))
+                    }
+                    feed = build.feed
                     if build.database is .Some(source) && (build.target is .Some || (vamp_web.local_database(source) ?? .Sqlite) == .Sqlite) {
                         return .Print(usage_error("build", code: "VAMP_DATABASE_PATH",
                             message: "For a static export, choose a .hcx file or hc://127.0.0.1:PORT and omit --target.", next: "vamp help build"))
@@ -303,7 +311,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 if options.failed && (options.list || options.path is .Some(_) || options.filter is .Some(_)) {
                     return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --failed alone.", next: "vamp help test"))
                 }
-                .Tool(ToolRequest { name: name.clone(), options, package_release, target: release_target, system, lint, database })
+                .Tool(ToolRequest { name: name.clone(), options, package_release, target: release_target, system, lint, database, feed })
             },
         }
     } catch {

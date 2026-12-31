@@ -1,6 +1,6 @@
 # Build a static site with Vampiric
 
-Use the [Vamp CLI 0.0.3](README.md#install-for-your-user) and Blood
+Use the [Vamp CLI 0.0.4](README.md#install-for-your-user) and Blood
 0.0.24. Run `vamp new journal` and press Enter four times for the
 [Studio blog](#build-from-hemocortex) with Blood WebAssembly and daisyUI.
 Use `vamp new journal --yes` for the same result in a script. For fixed
@@ -20,13 +20,94 @@ site with a frozen lockfile after its checks and tests.
 
 ## Preview the exported files
 
-With the development CLI after 0.0.3, run `vamp preview` from the project
+With Vamp CLI 0.0.4, run `vamp preview` from the project
 folder after a build. Open <http://127.0.0.1:8000/> and follow a link to a
 nested page. Vamp serves only `dist/` on loopback, including exported blog
 articles and assets. It starts no application or database.
 
 Use `vamp preview --port 8080` to change ports. Rebuild in another terminal
 and refresh to see changes. Press Ctrl+C to stop.
+
+## Rebuild after a content edit
+
+The CLI includes a renderer built from the same Blood templates as the Studio
+starter. On a fresh checkout, `vamp build --release` can use it immediately for
+the original HTML or WASM starter with daisyUI. It checks the project name,
+source paths and bytes, migrations, vendored runtime, manifests and lockfile
+against the release. You can change the database, local JSON, media and compiled
+CSS without changing that code. A new project still locks dependencies, checks
+the application and runs its boot tests during `vamp new`.
+
+For a custom standalone site, `vamp build --release` compiles the Blood exporter
+once per set of inputs. A fresh checkout can reuse it from the same private
+cache when the relative Blood filenames and contents, vendored code, manifests,
+lockfile, entry point and toolchain match. Changing a view or dependency selects
+a different executable. Plain `vamp build` keeps using the development compiler.
+
+Every build runs in the current project, reads its content and media, renders
+every page and checks the output before replacing it. Deleting a post or
+returning it to draft takes effect on the next build. A manually edited
+`dist/` still stops publication.
+
+The unchanged Studio WASM starter includes its precompiled browser module.
+The CLI runs `wasm-validate` and checks the module's imports and exports
+before publication. Editing the browser code or choosing a custom compiler
+uses the local WASM toolchain. A matching local build can reuse its checked
+module. Registered browser behaviors keep the full check and compilation.
+
+Set `VAMP_STATIC_CACHE=0` to bypass reuse for a build. The cache lives under
+`$XDG_CACHE_HOME/vamp/exporters` or `~/.cache/vamp/exporters`. It contains
+local build artifacts and stays outside `dist/`. Keep it private. With no
+builds running you can remove that directory to reclaim space. Shared
+workspaces, linked inputs and unsupported dependency layouts fall back to
+the compiler.
+
+When native compilation is required, Vamp keeps Blood's release mode and
+frozen lockfile. It uses `--opt 0` for an exporter it will discard after
+one build and `--opt 1` when it can keep the executable for later runs.
+This reduces the time spent in Clang. A large site may take longer to render
+with less optimization. Server binaries and browser modules keep their own
+build settings. Disabling the Vamp cache leaves Blood's own caches available.
+
+## Build from a local JSON feed
+
+The Studio starter supports a file as an alternative to an
+embedded database or live Studio connection. For example, save this array
+as `content/posts.json` in the project.
+
+```json
+[
+  {"slug":"violets","title":"Early violets","body":"The first flowers appeared today.","published":true},
+  {"slug":"maple","title":"Maple notes","body":"Awaiting photos.","published":false}
+]
+```
+
+```sh
+vamp build --release --feed content/posts.json
+```
+
+Provide the entries oldest first. The home page and archive display the
+newest published stories first. Each entry needs a unique URL slug, title,
+body and explicit Boolean `published` field. Drafts never contribute images.
+The feed is a project-relative file of up to 32 MiB. Keep it outside
+`dist/` and the build stage. Choose either `--feed` or `--database` per run.
+The feed reader never opens or modifies your database.
+
+For a cover, set `cover` to the lowercase SHA-256 digest of the image,
+`alt` to its description and `mime` to `image/png` (default), `image/jpeg`
+or `image/webp`. Place the file in `public/media/` with its digest as the
+filename and the corresponding `.png`, `.jpg` or `.webp` extension. An optional
+`gallery` array uses objects with `id`, `alt` and optional `mime` fields.
+The same 512 KiB limit and content checks apply to each image as in Studio.
+The export contains only the referenced public files.
+
+The generated `// vamp:feed json site.feed` marker selects a dedicated
+`APP.site.feed` entry point. A feed build can compile the shared views
+without compiling the database engine, migrations or seeds.
+Custom directory exporters can handle both inputs in `APP.site.main` by declaring
+`// vamp:feed json` in `config/static.blood` and reading the explicit
+absolute path from `VAMP_FEED` at render time. Older projects without the
+marker reject `--feed` so they cannot silently publish the wrong source.
 
 ## Edit pages and reuse them on the server
 

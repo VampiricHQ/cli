@@ -1,0 +1,13 @@
+namespace vamp_client
+// vamp:browser v1
+
+@export("vamp_client_abi_v1")
+pub fn main() -> u32 { 1 }
+
+// Hint only. The server still validates the submitted title.
+@export("vamp_title_utf8_v1")
+pub fn title_utf8(data: [u8]) -> u32 {
+    if data.len() > 1024 { return 4 }
+    let title = std.bytes.to_str(data) ?? return 3
+    if title.trim().is_empty() { 1 } else { 0 }
+}

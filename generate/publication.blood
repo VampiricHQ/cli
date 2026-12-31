@@ -11,8 +11,7 @@ priv fn install_publication(app: str, mut files: Vec<Proposal>) fails { Diagnost
         } else if path == "db/migrations.blood" {
             let marker = "        // vamp:begin migrations\n"
             if files[i].content.count(marker) != 1 { fail plan_problem(path, "Missing migration registry") }
-            files[i].content = files[i].content.replace(marker,
-                "${marker}        create_studio_assets_001(),\n        create_posts_002(),\n        create_post_images_003(),\n")
+            files[i].content = files[i].content.replace(marker, "$marker$PUBLICATION_REGISTRY")
         } else if path == ".gitignore" {
             files[i].content.push("/dist/\n*.hcx\n*.hcx.head/\n")
         }
@@ -21,7 +20,7 @@ priv fn install_publication(app: str, mut files: Vec<Proposal>) fails { Diagnost
 
 /// Seed only the new private staging directory. Any build or database error
 /// prevents publishing the project and leaves the destination untouched.
-priv fn prepare_publication(root: str) needs { std.sys.Fs, std.sys.Env, ToolRunner }
+priv fn prepare_publication(root: str, destination: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner }
     fails { Diagnostic, std.sys.IoError } {
     let app = locate_project(root)?
     let path = database_path(app, .None, "development")?
@@ -30,8 +29,21 @@ priv fn prepare_publication(root: str) needs { std.sys.Fs, std.sys.Env, ToolRunn
         fail plan_problem("tmp/development.hcx", "Expected a fresh development database")
     }
     if !std.sys.Fs.exists("$root/tmp")? { std.sys.Fs.create_dir_mode("$root/tmp", 448)? }
+    if factory_stock(app) {
+        // The CLI and this starter use the same generated registry and seed.
+        // No user application code or existing project cache runs here.
+        for verb in ["prepare", "seed"] {
+            let report = vamp_publication.prepare(["db", verb.clone(), "--database", path.clone()])?
+            if !report.error.is_empty() { fail Diagnostic { code: "VAMP_DATABASE", message: report.error.clone() } }
+        }
+        return
+    }
     let executable = "$root/tmp/prepare"
-    let args = build_arguments(app, executable, true, true, "vamp-publication")
+    // Compile one optimized exporter for setup and every subsequent build.
+    // The destination is still absent. Never read a previous app's cache.
+    app.entry = "${app.name}.site.main"
+    let cache = exporter_cache(app, true, destination)
+    let args = exporter_arguments(app, executable, true, cache is .Some, "vamp-publication")
     let build = adapt_report(app, "build", run_blood(app, args)?, .{})
     if !build.body.ok { fail build.body.errors[0].clone() }
     defer { let _ = try std.sys.Fs.remove(executable) }
@@ -39,5 +51,8 @@ priv fn prepare_publication(root: str) needs { std.sys.Fs, std.sys.Env, ToolRunn
         let cmd = tool_command(root, executable, ["db", verb.clone(), "--database", path.clone()])
         let result = database_reply("db $verb", "development", path, ToolRunner.run(cmd)?)
         if !result.body.ok { fail result.body.errors[0].clone() }
+    }
+    if cache is .Some(before) && exporter_cache(app, true, destination) is .Some(after) && before.key == after.key {
+        remember_exporter(before, executable)
     }
 }

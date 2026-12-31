@@ -1,7 +1,9 @@
 Workspace {
-    members: ["web", "server", "live", "vamp", "distribution", "distribution/pack", "journal", "journal_rules", "client", "browser", "test", "probes/server", "probes/http_bench", "probes/wasm"]
+    members: ["web", "server", "live", "vamp", "publication", "distribution", "distribution/pack", "journal", "journal_rules", "client", "browser", "test", "probes/server", "probes/http_bench", "probes/wasm"]
     toolchain: "0.0.24"
     grants: [
+        Grant { via: ["vamp_hemocortex", "hc_client"], caps: [.Clock, .Net] },
+        Grant { via: ["vamp_hemocortex", "hemocortex"], caps: [.Clock, .Fs] },
         Grant { via: ["sql.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] },
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] },
         Grant { via: ["http", "schedule"], caps: [.Clock] },

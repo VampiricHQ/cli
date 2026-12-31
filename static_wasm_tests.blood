@@ -13,9 +13,10 @@ test "both static profiles include exactly one browser host only when requested"
                 for file in files {
                     if file.path == view {
                         found = true
-                        assert file.content.count("/assets/vamp-browser.js") == (if wasm { 1 } else { 0 })
+                        assert file.content.count("/assets/vamp-browser.js") == (if wasm || publication { 1 } else { 0 })
                         assert file.content.count("</head>") == 1
-                        if !publication { assert file.content.contains("exported: bool = false") == wasm }
+                        if publication { assert file.content.contains("const PUBLICATION_BROWSER: bool = $wasm") }
+                        else { assert file.content.contains("exported: bool = false") == wasm }
                     }
                     if file.path == STATIC_EXPORTER && !publication {
                         assert file.content.contains("render_site_page(page, args[0], true)") == wasm

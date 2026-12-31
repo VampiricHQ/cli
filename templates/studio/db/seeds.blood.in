@@ -1,5 +1,35 @@
 namespace __APP__
 
+/// The project generator prepares its private staging database with the
+/// regular migration registry and seed commands before publishing the app.
+pub fn setup_publication(args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let report = prepare(args) ?? return 2
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n")?
+    if report.error.is_empty() { 0 } else { 1 }
+}
+
+/// In-process creation returns the same report without writing CLI output.
+pub fn prepare(args: [str]) -> vamp_web.DatabaseReport
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let invalid = std.sys.io(.Invalid, "expected db prepare or seed for a new development database")
+    if args.len() != 4 || args[0] != "db" || args[2] != "--database" { fail invalid }
+    let action: Action = match args[1] {
+        "prepare" => .Prepare,
+        "seed" => .Seed,
+        _ => fail invalid,
+    }
+    let path = args[3]
+    if !path.ends_with("/tmp/development.hcx") || path.starts_with("hc://") { fail invalid }
+    // Referencing the general dispatcher here would link SQLite into every
+    // static export. Use its Hemocortex migration and transaction code directly.
+    try {
+        provide { vamp_hemocortex.Open(path) } { apply_hemocortex(action, migrations())? }
+    } catch {
+        reason => vamp_web.DatabaseReport { error: "Database operation failed ($reason)." },
+    }
+}
+
 /// Preserve local edits if the sample data is loaded again.
 priv fn seed_app() -> Vec<sql.Query> {
     [

@@ -1,5 +1,7 @@
 namespace __APP__
 
+priv const PUBLICATION_BROWSER: bool = false
+
 priv const PUBLICATION_STYLE: str = """
 :root { color-scheme:dark; font:18px/1.6 system-ui,sans-serif; color:#ede9ff; background:#100e20 }
 body { margin:0 auto; width:min(90%,46rem) }
@@ -19,22 +21,26 @@ ul { list-style:none; padding:0 }
 li { font-size:1.25rem; padding:1rem 0; border-top:1px solid #423858 }
 """
 
-priv fn public_layout(title: str, body: html.Html) -> html.Html {
+priv fn public_layout(title: str, body: html.Html, name: str, browser: bool) -> html.Html {
+    let script = if browser { html"""
+<script defer src="/assets/vamp-browser.js"></script>
+""" } else { html.Html.empty() }
     html"""
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="generator" content="Vampiric Web">
-<title>$title · __APP__</title><link rel="stylesheet" href="/assets/vamp.css">
-</head><body>
-<nav><a class="link font-semibold" href="/">__APP__</a><a class="link" href="/posts/">All posts</a></nav>
+<title>$title · $name</title><link rel="stylesheet" href="/assets/vamp.css">
+$script</head><body>
+<nav><a class="link font-semibold" href="/">$name</a><a class="link" href="/posts/">All posts</a></nav>
 <main>$body</main>
 <footer>Built with Vampiric Web</footer>
 </body></html>
 """
 }
 
-priv fn public_index(posts: [PublicPost], home: bool) -> html.Html fails { std.sys.IoError } {
+priv fn public_index(posts: [PublicPost], home: bool, name: str = "__APP__", browser: bool = PUBLICATION_BROWSER)
+    -> html.Html fails { std.sys.IoError } {
     let items = Vec.new<html.Html>()
     for post in posts {
         if home && items.len() == 5 { break }
@@ -46,16 +52,18 @@ priv fn public_index(posts: [PublicPost], home: bool) -> html.Html fails { std.s
     if items.is_empty() { items.push(html"<li>No posts published yet.</li>") }
     let heading = if home { "Latest stories" } else { "All posts" }
     public_layout(heading, html"""
-<small>__APP__</small><h1>$heading</h1><ul>${html.Html.concat(items)}</ul>
-""")
+<small>$name</small><h1>$heading</h1><ul>${html.Html.concat(items)}</ul>
+""", name, browser)
 }
 
+// Both sources resolve and validate their media before entering the view.
 priv fn public_article(post: PublicPost, content: PostContent, links: [PostImage],
-                       out: str, mut copied: Map<str, str>) -> html.Html
-    needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+                       copied: Map<str, str>, name: str = "__APP__",
+                       browser: bool = PUBLICATION_BROWSER) -> html.Html
+    fails { std.sys.IoError } {
     let cover = html.Html.empty()
     if content.cover_id is .Some(id) {
-        let path = export_image(out, id, mut copied)?
+        let path = copied.lookup(id) ?? fail std.sys.io(.Invalid, "missing cover")
         let url = html.Url.parse_local("/$path") ?? fail std.sys.io(.Invalid, "cover URL")
         cover = html"""
 <img src="$url" alt="${content.cover_alt}">
@@ -68,7 +76,7 @@ priv fn public_article(post: PublicPost, content: PostContent, links: [PostImage
     let images = Vec.new<html.Html>()
     for image in links {
         if content.cover_id == .Some(image.asset_id.clone()) { continue }
-        let path = export_image(out, image.asset_id, mut copied)?
+        let path = copied.lookup(image.asset_id) ?? fail std.sys.io(.Invalid, "missing gallery image")
         let url = html.Url.parse_local("/$path") ?? fail std.sys.io(.Invalid, "gallery URL")
         images.push(html"""
 <img src="$url" alt="${image.alt}" loading="lazy" decoding="async">
@@ -79,7 +87,7 @@ priv fn public_article(post: PublicPost, content: PostContent, links: [PostImage
 """ }
     public_layout(post.title, html"""
 <article><a href="/posts/">← All posts</a><h1>${post.title}</h1>$cover${html.Html.concat(paragraphs)}$gallery</article>
-""")
+""", name, browser)
 }
 
 priv fn publication_route(id: u32, name: str, pattern: str) -> vamp_web.NamedRoute {
@@ -87,9 +95,34 @@ priv fn publication_route(id: u32, name: str, pattern: str) -> vamp_web.NamedRou
                               handler: "publish_site", origin: "app/views/publication.blood" })
 }
 
-pub fn publish_site(out: str, theme: str = "") needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+/// Paths are explicit so a build can run from any subdirectory of the project.
+pub struct Publication {
+    out: str
+    root: str = "."
+    name: str = "__APP__"
+    browser: bool = PUBLICATION_BROWSER
+}
+
+pub fn publish_database(site: Publication, database: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if !database.starts_with("hc://") && !std.sys.Fs.exists(database)? {
+        fail std.sys.io(.Invalid, "Prepare the project with vamp db prepare and vamp db seed before building.")
+    }
+    try {
+        provide { vamp_hemocortex.Open(database) } {
+            let theme = std.sys.Fs.read_text("${site.root}/public/assets/vamp.css")?
+            publish_site(site.out, theme, site.name, site.browser)?
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail std.sys.io(kind, "check article slugs, referenced images and output directory"),
+        _ => fail std.sys.io(.Invalid, "check the database schema and file ownership or pass the live Studio address with --database")
+    }
+}
+
+pub fn publish_site(out: str, theme: str = "", name: str = "__APP__", browser: bool = PUBLICATION_BROWSER)
+    needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
     sql.tx_with(.ReadOnly, |mut tx: sql.Tx| -> () {
-        provide { sql.InTx(tx.id()) } { publish_snapshot(out, theme)? }
+        provide { sql.InTx(tx.id()) } { publish_snapshot(out, theme, name, browser)? }
     })?
 }
 
@@ -99,7 +132,8 @@ priv fn write_page(out: str, page: vamp_web.StaticPage, view: html.Html)
     std.sys.write_text("$out/${page.file}", view.as_str())?
 }
 
-priv fn publish_snapshot(out: str, theme: str) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+priv fn publish_snapshot(out: str, theme: str, name: str, browser: bool)
+    needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
     let posts = published_posts()?
     let routes: Vec<vamp_web.NamedRoute> = [publication_route(1, "home", "/"), publication_route(2, "posts", "/posts")]
     for post in posts {
@@ -108,8 +142,8 @@ priv fn publish_snapshot(out: str, theme: str) needs { sql.Db, std.sys.Fs } fail
     let pages = vamp_web.static_pages(routes) ?? fail std.sys.io(.Invalid, "invalid blog routes")
     std.sys.Fs.make_dir_all("$out/assets")?
     std.sys.write_text("$out/assets/vamp.css", "$theme\n$PUBLICATION_STYLE")?
-    write_page(out, pages[0], public_index(posts, true)?)?
-    write_page(out, pages[1], public_index(posts, false)?)?
+    write_page(out, pages[0], public_index(posts, true, name, browser)?)?
+    write_page(out, pages[1], public_index(posts, false, name, browser)?)?
     let copied = Map.new<str, str>()
     let first = 0u64
     while first < posts.len() {
@@ -120,7 +154,9 @@ priv fn publish_snapshot(out: str, theme: str) needs { sql.Db, std.sys.Fs } fail
         for i in 0..ids.len() {
             if articles[i].id != ids[i] { fail sql.Error.Decode }
             let links = images.take_or(ids[i], [])
-            let article = public_article(posts[first+i], articles[i], links, out, mut copied)?
+            if articles[i].cover_id is .Some(id) { export_image(out, id, mut copied)? }
+            for image in links { export_image(out, image.asset_id, mut copied)? }
+            let article = public_article(posts[first+i], articles[i], links, copied, name, browser)?
             write_page(out, pages[first+i+2], article)?
         }
         first += ids.len()

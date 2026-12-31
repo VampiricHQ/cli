@@ -1,5 +1,34 @@
 namespace templates
 
+test "the renderer shares the ordered migration registrations and the application namespace substitutions" {
+    let first = Input { path: "db/migrate/001_init.blood", text: "namespace __APP__\npriv fn init_001() -> sql.Migration {}\n" }
+    let second = Input { path: "db/migrate/002_more.blood", text: "namespace __APP__\npriv fn more_002() -> sql.Migration {}\n" }
+    let studio = [first.clone(), second.clone(),
+                  Input { path: "app/views/publication.blood", text: "namespace __APP__\nfn render() { \"__APP__\" }\n" },
+                  Input { path: "config/static.blood", text: "namespace __APP__.site\npub fn main() {}\n" }]
+    let registry = publication_registry(studio)?
+    assert registry == "        init_001(),\n        more_002(),\n"
+    let migrations = Input { path: "db/migrations.blood", text: "namespace __APP__\n        // vamp:begin migrations\n" }
+    let code = publication_source([migrations.clone()], studio, registry)?
+    assert code.contains(registry) && code.contains("\"vamp_publication\"")
+    assert !code.contains("__APP__") && !code.contains("main()") && code.count("namespace ") == 1
+    migrations.text = "namespace __APP__\n"
+    assert (try publication_source([migrations], studio, registry)) is .Err(_)
+    first.path = second.path.clone()
+    assert (try publication_registry([first])) is .Err(_)
+}
+
+test "the prebuilt renderer takes the CLI version and adapter revision from their owners" {
+    let manifest = "Package {\n    version: \"1.2.3\"\n}"
+    let hash = "0123456789abcdef0123456789abcdef01234567"
+    let pin = "Extension { name: \"hemocortex\", revision: \"$hash\" }"
+    let source = publication_package(manifest, pin)?
+    assert source.contains("version: \"1.2.3\"") && source.contains("rev: \"$hash\"")
+    assert (try publication_package(manifest, "")) is .Err(_)
+    assert (try publication_package(manifest, "$pin$pin")) is .Err(_)
+    assert (try publication_package("", pin)) is .Err(_)
+}
+
 test "database command partial is resolved once for each API and HTML entry" {
     let files: Vec<Input> = []
     let provider: Vec<Input> = []

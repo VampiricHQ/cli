@@ -1,0 +1,209 @@
+namespace vamp
+
+test "static release exporters spend optimization time only when reusable" {
+    let app = context_app()
+    let once = exporter_arguments(app, "tmp/render", true, false)
+    let shared = exporter_arguments(app, "tmp/render", true, true)
+    for args in [once.clone(), shared.clone()] {
+        assert args.contains("--release") && args.contains("--frozen") && args.contains("--opt")
+    }
+    assert once.contains("0") && shared.contains("1")
+    let dev = exporter_arguments(app, "tmp/render", false, false)
+    assert dev.contains("--dev") && !dev.contains("--opt")
+    assert !build_arguments(app, "tmp/server", true, false).contains("--opt")
+}
+
+test "frozen exporter inputs follow local code and locks but always leave publication data to the renderer" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/site/config")?
+        std.sys.Fs.make_dir_all("/site/vendor/vamp_web")?
+        std.sys.Fs.make_dir_all("/site/tmp")?
+        std.sys.Fs.make_dir_all("/site/dist")?
+        std.sys.write_text("/site/config/static.blood", "aaa")?
+        std.sys.write_text("/site/package.lock", "locked")?
+        std.sys.write_text("/site/vendor/vamp_web/view.blood", "a")?
+        let key = exporter_inputs("/site")?
+        for file in ["tmp/development.hcx", "dist/index.html", "stories.json", "logo.png"] {
+            std.sys.write_text("/site/$file", "updated")?
+        }
+        assert exporter_inputs("/site")? == key
+        for file in ["config/static.blood", "package.lock", "vendor/vamp_web/view.blood"] {
+            let path = "/site/$file"
+            let original = std.sys.Fs.read_text(path)?
+            std.sys.write_text(path, "bbb")?
+            assert exporter_inputs("/site")? != key
+            std.sys.write_text(path, original)?
+        }
+        for added in ["new.blood", "tmp/new.blood", "dist/new.blood"] {
+            std.sys.write_text("/site/$added", "module")?
+            assert exporter_inputs("/site")? != key
+            std.sys.Fs.remove("/site/$added")?
+        }
+        assert exporter_inputs("/site")? == key
+        std.sys.Fs.symlink("/site/config/static.blood", "/site/link.blood")?
+        assert (try exporter_inputs("/site")) is .Err(_)
+        std.sys.Fs.remove("/site/link.blood")?
+        std.sys.write_text("/site/workspace.blood", "Workspace { members: [\".\", \"../shared\"] }")?
+        assert (try exporter_inputs("/site")) is .Err(_)
+        std.sys.Fs.remove("/site/workspace.blood")?
+        std.sys.write_text("/site/package.blood", r#"Package { ffi: Ffi { common: Link { c_sources: ["native.c"] } } }"#)?
+        assert (try exporter_inputs("/site")) is .Err(_)
+    }
+}
+
+priv fn cache_test_binary(path: str, data: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, data)?
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.set_file_mode(file, 448)?
+}
+
+test "local exporter cache refuses stale artifacts, symlinks, unlocked builds and changed compilers" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-static-cache")?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        std.sys.Env.Test.set("HOME", root)
+        std.sys.Env.Test.set("PATH", root)
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "$root/cache")
+        cache_test_binary("$root/blood", "compiler")?
+        cache_test_binary("$root/built", "renderer")?
+        let app = context_app()
+        app.root = "$root/app"
+        app.workspace = app.root.clone()
+        std.sys.Fs.create_dir(app.root)?
+        assert exporter_cache(app, true) is .None
+        std.sys.write_text("${app.root}/package.lock", "test")?
+        assert exporter_cache(app, false) is .None
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "${app.root}/dist/cache")
+        assert exporter_cache(app, true) is .None
+        assert !std.sys.Fs.exists("${app.root}/dist")?
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "$root/cache")
+        let cache = exporter_cache(app, true) ?? fail std.NotFound {}
+        assert !cached_exporter(cache)
+        std.sys.Env.Test.set("PATH", "$root:./tools")
+        assert exporter_cache(app, true) is .None
+        std.sys.Env.Test.set("PATH", root)
+        remember_exporter(cache, "$root/built")
+        assert cached_exporter(cache)
+        assert std.sys.Fs.read_text(cache.binary)? == "renderer"
+        assert stage_exporter(cache, "$root/staged")
+        assert std.sys.Fs.read_text("$root/staged")? == "renderer"
+        std.sys.write_text("${app.root}/new.blood", "example")?
+        let changed = exporter_cache(app, true) ?? fail std.NotFound {}
+        assert changed.key != cache.key && changed.binary != cache.binary && !cached_exporter(changed)
+        cache_test_binary("$root/other", "different renderer")?
+        remember_exporter(changed, "$root/other")
+        assert cached_exporter(changed) && cached_exporter(cache)
+        assert std.sys.Fs.read_text(cache.binary)? == "renderer"
+        std.sys.Fs.remove("${app.root}/new.blood")?
+        cache_test_binary("$root/blood", "new compiler")?
+        assert (exporter_cache(app, true) ?? fail std.NotFound {}).key != cache.key
+        std.sys.Fs.remove(cache.binary)?
+        cache_test_binary(cache.binary, "replaced code")?
+        assert !cached_exporter(cache)
+        assert !stage_exporter(cache, "$root/staged")
+        assert std.sys.Fs.read_text("$root/staged")? == "renderer"
+        std.sys.Fs.remove(cache.binary)?
+        std.sys.Fs.symlink("$root/built", cache.binary)?
+        assert !cached_exporter(cache)
+        app.workspace = root.clone()
+        assert exporter_cache(app, true) is .None
+        app.workspace = app.root.clone()
+        std.sys.Env.Test.set("VAMP_STATIC_CACHE", "0")
+        assert exporter_cache(app, true) is .None
+    }
+}
+
+priv layer ToolRunner.CountExports(root: str): ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let bad = site_error("test", "unexpected exporter invocation")
+        if cmd.program == "blood" {
+            if !cmd.args.contains("garden.site.main") || !cmd.args.contains("--release") ||
+                !cmd.args.contains("--frozen") { fail bad }
+            let count = std.sys.Fs.read_text("$root/compiles") ?? ""
+            std.sys.write_text("$root/compiles", "${count}x") ?? fail bad
+            let view = std.sys.Fs.read_text("$root/view.blood") ?? fail bad
+            cache_test_binary("$root/tmp/vamp-static/render", view) ?? fail bad
+            return ChildReport { status: 0, stdout: r#"{"ok":true}"# }
+        }
+        let view = std.sys.Fs.read_text(cmd.program) ?? fail bad
+        let content = std.sys.Fs.read_text("$root/story.json") ?? fail bad
+        std.sys.write_text("${cmd.args[0]}/index.html", "$view $content") ?? fail bad
+        ChildReport { status: 0, stdout: "" }
+    }
+}
+
+test "release builds rerender changed content without a compiler and rebuild edited Blood sources" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-static-build")?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        std.sys.Env.Test.set("HOME", root)
+        std.sys.Env.Test.set("PATH", root)
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "$root/cache")
+        cache_test_binary("$root/blood", "compiler")?
+        let app = context_app()
+        app.root = "$root/app"
+        app.workspace = app.root.clone()
+        std.sys.Fs.make_dir_all("${app.root}/config")?
+        std.sys.write_text("${app.root}/package.lock", "locked")?
+        std.sys.write_text("${app.root}/config/static.blood", STATIC_DIRECTORY)?
+        std.sys.write_text("${app.root}/view.blood", "first")?
+        provide { ToolRunner.CountExports(app.root) } {
+            for story in ["original", "revised"] {
+                std.sys.write_text("${app.root}/story.json", story)?
+                assert build_site(app, .{}, true, .None)?.body.ok
+                assert std.sys.Fs.read_text("${app.root}/dist/index.html")? == "first $story"
+                assert std.sys.Fs.read_text("${app.root}/compiles")? == "x"
+            }
+            std.sys.write_text("${app.root}/view.blood", "other")?
+            assert build_site(app, .{}, true, .None)?.body.ok
+            assert std.sys.Fs.read_text("${app.root}/dist/index.html")? == "other revised"
+            assert std.sys.Fs.read_text("${app.root}/compiles")? == "xx"
+            std.sys.write_text("${app.root}/dist/index.html", "manual")?
+            let refused: Option<Reply> = try build_site(app, .{}, true, .None)
+            assert refused is .None
+            assert std.sys.Fs.read_text("${app.root}/dist/index.html")? == "manual"
+            assert std.sys.Fs.read_text("${app.root}/compiles")? == "xx"
+        }
+    }
+}
+
+test "a fresh checkout shares frozen code but renders its own content and keeps its own output" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-static-checkout")?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        std.sys.Env.Test.set("HOME", root)
+        std.sys.Env.Test.set("PATH", root)
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "$root/cache")
+        cache_test_binary("$root/blood", "compiler")?
+        let app = context_app()
+        for name in ["original", "copy"] {
+            app.root = "$root/$name"
+            app.workspace = app.root.clone()
+            std.sys.Fs.make_dir_all("${app.root}/config")?
+            std.sys.write_text("${app.root}/package.lock", "locked")?
+            std.sys.write_text("${app.root}/config/static.blood", STATIC_DIRECTORY)?
+            std.sys.write_text("${app.root}/view.blood", "first")?
+            std.sys.write_text("${app.root}/story.json", name)?
+            provide { ToolRunner.CountExports(app.root) } {
+                assert build_site(app, .{}, true, .None)?.body.ok
+            }
+            assert std.sys.Fs.read_text("${app.root}/dist/index.html")? == "first $name"
+        }
+        assert std.sys.Fs.read_text("$root/original/compiles")? == "x"
+        assert !std.sys.Fs.exists("$root/copy/compiles")?
+        provide { ToolRunner.CountExports(app.root) } {
+            std.sys.write_text("$root/copy/view.blood", "other")?
+            assert build_site(app, .{}, true, .None)?.body.ok
+            assert std.sys.Fs.read_text("$root/copy/compiles")? == "x"
+            assert std.sys.Fs.read_text("$root/copy/dist/index.html")? == "other copy"
+            std.sys.write_text("$root/copy/package.lock", "edited")?
+            assert build_site(app, .{}, true, .None)?.body.ok
+            assert std.sys.Fs.read_text("$root/copy/compiles")? == "xx"
+        }
+        assert std.sys.Fs.read_text("$root/original/dist/index.html")? == "first original"
+    }
+}

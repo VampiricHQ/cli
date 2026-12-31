@@ -94,7 +94,8 @@ test "update and the app update alias share a preview, a target and a local guid
 }
 
 test "update previews use the specified checkout, then VAMP_WEB, without running any tools" {
-    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
         let app = runtime_fixture(true)?
         let before = std.sys.Fs.read_text("/garden/$UPGRADE_RECEIPT")?
         let request = UpdateRequest { name: "update", options: .{ dry_run: true, local: .Some("/source/web") } }

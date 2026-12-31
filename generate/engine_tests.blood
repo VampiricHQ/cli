@@ -87,12 +87,13 @@ priv fn engine_host() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text("/project/config/inspector.blood", "namespace blog.inspector\n// This file must never be executed by check.\n")?
 }
 
-priv fn engine_check(changed: bool) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
+priv fn engine_check(changed: bool) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, ToolRunner } {
     execute_tool(.{ name: "check", options: .{ changed } })
 }
 
 test "check and check changed never build or run the editable inspector for engine mounts" {
-    provide { std.sys.MemFs, EngineProject, std.sys.Env.Empty, ToolRunner.StaticMounts } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, EngineProject, std.sys.Env.Empty, ToolRunner.StaticMounts } {
         engine_host()?
         let req = GenerationRequest { name: "generate engine", args: ["Reports"], dry_run: false }
         assert execute_generation("/project", generators(), req).body.ok
@@ -109,7 +110,8 @@ test "check and check changed never build or run the editable inspector for engi
 }
 
 test "both check modes reject conflicting host paths helpers and engine namespaces" {
-    provide { std.sys.MemFs, EngineProject, std.sys.Env.Empty, ToolRunner.StaticMounts } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, EngineProject, std.sys.Env.Empty, ToolRunner.StaticMounts } {
         engine_host()?
         assert generate_component("scaffold", "Post", false).body.ok
         assert execute_generation("/project", generators(), .{ name: "generate engine", args: ["Reports"], dry_run: false }).body.ok
@@ -153,7 +155,8 @@ test "mounting an engine ignores a same-name host composite key" {
 }
 
 test "mounted APIs and active host readers keep registration order during a static check" {
-    provide { std.sys.MemFs, EngineProject, std.sys.Env.Empty, ToolRunner.StaticMounts } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, EngineProject, std.sys.Env.Empty, ToolRunner.StaticMounts } {
         engine_host()?
         assert generate_component("scaffold", "Post", false).body.ok
         assert plan_stream("Post", false).body.ok

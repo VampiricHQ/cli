@@ -1,0 +1,111 @@
+namespace vamp
+
+// Keep this offline. Exercise the real generator and the vendored runtime,
+// using the digest of the pinned lock from a clean vamp new --yes.
+priv const FACTORY_TEST_LOCK: str = "328e095c924863af017bf0ef23e498ef994c46cd6bade7d9c905c0353297d76f"
+
+priv fn factory_test_inputs(parent: str, request: NewRequest) -> Vec<str>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let files: Vec<str> = ["$FACTORY_TEST_LOCK:package.lock"]
+    for proposal in app_sources(parent, request)? {
+        if proposal.path.ends_with(".blood") {
+            files.push("${std.enc.hex_32(std.crypto.sha256(proposal.content))}:${proposal.path}")
+        }
+    }
+    files.sort_by { a, b => a.cmp(b) }
+    files
+}
+
+test "factory recognizes only the exact default static publication sources and runtime" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-factory")?
+        defer temp.close_quiet()
+        let app = context_app()
+        app.name = "post"
+        app.entry = "post.site.main"
+        app.example_targets = .Some(.{ development: "tmp/development.hcx", testing: "tmp/test.hcx" })
+        for name in ["x/../post", "Title", "vamp_web", "vamp_server", "html", "sql", "vamp_hemocortex"] {
+            assert !factory_name(name)
+        }
+        let request = NewRequest { app: app.name.clone(), local: "web", static: true, hemocortex: true, dry_run: true }
+        for browser in [false, true] {
+            request.wasm = browser
+            let files = factory_test_inputs(temp.path(), request)?
+            std.r#test.assert_eq("locked runtime", factory_runtime_key(files), FACTORY_RUNTIME)
+            assert factory_project(app, files)
+            let feed = app.clone()
+            feed.entry = "post.site.feed"
+            assert factory_project(feed, files)
+            feed.entry = "post.site.other"
+            assert !factory_project(feed, files)
+            for path in ["package.lock", "package.blood", "workspace.blood", "shared/package.blood",
+                         "vendor/vamp_server/package.blood", "vendor/vamp_web/static_site.blood",
+                         "app/views/publication.blood", "db/seeds.blood", "config/static.blood",
+                         "clients/browser/main.blood", "clients/browser/package.blood"] {
+                let found = false
+                let changed = Vec.new<str>()
+                for row in files {
+                    if row.ends_with(":$path") { found = true }
+                    else { changed.push(row.clone()) }
+                }
+                if !browser && path.starts_with("clients/") { assert !found; continue }
+                assert found
+                assert !factory_project(app, changed)
+                changed.push("${std.enc.hex_32(std.crypto.sha256(path))}:$path")
+                changed.sort_by { a, b => a.cmp(b) }
+                assert !factory_project(app, changed)
+            }
+            for path in ["extra.blood", "vendor/custom/package.blood", "vendor/vamp_web/more.blood",
+                         "app/extensions/format.blood", "clients/extra/package.blood", "nested/package.lock"] {
+                let added = files.clone()
+                added.push("$FACTORY_TEST_LOCK:$path")
+                added.sort_by { a, b => a.cmp(b) }
+                assert !factory_project(app, added)
+            }
+            let renamed = app.clone()
+            renamed.name = "post_archive"
+            renamed.entry = "post_archive.site.main"
+            assert !factory_project(renamed, files)
+        }
+        request.wasm = false
+        request.preact = true
+        assert !factory_project(app, factory_test_inputs(temp.path(), request)?)
+        request.preact = false
+        request.tailwind = true
+        assert !factory_project(app, factory_test_inputs(temp.path(), request)?)
+        request.tailwind = false
+        let files = factory_test_inputs(temp.path(), request)?
+        app.entry = "post.main"
+        assert factory_project(app, files)
+        app.workspace = "/parent"
+        assert !factory_project(app, files)
+        app.workspace = app.root.clone()
+        std.sys.Env.Test.set("VAMP_STATIC_CACHE", "0")
+        assert !factory_project(app, files)
+    }
+}
+
+// Release check and pin regeneration helper. Point VAMP_TEST_FACTORY_APP
+// at a clean, freshly generated publication with the intended Web checkout.
+// Run blood test --engine native --show-output vamp/factory_tests.blood.
+test "factory release pins match a freshly generated local publication" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let root = std.sys.Env.var("VAMP_TEST_FACTORY_APP") ?? ""
+        if root.is_empty() { std.r#test.skip("Set VAMP_TEST_FACTORY_APP to a fresh static Hemocortex app") }
+        let app = locate_project(std.sys.Fs.resolve(root)?)?
+        let files = exporter_input_files(app.root)?
+        let key = factory_runtime_key(files)
+        let lock = std.sys.Fs.read_regular_bounded_nofollow("${app.root}/package.lock", 4_194_304)?
+        let digest = std.enc.hex_32(std.crypto.sha256(lock.view_of()))
+        std.sys.Stdio.eprintln("FACTORY_RUNTIME=$key\nFACTORY_TEST_LOCK=$digest")
+        assert digest == FACTORY_TEST_LOCK
+        assert key == FACTORY_RUNTIME
+        for line in lock.to_str()?.lines() {
+            if (try line.trim().strip_prefix("name: ")) is .Ok(literal) {
+                assert !factory_name(std.json.decode<str>(literal)?)
+            }
+        }
+        assert factory_stock(app)
+        assert starter_wasm(app.root)? == std.sys.Fs.exists("${app.root}/$BROWSER_MANIFEST")?
+    }
+}

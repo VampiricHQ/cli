@@ -4,8 +4,8 @@ test "version follows the v1 contract byte for byte" {
     let response = immediate(["version", "--json"])
     assert response.json
     assert exit_code(response.status) == 0
-    assert render(response) == "{\"v\":1,\"ok\":true,\"command\":\"version\",\"data\":{\"version\":\"0.0.3\"},\"errors\":[],\"next\":[]}\n"
-    assert render(immediate(["--version"])) == "vamp 0.0.3\n"
+    assert render(response) == "{\"v\":1,\"ok\":true,\"command\":\"version\",\"data\":{\"version\":\"0.0.4\"},\"errors\":[],\"next\":[]}\n"
+    assert render(immediate(["--version"])) == "vamp 0.0.4\n"
 }
 
 test "machine replies round trip arbitrary text in one compact document" {

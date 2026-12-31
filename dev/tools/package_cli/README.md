@@ -14,7 +14,7 @@ blood check
 blood lint
 blood test
 blood run
-blood run -- --verify tmp/vamp-0.0.3-linux-x64.tar
+blood run -- --verify tmp/vamp-0.0.4-linux-x64.tar
 ```
 
 To choose another output directory, use `blood run -- --out DIRECTORY`.
@@ -24,6 +24,39 @@ The archive contains `bin/vamp`, `bin/hc_studio`, the matching `web/` and `serve
 sources, the license, the CLI guide and a manifest. The executable embeds
 the generator templates and offline recipe index. Keep the whole directory
 together when moving the installation.
+
+### Verify the built-in publication renderer
+
+The CLI workspace lock now includes the same Hemocortex adapter and engine
+as the generated Studio starter. From the prepared workspace root (the
+parent of `framework/`), check that the CLI and the generated app use the
+same views, database migrations, feed reader and portable browser module.
+Rebuilding the module requires Blood 0.0.24, Clang with wasm32 support,
+`wasm-ld` and `wasm-validate`.
+
+```sh
+blood run tools/templates/main.blood -- --check
+blood run tools/browser/main.blood -- --check
+(cd framework && blood test --frozen --engine native publication)
+```
+
+Omit `--check` to regenerate from the sources in `framework/vamp/templates/`.
+Copy changed `packed.blood` and `packed_browser.blood` back to the CLI
+checkout's `templates/`, and the generated publication sources and manifest
+back to `dev/framework/publication/`. Keep the workspace lock in sync.
+
+After extracting the archive, run `vamp new sample --yes` with that executable
+in a disposable directory. From `framework/`, verify the lock and runtime
+fingerprints against the unmodified sample.
+
+```sh
+VAMP_TEST_FACTORY_APP=/absolute/path/to/sample \
+  blood test --frozen --engine native --show-output vamp/factory_tests.blood
+```
+
+Repeat with `vamp new plain --static --hemocortex --no-wasm`. When updating
+the release pins, review the changes to the dependencies and source files
+before updating the expected fingerprints in the CLI and its test.
 
 This directory is a launcher for [the shared Blood packer](../../framework/distribution/pack/main.blood).
 You can also run it directly from `framework/` with
@@ -40,7 +73,7 @@ updater performs both checks before installation.
 
 ```sh
 mkdir extracted
-tar -xf tmp/vamp-0.0.3-linux-x64.tar -C extracted
+tar -xf tmp/vamp-0.0.4-linux-x64.tar -C extracted
 extracted/bin/vamp install
 vamp version
 vamp docs db studio

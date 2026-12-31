@@ -1,6 +1,6 @@
 Package {
     name: "vamp"
-    version: "0.0.3"
+    version: "0.0.4"
     entry: "vamp.main"
     caps: [.Stdio, .Tty, .Env, .Fs, .Process, .Clock, .Net, .Random, .Scheduler]
     test_caps: [.Env, .Fs, .Process, .Scheduler, .Stdio, .Clock, .Net, .Random]
@@ -8,6 +8,7 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "vamp_browser", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env] },
         Dep { name: "vamp_distribution", caps: [.Fs] },
+        Dep { name: "vamp_publication", caps: [.Clock, .Fs, .Net, .Stdio] },
         Dep { name: "mcp", source: .Blood, caps: [] },
         Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] },
         Dep { name: "vamp_web", caps: [] },

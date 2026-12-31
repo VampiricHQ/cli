@@ -259,7 +259,7 @@ priv fn check_upgrade(staged: Project) needs { std.sys.Fs, std.sys.Env, ToolRunn
     }
 }
 
-priv fn verify_upgrade(app: Project, work: Prepared) needs { std.sys.Fs, std.sys.Env, ToolRunner }
+priv fn verify_upgrade(app: Project, work: Prepared) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner }
     fails { std.sys.IoError, Diagnostic } {
     let temp = std.r#test.TempDir.new()?
     defer temp.close_quiet()
@@ -289,7 +289,7 @@ priv fn verify_upgrade(app: Project, work: Prepared) needs { std.sys.Fs, std.sys
 }
 
 priv fn update_app(app: Project, request: UpdateRequest) -> Reply
-    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let local = if request.options.local is .Some { request.options.local.clone() } else { distribution_web() }
     let base = plan_upgrade(app, local is .Some)?
     let work = if local is .Some(web) {
@@ -318,7 +318,7 @@ priv fn update_app(app: Project, request: UpdateRequest) -> Reply
     reply
 }
 
-priv fn execute_update(request: UpdateRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+priv fn execute_update(request: UpdateRequest) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } {
     let name = request.name.clone()
     if name == "update" && !request.options.offline && request.options.local is .None {
         return online_update(request)

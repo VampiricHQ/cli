@@ -8,6 +8,7 @@ priv struct BuildOptions {
     release: bool = false
     target: Option<str> = .None
     database: Option<str> = .None
+    feed: Option<str> = .None
     limit: Option<u64> = .None
     verbose: bool = false
 }

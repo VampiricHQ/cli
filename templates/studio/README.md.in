@@ -9,6 +9,10 @@ vamp build --release
 vamp db studio
 ```
 
+Setup and release builds share a compiled exporter. Saving a post or changing
+an image needs only another build. The exporter reads the database each time.
+To force a fresh compilation, run `VAMP_STATIC_CACHE=0 vamp build --release`.
+
 Edit a row in **posts** and save. Use one lowercase URL slug per article,
 such as `first-frost`. Check **published** to include it. For a cover,
 upload a PNG, JPEG or WebP up to 512 KiB under **Assets**, select it in

@@ -10,20 +10,25 @@ Our ambition is to make Vamp CLI **the [Vite+](https://viteplus.dev/guide/) of t
 
 **[Vampiric Studio](#open-vampiric-studio)** — Run `vamp db studio` to open a local Hemocortex database in your browser. Edit records and connect your app to the same server.
 
+**[Static sites](STATIC.md)** — Publish a Studio blog from Hemocortex or a
+local JSON feed. The unmodified starter can use the built-in renderer on the
+first build. Custom Blood exporters compile locally. Run `vamp preview` to
+inspect the generated site.
+
 [Download for Linux x64](https://github.com/VampiricHQ/cli/releases/latest) · [Roadmap](ROADMAP.md) · [Web documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/)
 
 ## Install for your user
 
-Download [Vamp CLI 0.0.3 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.3/vamp-0.0.3-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.3/SHA256SUMS)
+Download [Vamp CLI 0.0.4 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.4/vamp-0.0.4-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.4/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.3 &&
-  tar -xf vamp-0.0.3-linux-x64.tar -C vamp-0.0.3 &&
-  ./vamp-0.0.3/bin/vamp install
+  mkdir vamp-0.0.4 &&
+  tar -xf vamp-0.0.4-linux-x64.tar -C vamp-0.0.4 &&
+  ./vamp-0.0.4/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Vampiric Studio and the matching
@@ -39,6 +44,10 @@ profiles alone. In any project or an empty directory, run
 vamp version
 vamp db studio
 ```
+
+**Upgrading from 0.0.3?** Run `vamp update --cli-only` to update the launcher
+and its bundled libraries. Preview project changes with `vamp web update --dry-run`.
+Existing projects retain their own views and exporter entry points.
 
 **Upgrading from 0.0.1 or 0.0.2?** Use the installer above once. The older
 updater cannot read the new Studio manifest. Put `~/.local/bin` ahead of
@@ -70,7 +79,7 @@ Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.co
 ```sh
 work=$(mktemp -d)
 git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
-git -C "$work/web-src" archive c0b161c4f83bc747e1df9de609d126e171fc5bc4 framework | tar -x -C "$work"
+git -C "$work/web-src" archive 76c8b1278d46788b52869556d353580c475a3278 framework | tar -x -C "$work"
 git archive HEAD:dev | tar -x -C "$work"
 cp LICENSE "$work/"
 mkdir "$work/framework/vamp"
@@ -97,7 +106,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.3-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.4-linux-x64.tar -C tmp/extracted
 tmp/extracted/bin/vamp install
 ```
 
@@ -317,7 +326,7 @@ both processes. All data lives in disposable directories.
 
 #### Generate one of the three database examples
 
-Use Vamp CLI 0.0.3 with Blood 0.0.24, GitHub access,
+Use Vamp CLI 0.0.4 with Blood 0.0.24, GitHub access,
 `curl` and `tar`. Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
 it. The first argument is the destination. The application keeps its original
@@ -359,7 +368,7 @@ and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
 #### Install a starter into an existing app
 
 The experimental [Hemocortex adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
-uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.3.
+uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.4.
 
 ```sh
 vamp docs hemocortex
@@ -812,7 +821,7 @@ Use `--yes` on its own or write out the choices for a script.
 | --- | --- | --- |
 | Wizard defaults | `vamp new journal --yes` | Same as `--static --hemocortex --wasm --style daisyui` |
 | [Static site](STATIC.md) | `vamp new coast --static` | Fixed pages in Blood, HTML and CSS in `dist/` |
-| [Preview the export](STATIC.md#preview-the-exported-files) | `vamp preview [--port PORT]` | Serve `dist/` locally after a build (development CLI after 0.0.3) |
+| [Preview the export](STATIC.md#preview-the-exported-files) | `vamp preview [--port PORT]` | Serve `dist/` locally after a build |
 | [Studio blog](STATIC.md#build-from-hemocortex) | `vamp new myblog --static --hemocortex` | HTML, CSS and published posts with covers and galleries |
 | Full stack | `vamp new garden --full-stack` | Server, SQLite and a Blood WebAssembly package |
 | Full stack with Hemocortex | `vamp new garden --full-stack --hemocortex` | The same server backed by the Studio database |
@@ -946,7 +955,7 @@ matching CLI.
 ### Shipping the next version
 
 Keep the CLI, web and server package versions in sync. Build and verify the
-[release archive](https://github.com/VampiricHQ/web/blob/main/tools/package_cli/README.md) from a clean checkout.
+[release archive](dev/tools/package_cli/README.md) from a clean checkout.
 Publish the matching `vamp-X.Y.Z-linux-x64.tar` asset on the `vX.Y.Z`
 GitHub release before marking it latest. Use a new version for each build.
 A runtime-only

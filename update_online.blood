@@ -79,7 +79,7 @@ priv fn installation_report(report: Reply, version: str, backup: Option<str>) ->
 }
 
 priv fn check_release(request: UpdateRequest) -> Reply
-    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     if host_spelling() != "linux-x64" {
         fail install_issue("Automatic installation currently supports Linux x64. Use vamp update --local WEB with a build for your platform.")
     }
@@ -105,7 +105,7 @@ priv fn check_release(request: UpdateRequest) -> Reply
     install_release(release, bytes.view_of(), app)?
 }
 
-priv fn online_update(request: UpdateRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+priv fn online_update(request: UpdateRequest) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } {
     try { check_release(request)? } catch {
         std.sys.IoError { .. } => failure("update", install_issue("Check the installation path, temporary directory and available disk space.")),
         problem => if problem.code == "VAMP_PLAN_CONFLICT" { plan_reply("update", Plan { errors: [problem] }) }

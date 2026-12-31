@@ -61,7 +61,8 @@ priv layer BehaviorCheck: ToolRunner {
 }
 
 test "both check modes locate a renamed field without running the application" {
-    provide { std.sys.MemFs, EngineProject, std.sys.Env.Empty, BehaviorCheck } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, EngineProject, std.sys.Env.Empty, BehaviorCheck } {
         behavior_fixture()?
         let view = "app/views/posts.blood"
         let original = std.sys.Fs.read_text("/project/$view")?

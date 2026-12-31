@@ -1,0 +1,159 @@
+namespace vamp
+
+// Cache native code only. Every invocation still runs the exporter in the
+// application directory and validates both the new and previous output trees.
+priv struct ExporterCache { binary: str, key: str }
+
+priv fn exporter_stamp(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let info = std.sys.Fs.lstat(path)?
+    if info.kind != .File || info.changed.ns == 0 || (info.mode & 73) == 0 {
+        fail std.sys.io(.Invalid, path)
+    }
+    "${info.dev}:${info.inode}:${info.inode_hi}:${info.len}:${info.changed.ns}:${info.modified.ns}:${info.mode}"
+}
+
+// Include all source names and bytes, even for newly added modules and
+// vendored packages. Neither a restored mtime nor a same-size edit is a hit.
+// If the project cannot be described locally, let Blood resolve it normally.
+priv fn exporter_input_files(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pending: Vec<str> = [""]
+    let files = Vec.new<str>()
+    let remaining = 33_554_432u64
+    let visited = 0u64
+    while !pending.is_empty() {
+        let prefix = pending.pop() ?? break
+        for entry in std.sys.Fs.list("$root/$prefix")? {
+            visited += 1
+            if visited > 50000 { fail std.sys.io(.Invalid, root) }
+            let name = entry.name
+            let path = "$prefix$name"
+            if entry.kind == .Dir {
+                // Blood discovers sources even under tmp/ and dist/.
+                if name == ".git" || name == ".blood" { continue }
+                pending.push("$path/")
+                continue
+            }
+            if entry.kind != .File { fail std.sys.io(.Invalid, path) }
+            if !name.ends_with(".blood") && name != "package.lock" { continue }
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", remaining)?
+            remaining -= bytes.len()
+            if name == "workspace.blood" || name == "package.blood" {
+                let source = bytes.to_str() ?? fail std.sys.io(.Invalid, path)
+                // Escaped paths and external native inputs cannot be accounted
+                // for by the relative Blood source and lockfile inventory.
+                if source.contains("..") || source.contains("\"/") || source.contains("\\") ||
+                   source.contains(".Path") || source.contains(".Local") || source.contains("Link") ||
+                   source.contains("Windows") {
+                    fail std.sys.io(.Invalid, path)
+                }
+            }
+            files.push("${std.enc.hex_32(std.crypto.sha256(bytes.view_of()))}:$path")
+        }
+    }
+    files.sort_by { a, b => a.cmp(b) }
+    files
+}
+
+priv fn exporter_digest(files: Vec<str>) -> str {
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(files)))
+}
+
+priv fn exporter_inputs(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    exporter_digest(exporter_input_files(root)?)
+}
+
+priv fn exporter_sources(app: Project, frozen: bool) -> Option<Vec<str>>
+    needs { std.sys.Env, std.sys.Fs } {
+    if !frozen || app.workspace != app.root || std.sys.Env.var("VAMP_STATIC_CACHE") == .Some("0") { return .None }
+    .Some(exporter_input_files(app.root) ?? return .None)
+}
+
+// The built-in publisher and the native cache must see the same snapshot.
+// Read again only after compilation, before publishing a new executable.
+priv fn select_exporter(app: Project, frozen: bool, directory: bool, browser: bool) -> (bool, Option<ExporterCache>)
+    needs { std.sys.Env, std.sys.Fs } {
+    let .Some(files) = exporter_sources(app, frozen) else { return (false, .None) }
+    let stock = directory && factory_project(app, files)
+    if stock && !browser { return (true, .None) }
+    (stock, cache_for_sources(app, files, ""))
+}
+
+priv fn exporter_cache(app: Project, frozen: bool, destination: str = "") -> Option<ExporterCache>
+    needs { std.sys.Env, std.sys.Fs } {
+    let .Some(files) = exporter_sources(app, frozen) else { return .None }
+    cache_for_sources(app, files, destination)
+}
+
+priv fn cache_for_sources(app: Project, files: Vec<str>, destination: str) -> Option<ExporterCache>
+    needs { std.sys.Env, std.sys.Fs } {
+    // Never accept executable code from a project, a shared temp directory
+    // or a cache path that resolves inside the application.
+    let home = std.sys.Env.var("HOME") ?? ""
+    let xdg = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    if !std.path.is_abs(home) && !std.path.is_abs(xdg) { return .None }
+    let root = if destination.is_empty() { app.root.clone() } else { destination.clone() }
+    // Check before making any directories. Even an empty cache under
+    // dist/ would invalidate the previous publication's ownership receipt.
+    let parent = if std.path.is_abs(xdg) { xdg.clone() } else { std.path.join(home, ".cache") }
+    let base = std.path.join(std.sys.Fs.resolve(parent) ?? return .None, "vamp")
+    let cache_path = std.path.join(base, "exporters")
+    for project in [root, app.root.clone()] {
+        if base == project || base.starts_with("$project/") || cache_path == project { return .None }
+    }
+    if (context_cache() ?? return .None) != base { return .None }
+    let cache = "$base/exporters"
+    if !(std.sys.Fs.exists(cache) ?? return .None) {
+        std.sys.Fs.create_dir_mode(cache, 448) ?? return .None
+    }
+    let info = std.sys.Fs.lstat(cache) ?? return .None
+    if info.kind != .Dir || (info.mode & 63) != 0 { return .None }
+    let lock = std.sys.Fs.lstat("${app.root}/package.lock") ?? return .None
+    if lock.kind != .File { return .None }
+    let compiler = std.sys.Fs.resolve(std.sys.which("blood", .BinaryOnly) ?? return .None) ?? return .None
+    let tool = exporter_stamp(compiler) ?? return .None
+    let inputs = exporter_digest(files)
+    // Frozen release code is relocatable. Keep the checkout out of its
+    // identity, but only when tools resolve independently of the cwd.
+    let identity: Vec<str> = ["static-v3-opt1", app.entry.clone(), app.pin.clone(), vamp_web.version(),
+                              compiler, tool, inputs]
+    if std.sys.which("clang", .BinaryOnly) is .Some(clang) {
+        let driver = std.sys.Fs.resolve(clang) ?? return .None
+        identity.push(driver.clone())
+        identity.push(exporter_stamp(driver) ?? return .None)
+    }
+    for name in ["PATH", "BLOOD_HOME", "LD_LIBRARY_PATH", "HOME", "XDG_CACHE_HOME"] {
+        let value = std.sys.Env.var(name) ?? ""
+        if !value.is_empty() {
+            for part in value.split(":") { if !std.path.is_abs(part) { return .None } }
+        }
+        identity.push(value)
+    }
+    let key = std.enc.hex_32(std.crypto.sha256(std.json.encode(identity)))
+    .Some(ExporterCache { binary: "$cache/$key", key })
+}
+
+priv fn cached_exporter(cache: ExporterCache) -> bool needs { std.sys.Fs } {
+    let stamp = exporter_stamp(cache.binary) ?? return false
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("${cache.binary}.key", 512) ?? return false
+    (bytes.to_str() ?? "") == "${cache.key} $stamp"
+}
+
+// Execute from the same private stage as a fresh build. Cache volumes
+// can be mounted noexec, and another process may be reclaiming space.
+priv fn stage_exporter(cache: ExporterCache, executable: str) -> bool needs { std.sys.Fs } {
+    if !cached_exporter(cache) { return false }
+    let _ = std.sys.Fs.copy_file_with(cache.binary, executable, .{}) ?? return false
+    if cached_exporter(cache) { return true }
+    std.sys.Fs.remove(executable) ?? return false
+    false
+}
+
+// Concurrent checkouts can publish the same key. Only a complete atomic
+// copy with a matching receipt is a hit. Different inputs never overwrite it.
+priv fn remember_exporter(cache: ExporterCache, source: str) needs { std.sys.Fs } {
+    if cached_exporter(cache) { return }
+    let _ = std.sys.Fs.copy_file_with(source, cache.binary, .{}) ?? return
+    let stamp = exporter_stamp(cache.binary) ?? return
+    let receipt = "${cache.key} $stamp"
+    std.sys.Fs.write_atomic("${cache.binary}.key", receipt) ?? return
+}
