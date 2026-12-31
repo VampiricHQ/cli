@@ -31,16 +31,16 @@ The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.s
 
 ### Manual installation
 
-Download [Vamp CLI 0.0.14 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.14/vamp-0.0.14-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.14/SHA256SUMS)
+Download [Vamp CLI 0.0.15 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.15/vamp-0.0.15-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.15/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.14 &&
-  tar -xf vamp-0.0.14-linux-x64.tar -C vamp-0.0.14 &&
-  ./vamp-0.0.14/bin/vamp install
+  mkdir vamp-0.0.15 &&
+  tar -xf vamp-0.0.15-linux-x64.tar -C vamp-0.0.15 &&
+  ./vamp-0.0.15/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Vampiric Studio and the matching
@@ -103,7 +103,7 @@ Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.co
 ```sh
 work=$(mktemp -d)
 git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
-git -C "$work/web-src" archive 44fc586643557b47e1c431245a9b1f1cb888c6b1 framework | tar -x -C "$work"
+git -C "$work/web-src" archive e7d8f6047e71dbd4c6412db81e60b2c276c94898 framework | tar -x -C "$work"
 git archive HEAD:dev | tar -x -C "$work"
 cp LICENSE "$work/"
 mkdir "$work/framework/vamp"
@@ -130,7 +130,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.14-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.15-linux-x64.tar -C tmp/extracted
 tmp/extracted/bin/vamp install
 ```
 
@@ -472,7 +472,7 @@ both processes. All data lives in disposable directories.
 
 #### Generate one of the three database examples
 
-Use Vamp CLI 0.0.14 with Blood 0.0.24, GitHub access,
+Use Vamp CLI 0.0.15 with Blood 0.0.24, GitHub access,
 `curl` and `tar`. Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
 it. The first argument is the destination. The application keeps its original
@@ -514,7 +514,7 @@ and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
 #### Install a starter into an existing app
 
 The experimental [Hemocortex adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
-uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.14.
+uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.15.
 
 ```sh
 vamp docs hemocortex
@@ -1111,6 +1111,10 @@ jumps and unknown templates are refused.
 
 **Apply and verify.** When changes are needed, Vampiric stages a copy, checks
 the frozen dependencies, runs tests and builds a release for the app’s target.
+Static Studio projects verify the exporter with the CLI's sample stories in
+a temporary Hemocortex database. This check leaves the project's database,
+page metadata and published files alone. Run `vamp seo audit` and
+`vamp lighthouse` in the updated app to check your own content.
 Keep Blood 0.0.24, Clang and the locked dependencies available locally.
 HTML apps need their compiled
 CSS and WebAssembly apps need the tools listed by `vamp doctor --browser`.

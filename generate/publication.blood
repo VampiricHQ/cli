@@ -18,6 +18,21 @@ priv fn install_publication(app: str, mut files: Vec<Proposal>) fails { Diagnost
     }
 }
 
+// Use only the CLI's bundled migrations and sample stories. The upgrade check
+// must never run an application's seed command or copy its development data.
+priv fn prepare_sample_publication(root: str)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let path = "$root/storage/databases/development.hcx"
+    prepare_database_directory(root, path)?
+    if std.sys.Fs.resolve(path)? != path || std.sys.Fs.exists(path)? || std.sys.Fs.exists("$path.head")? {
+        fail plan_problem("storage/databases/development.hcx", "Expected a fresh sample database")
+    }
+    for verb in ["prepare", "seed"] {
+        let report = vamp_publication.prepare(["db", verb.clone(), "--database", path.clone()])?
+        if !report.error.is_empty() { fail Diagnostic { code: "VAMP_DATABASE", message: report.error.clone() } }
+    }
+}
+
 /// Seed only the new private staging directory. Any build or database error
 /// prevents publishing the project and leaves the destination untouched.
 priv fn prepare_publication(root: str, destination: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner }
@@ -29,16 +44,12 @@ priv fn prepare_publication(root: str, destination: str) needs { std.sys.Clock, 
         fail plan_problem("storage/databases/development.hcx", "Expected a fresh development database")
     }
     if !std.sys.Fs.exists("$root/tmp")? { std.sys.Fs.create_dir_mode("$root/tmp", 448)? }
-    prepare_database_directory(root, path)?
     if factory_stock(app) {
         // The CLI and this starter use the same generated registry and seed.
         // No user application code or existing project cache runs here.
-        for verb in ["prepare", "seed"] {
-            let report = vamp_publication.prepare(["db", verb.clone(), "--database", path.clone()])?
-            if !report.error.is_empty() { fail Diagnostic { code: "VAMP_DATABASE", message: report.error.clone() } }
-        }
-        return
+        return prepare_sample_publication(root)?
     }
+    prepare_database_directory(root, path)?
     let executable = "$root/tmp/prepare"
     // Compile one optimized exporter for setup and every subsequent build.
     // The destination is still absent. Never read a previous app's cache.

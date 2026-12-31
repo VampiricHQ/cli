@@ -14,7 +14,7 @@ blood check
 blood lint
 blood test
 blood run
-blood run -- --verify tmp/vamp-0.0.14-linux-x64.tar
+blood run -- --verify tmp/vamp-0.0.15-linux-x64.tar
 ```
 
 To choose another output directory, use `blood run -- --out DIRECTORY`.
@@ -56,9 +56,14 @@ VAMP_TEST_FACTORY_APP=/absolute/path/to/sample \
   blood test --frozen --engine native --show-output vamp/factory_tests.blood
 VAMP_TEST_LIGHTHOUSE_CLI=/absolute/path/to/extracted/bin/vamp \
   blood test --frozen --engine native test/lighthouse_smoke_tests.blood
+VAMP_TEST_PREVIOUS_CLI=/absolute/path/to/previous/bin/vamp \
+  VAMP_TEST_UPGRADE_CLI=/absolute/path/to/extracted/bin/vamp \
+  blood test --frozen --engine native test/publication_upgrade_smoke_tests.blood
 ```
 
 The browser test needs matching Chromium and ChromeDriver executables.
+Use the two complete distributions for the publication upgrade test. It checks
+that a real runtime update preserves the database, SEO adapter and existing export.
 Repeat the factory check with `vamp new plain --static --hemocortex --no-wasm`. From each
 generated app, run the extracted `vamp seo audit --json`. Before configuring
 an origin, expect three public pages, no unchecked routes and three
@@ -82,7 +87,7 @@ updater performs both checks before installation.
 
 ```sh
 mkdir extracted
-tar -xf tmp/vamp-0.0.14-linux-x64.tar -C extracted
+tar -xf tmp/vamp-0.0.15-linux-x64.tar -C extracted
 extracted/bin/vamp install
 vamp version
 vamp docs db studio

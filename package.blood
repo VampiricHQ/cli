@@ -1,6 +1,6 @@
 Package {
     name: "vamp"
-    version: "0.0.14"
+    version: "0.0.15"
     entry: "vamp.main"
     caps: [.Stdio, .Tty, .Env, .Fs, .Process, .Clock, .Net, .Random, .Scheduler]
     test_caps: [.Env, .Fs, .Process, .Scheduler, .Stdio, .Clock, .Net, .Random]

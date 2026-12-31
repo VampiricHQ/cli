@@ -1,0 +1,49 @@
+namespace vamp_test
+
+// Use two releases so verification cannot silently take the already-current path.
+@timeout(ms: 1800000)
+test "an offline publication upgrade preserves the development journal, custom metadata and published files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let previous = std.sys.Env.var("VAMP_TEST_PREVIOUS_CLI") ?? ""
+        let upgrade = std.sys.Env.var("VAMP_TEST_UPGRADE_CLI") ?? ""
+        if previous.is_empty() || upgrade.is_empty() {
+            std.r#test.skip("Set VAMP_TEST_PREVIOUS_CLI to the previous distribution's bin/vamp and VAMP_TEST_UPGRADE_CLI to the new CLI")
+        }
+        let old = std.sys.Fs.resolve(previous)?
+        let cli = std.sys.Fs.resolve(upgrade)?
+        let bundle = old.strip_suffix("/bin/vamp")?
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let create = app_invoke(old, temp.path(), ["new", "garden", "--yes", "--local", "$bundle/web"])?
+        std.r#test.assert_eq(create.stderr, create.status, .Code(0))
+        let root = temp.join("garden")?
+        let adapter = "$root/app/pages/vamp_seo.blood"
+        let original = std.sys.Fs.read_text(adapter)?
+        let configured = original.replace("origin: \"\"", "origin: \"https://garden.test\"")
+        assert configured != original
+        std.sys.write_text(adapter, configured)?
+        let database = "$root/storage/databases/development.hcx"
+        let before = std.sys.Fs.read(database)?
+        let marker = std.sys.Fs.list("$database.head")?
+        assert !before.is_empty() && marker.len() == 1
+        std.sys.Fs.create_dir("$root/dist")?
+        std.sys.write_text("$root/dist/index.html", "Existing publication")?
+
+        let run = app_invoke(cli, root, ["update", "--offline", "--json"])?
+        std.r#test.assert_eq(run.stdout, run.status, .Code(0))
+        let update = std.json.decode<CliResponse>(run.stdout)?
+        assert update.ok && update.command == "update" && update.data.get("changes")?.len() > 0
+        assert std.sys.Fs.read(database)? == before && std.sys.Fs.list("$database.head")? == marker
+        assert std.sys.Fs.read_text(adapter)? == configured
+        assert std.sys.Fs.list("$root/dist")?.len() == 1
+        assert std.sys.Fs.read_text("$root/dist/index.html")? == "Existing publication"
+
+        let audit = app_invoke(cli, root, ["seo", "audit", "--json"])?
+        std.r#test.assert_eq(audit.stdout, audit.status, .Code(0))
+        let report = std.json.decode<CliResponse>(audit.stdout)?
+        assert report.command == "seo audit" && report.ok
+        assert report.data.get("audit")?.get("checked")?.as_u64() == .Some(3)
+        assert audit.stdout.contains("/posts/first-frost/") && !audit.stdout.contains("field-draft")
+        assert std.sys.Fs.read_text("$root/dist/index.html")? == "Existing publication"
+    }
+}

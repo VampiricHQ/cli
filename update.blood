@@ -273,6 +273,12 @@ priv fn verify_upgrade(app: Project, work: Prepared) needs { std.sys.Clock, std.
     }
     let baseline = upgrade_listing(root)?
     let receipts = snapshot(root, [])?
+    // The source-only copy intentionally has no storage/. Verify the real
+    // database exporter against a private fixture, including customized heads.
+    if inspect_path(root, STATIC_EXPORTER, false)? &&
+       (context_source(root, EXAMPLE_MARKER) ?? "").lines().contains(PUBLICATION_DATABASE) {
+        prepare_sample_publication(root)?
+    }
     check_upgrade(staged)?
     if !matches_bytes("$root/package.lock", lock) {
         fail plan_problem("package.lock", "Staged checks changed the dependency lock")
