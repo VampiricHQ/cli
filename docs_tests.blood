@@ -19,9 +19,16 @@ test "direct offline docs resolve a generator shorthand and show only one short 
 
 test "desktop instructions name the server contract, one view and one focused suite" {
     let answer = render(doc_result(["docs", "generate", "client"]))
-    assert answer.contains("vamp docs generate api") && answer.contains("clients/desktop/view.blood")
+    assert answer.contains("vamp docs generate controller") && answer.contains("clients/desktop/view.blood")
     assert answer.contains("shared/reader_tests.blood") && answer.contains("blood pkg lock")
     assert answer.len() < 650
+}
+
+test "controller docs distinguish JSON output from a machine-readable preview" {
+    let answer = render(doc_result(["docs", "generate", "controller"]))
+    assert answer.contains("vamp generate controller Post --output json --dry-run --json")
+    assert answer.contains("app/controllers/posts.blood") && answer.contains("vamp api schema")
+    assert answer.contains("test/posts_api_tests.blood")
 }
 
 test "search orders exact then prefix and limits results, including in JSON" {

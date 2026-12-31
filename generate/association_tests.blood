@@ -17,7 +17,7 @@ test "reference fields reserve their stored key and distinguish unique and join 
         ["Comment", "post_id:i64", "post:references"],
         ["Comment", "post:references=1"],
         ["Comment", "post:references:join"],
-        ["Comment", "post:references:cascade"],
+        ["Comment", "post:references:unknown"],
         ["Comment", "post:references", "post:str"],
     ]
     for args in invalid { assert (try parse_resource(args)) is .Err(_) }
@@ -43,6 +43,10 @@ test "an association resolves its existing migration and typed parent before pla
         assert source.contains("post_id: i64") && !source.contains("input.post_id")
         assert source.contains("fn create_comment(") && source.contains("fn comment_post(")
         assert source.contains("fn posts_with_comments(") && source.contains("sql.in_list(")
+        assert source.contains("priv fn comment_parent_post(") && source.contains("priv fn post_comments(")
+        assert source.contains("priv fn post_has_comments(") && source.contains("priv fn post_comments_count(")
+        assert source.contains("visible_posts_scope(.None)") && source.contains("visible_comments_scope(.None)")
+        assert source.contains("SELECT EXISTS(") && source.contains("ORDER BY c.id LIMIT")
         let original_batch = registered_batch("/project", "blog", DestroyRequest { kind: "resource", record: "Comment", dry_run: true })?
         assert inverse_batch("/project", original_batch)?.plan.edits.len() > 1
         std.sys.write_text("/project/app/models/post.blood", original.replace("id: i64", "id: str"))?
@@ -59,9 +63,16 @@ test "irregular plurals, unique foreign keys and join pair indexes resolve witho
         let profile = std.sys.Fs.read_text("/project/db/migrate/003_create_profiles.blood")?
         assert !std.sys.Fs.read_text("/project/app/controllers/profiles.blood")?.contains("rows[0].clone()")
         assert profile.contains("UNIQUE") && profile.contains(r#"REFERENCES \"people\"(id)"#)
+        let model = std.sys.Fs.read_text("/project/app/models/profile.blood")?
+        assert model.contains("fn profile_parent_person(") && model.contains("fn person_profile(")
+        assert model.contains("fn person_has_profile(") && !model.contains("fn person_profiles(")
+        assert model.contains("visible_people_scope(.None)")
         assert association_plan(["Tagging", "person:references:join", "tag:references:join"]).body.ok
         let pair = std.sys.Fs.read_text("/project/db/migrate/004_create_taggings.blood")?
         assert pair.contains(r#"UNIQUE (\"person_id\", \"tag_id\")"#)
+        let join = std.sys.Fs.read_text("/project/app/models/tagging.blood")?
+        assert join.contains("fn person_taggings(") && join.contains("fn tag_taggings(")
+        assert join.contains("fn tagging_parent_person(") && join.contains("fn tagging_parent_tag(")
     }
 }
 
@@ -75,6 +86,8 @@ test "association fixtures use explicit parent authorization and ordinary inputs
         let tests = std.sys.Fs.read_text("/project/test/comments_tests.blood")?
         assert tests.contains("sql.QueryBudget(2)") && tests.contains("posts_with_comments(")
         assert tests.contains("comment_post(") && tests.contains("sql.Error.NotFound")
+        assert tests.contains("post_has_comments(parent_post)") && tests.contains("comment_parent_post(row, allowed_post)")
+        assert tests.contains("post_comments(parent_post, 1, 1, allowed_post)") && tests.contains("post_comments_count(parent_post)")
     }
 }
 

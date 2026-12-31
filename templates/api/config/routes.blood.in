@@ -1,24 +1,5 @@
 namespace __APP__
 
-priv struct Endpoint {
-    method: http.Method
-    pattern: str
-    name: str
-    handler: str
-}
-
-
-priv struct ResourceRoutes {
-    resource: vamp_web.ResourceInfo
-    endpoints: Vec<Endpoint>
-    api: Option<std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi>> = .None
-}
-
-priv struct Route {
-    method: http.Method
-    info: vamp_web.RouteInfo
-}
-
 priv struct RouteTable {
     routes: Vec<Route>
     resources: Vec<vamp_web.ResourceInfo>
@@ -33,11 +14,11 @@ priv fn registered_resources() -> Vec<ResourceRoutes> {
 }
 
 priv service Handlers {
-    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response
+    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig, output: str) -> http.Response
 }
 
 priv layer Handlers.Local: Handlers needs { sql.Db, std.sys.Clock } {
-    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response {
+    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig, output: str) -> http.Response {
         // vamp:begin handlers
         // vamp:end handlers
         http.Response.status(404)
@@ -60,13 +41,14 @@ priv fn app_routes(_reserved: bool = false) -> RouteTable {
         }],
     }
     for resource in registered_resources() {
-        table.resources.push(resource.resource.clone())
+        register_controller(mut table.resources, resource.resource)
         for endpoint in resource.endpoints {
             table.routes.push(Route {
                 method: endpoint.method, info: vamp_web.RouteInfo {
                     method: endpoint.method.name(), pattern: endpoint.pattern.clone(),
-                    name: endpoint.name.clone(), handler: endpoint.handler.clone(),
-                    resource: resource.resource.name.clone(), origin: "config/routes.blood",
+                    name: endpoint.name.clone(), handler: endpoint.handler.clone(), output: endpoint.output.clone(),
+                    request_test: if endpoint.output == "json" { resource.resource.request_test.clone() } else { "" },
+                    resource: resource.resource.name.clone(), origin: resource.origin.clone(),
                 },
             })
         }
@@ -91,7 +73,7 @@ priv fn register_routes(mut router: http.RouterBuilder, table: RouteTable, worke
         let row = table.routes[i]
         let id = (i + 1).to_u32()
         let policy = http.RoutePolicy {}
-        if row.info.pattern.starts_with("/api/v1/") { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
+        if row.info.output == "json" { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
         if workers && row.info.name != "up" { policy.body_plan = .Worker {} }
         router.add(row.method, row.info.pattern, id, policy)?
     }
@@ -120,7 +102,7 @@ priv fn app_response(req: http.Request, config: AppConfig, table: RouteTable) ->
     let info = table.routes[id - 1].info
     if info.name == "up" { return http.Response.empty(200) }
     if info.name == "ready" { return http.Response.empty(if schema_ready() ?? false { 200 } else { 503 }) }
-    provide { Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config) }
+    provide { Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config, info.output) }
 }
 
 priv fn app_action(req: http.Request, config: AppConfig, table: RouteTable) -> http.Response

@@ -110,9 +110,10 @@ priv fn host_declarations(root: str, stem: str, mut table: MountTable) needs { s
         engine_declarations(root, slug, mut table)?
         return
     }
-    if (try stem.strip_suffix("_api")) is .Ok(name) && context_source(root, "app/api/$name.blood") is .Some(api) {
-        let path = "app/api/$name.blood"
-        resource_declaration(api, path, mut table)?
+    if (try stem.strip_suffix("_json")) is .Ok(name) && context_source(root, "app/controllers/$name.blood") is .Some(api) &&
+        api.contains("fn ${stem}_routes() -> ResourceRoutes") {
+        let path = "app/controllers/$name.blood"
+        if context_source(root, "config/routes/$name.blood") is .None { resource_declaration(api, path, mut table)? }
         service_declarations(api, path, .{ prefix: "", scope: "api_v1_$name" }, mut table)?
         return
     }

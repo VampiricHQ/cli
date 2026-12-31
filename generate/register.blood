@@ -2,6 +2,29 @@ namespace vamp
 
 /// Keep record spelling canonical in the receipt even for Rails-style CreatePosts.
 priv fn component_resource(name: str, args: Vec<str>) -> ResourceSpec fails { SpecError } {
+    if name == "generate controller" || name == "generate api" {
+        let tokens: Vec<str> = []
+        let json = name == "generate api"
+        let pending = false
+        let chosen = json
+        let invalid = bad_field("--output", "Choose one controller output, html or json")
+        for arg in args {
+            if pending || arg.starts_with("--output=") {
+                if chosen { fail invalid }
+                let value = if pending { arg.clone() } else { arg.strip_prefix("--output=") ?? fail invalid }
+                if value != "html" && value != "json" { fail invalid }
+                json = value == "json"
+                chosen = true
+                pending = false
+            } else if arg == "--output" { pending = true }
+            else { tokens.push(arg.clone()) }
+        }
+        if pending { fail invalid }
+        let input = parse_resource(tokens)?
+        if input.owned || !input.key.is_empty() { fail bad_field(name, "Use --owned or --key on a scaffold") }
+        input.json_output = json
+        return input
+    }
     if name == "generate behavior" { return behavior_arguments(args)? }
     if name != "generate scaffold" {
         for arg in args {
@@ -183,6 +206,6 @@ priv fn resource_registration(spec: ResourceSpec) -> Vec<Proposal> {
         Proposal { path: "config/routes.blood", registration: .Some("GET /$plural"),
                    content: "    resources.push(${plural}_routes())" },
         Proposal { path: "config/routes.blood", registration: .Some("handler $name"),
-                   content: "        if resource == \"$name\" { return ${plural}_handle(req, action, config) }" },
+                   content: "        if resource == \"$name\" && output == \"html\" { return ${plural}_handle(req, action, config) }" },
     ]
 }

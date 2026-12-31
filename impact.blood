@@ -39,6 +39,10 @@ priv fn add_suite(mut plan: Impact, path: str, reason: str) {
 priv fn select_suites(index: vamp_web.Metadata, paths: Vec<str>, resource: Option<str>) -> Impact {
     let plan = Impact { paths: paths.clone() }
     if resource is .Some(name) {
+        if index.routes.len() == 1 && index.routes[0].resource == name && !index.routes[0].request_test.is_empty() {
+            add_suite(mut plan, index.routes[0].request_test, "route for $name")
+            return plan
+        }
         for row in index.resources {
             if row.name == name { add_suite(mut plan, row.request_test, "route for $name") }
         }
@@ -53,6 +57,13 @@ priv fn select_suites(index: vamp_web.Metadata, paths: Vec<str>, resource: Optio
                 if row.model == path || row.controller == path || row.view == path || row.request_test == path {
                     found = true
                     add_suite(mut plan, row.request_test, "changed ${row.name}")
+                    if row.controller == path || row.model == path {
+                        for route in index.routes {
+                            if route.resource == row.name && !route.request_test.is_empty() {
+                                add_suite(mut plan, route.request_test, "changed ${row.name}")
+                            }
+                        }
+                    }
                 }
             }
             if !found { return Impact { paths: paths.clone(), fallback: "shared or unrecognized change" } }

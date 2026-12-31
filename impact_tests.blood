@@ -26,6 +26,16 @@ test "normalizing NUL records preserves spaces and maps focused suites in stable
     assert route.suites.len() == 1 && route.suites[0].path == "test/posts_tests.blood"
 }
 
+test "JSON route selection uses the transport suite and controller edits cover both outputs" {
+    let index = sample_index()
+    index.routes = [.{ method: "GET", pattern: "/catalog", resource: "Post", handler: "posts_json",
+        output: "json", name: "catalog", origin: "app/controllers/posts.blood", request_test: "test/posts_api_tests.blood" }]
+    let focused = select_suites(index, [], .Some("Post"))
+    assert focused.suites.len() == 1 && focused.suites[0].path == "test/posts_api_tests.blood"
+    let changed = select_suites(index, ["app/controllers/posts.blood"], .None)
+    assert changed.suites.len() == 2
+}
+
 test "uncertain coverage widens even if one changed path has a known test" {
     for file in ["app/views/layout.blood", "config/routes.blood", "workspace.blood", "db/migrate/002.blood",
                  "app/api/posts.blood", "app/channels/posts.blood", "test/helper.blood"] {

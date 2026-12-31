@@ -44,6 +44,11 @@ vamp context Post
 vamp test test/posts_tests.blood
 ```
 
+To serve JSON alongside HTML, run `vamp generate controller Post --output json`.
+Both formats share `app/controllers/posts.blood` and the model's visibility rule.
+Review the public fields in `shared/posts.blood`, inspect `vamp api schema`
+and run `vamp test test/posts_api_tests.blood`.
+
 ## Coming from Rails
 
 Open the file for the change you want. Resource directories appear with

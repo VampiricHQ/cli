@@ -47,11 +47,11 @@ test "checking an API and an HTML resource together reports the missing API disp
         assert route_issue("/project") is .None
         let path = "/project/config/routes.blood"
         let registry = std.sys.Fs.read_text(path)?
-        let broken = registry.replace("posts_api_handle(req, action)", "wrong_api_handle(req, action)")
+        let broken = registry.replace("posts_json(req, action)", "wrong_api_handle(req, action)")
         assert broken != registry
         std.sys.write_text(path, broken)?
         let issue = route_issue("/project") ?? plan_problem("", "")
-        assert issue.message.contains("app/api/posts.blood") && issue.message.contains("config/routes.blood")
+        assert issue.message.contains("app/controllers/posts.blood") && issue.message.contains("config/routes.blood")
         assert std.sys.Fs.read_text(path)? == broken
     }
 }

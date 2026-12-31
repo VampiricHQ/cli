@@ -4,11 +4,17 @@ priv fn component_info(kind: str, description: str) -> CommandInfo {
     let name = if kind == "migration" { "CreatePosts" } else { "Post" }
     let examples: Vec<str> = ["vamp generate $kind $name title:str --dry-run --json"]
     if kind == "resource" { examples.push("vamp generate resource Comment post:references body:str --dry-run --json") }
+    if kind == "resource" { examples.push("vamp generate resource Reply comment:references:cascade body:str --dry-run --json") }
     let entry = CommandInfo {
         path: "generate $kind", usage: "vamp generate $kind MODEL [FIELD:TYPE ...] [--dry-run]",
         description: description.clone(), requires_app: true, mutating: true,
         arguments: ["MODEL", "[FIELD:TYPE[=DEFAULT] ...]", "[--plural NAME]", "[--dry-run]"],
         examples
+    }
+    if kind == "controller" {
+        entry.usage.push(" [--output html|json]")
+        entry.arguments.push("[--output html|json]")
+        entry.examples.push("vamp generate controller Post --output json --dry-run --json")
     }
     if kind == "resource" || kind == "scaffold" {
         entry.arguments.push("[--key FIELD,FIELD]")
@@ -64,7 +70,7 @@ priv fn component_generators() -> Vec<Generator> {
         mailbox_generator(),
         plugin_generator(),
         engine_generator(),
-        Generator { info: component_info("controller", "Add typed reader operations."), plan: controller_files },
+        Generator { info: component_info("controller", "Add reader actions or mount JSON output on the same controller."), plan: controller_files },
         Generator { info: component_info("view", "Render the list and detail with escaped Blood HTML."), plan: view_files },
         Generator { info: component_info("route", "Register both reader routes and handlers."), plan: route_files },
         Generator { info: component_info("helper", "Add a presentation helper."), plan: helper_files },
@@ -91,7 +97,13 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
     let project = locate_project(root)?
     let ctx = RenderContext { app: project.name.clone() }
     let client = name == "generate client" || name == "generate mobile"
-    if client || name == "generate api" || name == "generate view" || name == "generate scaffold" {
+    if spec.json_output {
+        let path = spec.names.controller
+        let state = snapshot(root, [path.clone()])?
+        let source = original(state, path)? ?? ""
+        ctx.extend_controller = source.contains("fn ${spec.names.plural}_index(") && source.contains("fn ${spec.names.plural}_show(")
+    }
+    if client || spec.json_output || name == "generate view" || name == "generate scaffold" {
         let state = snapshot(root, ["shared/package.blood", "package.blood", "shared/public.blood"])?
         ctx.shared = (original(state, "shared/package.blood")? ?? "").contains("name: \"vamp_public\"") &&
             (original(state, "package.blood")? ?? "").contains("Dep { name: \"vamp_public\", caps: [] }")
@@ -107,14 +119,14 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
             fail plan_problem(path, "This generator needs a single id. Keep the complete composite key in app code")
         }
     }
-    if name == "generate api" || name == "generate scaffold" || name == "generate route" ||
+    if spec.json_output || name == "generate scaffold" || name == "generate route" ||
        name == "generate view" || name == "generate stream" || name == "generate behavior" || name == "generate channel" ||
        name == "generate authentication" || name == "generate engine" || name == "generate rich_text" {
         let marker = "config/api_only.blood"
         let state = snapshot(root, [marker.clone()])?
         ctx.api_only = original(state, marker)? is .Some
-        if ctx.api_only && name != "generate api" {
-            fail plan_problem(marker, "API-only application. Use vamp generate resource and vamp generate api")
+        if ctx.api_only && !spec.json_output {
+            fail plan_problem(marker, "Use vamp generate controller MODEL --output json in this preset")
         }
     }
     if name == "generate task" && counted_model(spec) is .Some(model) {
@@ -126,7 +138,7 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
             fail plan_problem(path, "Generate the ${model.names.record} model before counting its visible records")
         }
     }
-    if name == "generate route" || name == "generate test" || name == "generate api" {
+    if name == "generate route" || name == "generate test" || spec.json_output {
         let state = snapshot(root, ["db/migrations.blood"])?
         let source = original(state, "db/migrations.blood")? ?? fail plan_problem("db/migrations.blood", "Missing migration registry")
         let _ = migration_number(state.migrations, source, .None)?
@@ -152,7 +164,7 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
         if original(state, receipt)? is .Some(bytes) {
             let previous = std.json.decode<Receipt>(bytes) ?? fail plan_problem(receipt, "Cannot read migration receipt")
             number = previous.migration
-            if name == "generate scaffold" && previous.template == 11 { ctx.behavior_forms = false }
+            if name == "generate scaffold" && previous.template == 13 { ctx.behavior_forms = false }
             if name == "generate storage" { ctx.install_queue = installs_queue(previous) }
         }
         let next = migration_number(state.migrations, source, number)?
@@ -170,6 +182,7 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
 }
 
 priv fn controller_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    if spec.json_output { return api_files(spec, ctx) }
     [Proposal { path: spec.names.controller.clone(), content: controller_source(ctx, spec) }]
 }
 
@@ -216,7 +229,10 @@ priv fn existing_spec(record: Receipt, path: str) -> ResourceSpec fails { Diagno
             args.push("${parts.before}=${text.replace("$$$$", "$$")}")
         } else { args.push(token.clone()) }
     }
-    let prior = parse_resource(args) ?? fail invalid
+    let json = args.len() >= 2 && args[args.len() - 2] == "--output" && args[args.len() - 1] == "json"
+    if json && record.generator != "generate controller" { fail invalid }
+    let prior = parse_resource(if json { args.slice(0, args.len() - 2) } else { args }) ?? fail invalid
+    prior.json_output = json
     if normalized_fields(prior) != record.fields { fail invalid }
     prior
 }
@@ -224,7 +240,7 @@ priv fn existing_spec(record: Receipt, path: str) -> ResourceSpec fails { Diagno
 /// Reuse recorded fields when an agent requests one more file for the same resource.
 priv fn linked_spec(root: str, name: str, input: ResourceSpec) -> ResourceSpec
     needs { std.sys.Fs } fails { Diagnostic } {
-    if name == "generate api" { return public_spec(root, input)? }
+    if input.json_output { return public_spec(root, input)? }
     if name == "generate client" || name == "generate mobile" { return desktop_resource(root, input)? }
     if name == "generate stream" { return stream_spec(root, input)? }
     if name == "generate behavior" { return behavior_spec(root, input)? }

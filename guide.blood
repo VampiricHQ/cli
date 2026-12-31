@@ -15,9 +15,9 @@ priv fn uncommented(text: str) -> str {
 priv fn route_issue(root: str) -> Option<Diagnostic> needs { std.sys.Fs } {
     let source = context_source(root, "config/routes.blood") ?? ""
     for api in [false, true] {
-        let dir = if api { "app/api" } else { "config/routes" }
+        let dir = if api { "app/controllers" } else { "config/routes" }
         let prefix = if api { "// vamp:key GET /api/v1/" } else { "// vamp:key GET /" }
-        let suffix = if api { "_api" } else { "" }
+        let suffix = if api { "_json" } else { "" }
         let args = if api { "req, action" } else { "req, action, config" }
         let files = state_entries(root, dir, ".blood") ?? return .Some(plan_problem(dir, "Check local route declarations"))
         let names: Vec<str> = []
@@ -36,7 +36,7 @@ priv fn route_issue(root: str) -> Option<Diagnostic> needs { std.sys.Fs } {
             let path = "$dir/$plural.blood"
             let content = uncommented(context_source(root, path) ?? "")
             let call = "resources.push($plural${suffix}_routes())"
-            let handler = "$plural${suffix}_handle"
+            let handler = if api { "${plural}_json" } else { "${plural}_handle" }
             if active_source.count(call) != 1 || content.count("fn $plural${suffix}_routes() -> ResourceRoutes") != 1 ||
                 active_source.count("return $handler($args)") != 1 || !content.contains("fn $handler(") {
                 return .Some(Diagnostic {

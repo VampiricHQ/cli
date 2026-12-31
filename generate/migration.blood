@@ -28,7 +28,8 @@ priv fn table_ddl(spec: ResourceSpec, postgres: bool) -> str {
         }
         if !postgres && field.kind == .Boolean { column.push(" CHECK ($key IN (0, 1))") }
         if field.reference is .Some(link) && link.parent is .Some(parent) {
-            column.push(" REFERENCES ${storage_identifier(parent.plural)}(id) ON DELETE RESTRICT")
+            let on_delete = if link.cascade { "CASCADE" } else { "RESTRICT" }
+            column.push(" REFERENCES ${storage_identifier(parent.plural)}(id) ON DELETE $on_delete")
             if link.kind == .Unique { column.push(" UNIQUE") }
             if link.kind == .Join { pair.push(key.clone()) }
             if link.kind != .Unique {

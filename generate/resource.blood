@@ -68,10 +68,10 @@ priv fn generation_reply(name: str, spec: ResourceSpec, plan: Plan) -> Reply {
         reply.body.data.app_edits = field_guide(spec)
         reply.body.next = ["vamp db migrate", "vamp test ${spec.names.request_test}"]
     }
-    if reply.body.ok && name == "generate api" {
+    if reply.body.ok && spec.json_output {
         let command = "vamp test test/${spec.names.plural}_api_tests.blood"
         reply.body.next = ["vamp api schema", command.clone()]
-        reply.body.data.summary = "app/api/${spec.names.plural}.blood · visible_${spec.names.plural}\n$command"
+        reply.body.data.summary = "${spec.names.controller} · JSON · visible_${spec.names.plural}\n$command"
     }
     if reply.body.ok && (name == "generate resource" || name == "generate scaffold") {
         let test_command = "vamp test ${spec.names.request_test}"

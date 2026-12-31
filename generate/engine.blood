@@ -73,16 +73,16 @@ priv fn __SCOPE___routes() -> ResourceRoutes {
     let endpoints: Vec<Endpoint> = []
     let local: Vec<vamp_web.NamedRoute> = []
     let source = "app/engines/__NAME__/routes.blood"
-    local.push(vamp_web.named_route(1, .{ method: "GET", pattern: "/", name: "index", handler: "__SCOPE___handle", origin: source.clone() }))
+    local.push(vamp_web.named_route(1, .{ method: "GET", pattern: "/", name: "index", handler: "__SCOPE___handle", origin: source.clone(), output: "html" }))
     for endpoint in __RECORD__EngineApi.Http.contract().endpoints {
         let id = (local.len() + 1).to_u32()
         local.push(vamp_web.named_route(id, .{ method: endpoint.method.name(), pattern: endpoint.path.clone(),
-            name: endpoint.operation.clone(), handler: "__SCOPE___handle", origin: source.clone() }))
+            name: endpoint.operation.clone(), handler: "__SCOPE___handle", origin: source.clone(), output: "json" }))
     }
     let routes = mount.routes([], local) ?? return ResourceRoutes { resource, endpoints: [], invalid_mount: true }
     for route in routes { endpoints.push(reader_endpoint(route)) }
     let schema: std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi> = try __SCOPE___schema()
-    ResourceRoutes { resource, endpoints, origin: source.clone(), api: .Some(schema) }
+    ResourceRoutes { resource, endpoints, origin: source.clone(), contract: .Some(schema) }
 }
 "#
 

@@ -125,8 +125,12 @@ priv fn inspect_reply(req: InspectRequest, index: vamp_web.Metadata) -> Reply {
             if std.text.eq_ignore_ascii_case(item.name, name) {
                 found = true
                 if req.name == "context" {
-                    result.body.data.resource = .Some(item.clone())
-                    result.body.next = ["vamp test ${item.request_test}"]
+                    let selected = item.clone()
+                    if req.route is .Some && !index.routes[0].request_test.is_empty() {
+                        selected.request_test = index.routes[0].request_test.clone()
+                    }
+                    result.body.next = ["vamp test ${selected.request_test}"]
+                    result.body.data.resource = .Some(selected)
                 }
                 break
             }

@@ -17,6 +17,9 @@ priv fn __PLURAL___show(id: i64) -> __RECORD__ needs { sql.Db } fails { sql.Erro
     if rows.is_empty() { fail .NotFound }
     rows[0].clone()
 }
+
+// vamp:begin outputs
+// vamp:end outputs
 "#
     if associated(spec) {
         let copyable = true
@@ -158,9 +161,15 @@ __BLANK__    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let row = save___NAME__(.None, input)?
         assert count_visible___PLURAL__()? == 0
+        assert !has___PLURAL__()? && !__NAME___exists(row.id)?
+        assert find___NAME__(row.id)? is .None
+        assert first___NAME__()? is .None && last___NAME__()? is .None
         assert visible___PLURAL__(.None)?.is_empty()
         assert visible___PLURAL__(.Some(row.id))?.is_empty()
         assert (try page_visible___PLURAL__(.None, .{ limit: 101 })) is .Err(.Usage)
+        assert (try delete___NAME__(row.id, sql"1 = 0")) is .Err(.NotFound)
+        assert delete___NAME__(row.id, sql"1 = 1")? == row
+        assert (try delete___NAME__(row.id, sql"1 = 1")) is .Err(.NotFound)
     }
 }
 

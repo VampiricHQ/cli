@@ -14,7 +14,7 @@ test "JSON mode excludes editor flags, views and asset boot" {
     for entry in info.routes { assert !entry.editor }
     let schema = app_api()?
     for endpoint in schema.endpoints {
-        assert endpoint.method == "GET" && endpoint.path.starts_with("/api/v1/")
+        assert info.routes.any({ row => row.output == "json" && row.method == endpoint.method && row.pattern == endpoint.path })
     }
 }
 
@@ -49,7 +49,7 @@ test "a fresh API only serves health probes and declared resources" {
         assert sql.migrate(migrations())? == migrations().len()
         assert sql.migrate(migrations())? == 0
         assert http.call(.Get, "/ready").status == 200
-        for path in ["/editor/posts/new", "/assets/vamp.css", "/posts"] {
+        for path in ["/editor/posts/new", "/assets/vamp.css"] {
             let response = http.call(.Get, path)
             assert response.status == 404 && response.headers.contains("X-Request-ID:")
         }

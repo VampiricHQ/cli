@@ -54,7 +54,7 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
         if expected.generator == "generate client" && other.generator == "generate mobile" && other.model == expected.model {
             fail plan_problem(file.path, "Remove the generated mobile surfaces before removing the shared reader")
         }
-        if expected.generator == "generate api" && other.generator == "generate client" && other.model == expected.model {
+        if expected.generator == "generate controller" && expected.fields.contains("--output") && other.generator == "generate client" && other.model == expected.model {
             fail plan_problem(file.path, "Remove the generated client before removing its public API")
         }
         if job_migration(expected.generator) is .Some && job_migration(other.generator) is .Some {
@@ -79,6 +79,8 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
         }
         for output in expected.outputs {
             for existing in other.outputs {
+                if output.key == .Some("output json") && existing.key is .None && output.path == existing.path &&
+                    output.path.starts_with("app/controllers/") { continue }
                 if output.path.eq_ignore_ascii_case(existing.path) &&
                     (output.key is .None || existing.key is .None || output.key == existing.key) {
                     fail invalid
@@ -135,6 +137,7 @@ priv fn inverse_batch(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } 
 
 @derive(cli.Command)
 priv struct DestroyRequest {
+    output: Option<str> = .None
     @cli.Command(positional: true)
     kind: str
     @cli.Command(positional: true)
@@ -146,9 +149,9 @@ priv struct DestroyRequest {
 
 priv fn destroy_command() -> Command {
     Command { handler: .Destroy, info: CommandInfo {
-        path: "destroy", usage: "vamp destroy GENERATOR MODEL [FIELD] [--dry-run]",
+        path: "destroy", usage: "vamp destroy GENERATOR MODEL [FIELD] [--output json] [--dry-run]",
         description: "Reverse one unedited generation by its receipt. FIELD selects a field or rich_text receipt.",
-        arguments: ["GENERATOR", "MODEL", "[FIELD]", "[--dry-run]"], requires_app: true, mutating: true,
+        arguments: ["GENERATOR", "MODEL", "[FIELD]", "[--output json]", "[--dry-run]"], requires_app: true, mutating: true,
         examples: ["vamp destroy model Post --dry-run --json", "vamp destroy field Post summary --dry-run --json"],
     } }
 }
@@ -162,6 +165,9 @@ priv fn destroy_resource(name: str, record: str) -> ResourceSpec fails { SpecErr
 }
 
 priv fn destroy_action(move req: DestroyRequest) -> Action {
+    if req.output is .Some && (req.output != .Some("json") || req.kind != "controller") {
+        return .Print(spec_error("destroy", "--output", "Use vamp destroy controller MODEL --output json"))
+    }
     let name = "generate ${req.kind}"
     if req.kind == "field" || req.kind == "rich_text" {
         // Field receipts are per-field (field-<model>-<field>.json), so the
@@ -185,7 +191,7 @@ priv fn destroy_action(move req: DestroyRequest) -> Action {
 
 
 priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch needs { std.sys.Fs } fails { Diagnostic } {
-    let generator = "generate ${req.kind}"
+    let generator = if req.kind == "api" { "generate controller" } else { "generate ${req.kind}" }
     let requested = if generator == "generate field" || generator == "generate rich_text" {
         let selector = req.field ?? fail plan_problem(".", "Use vamp destroy field Post summary")
         if !valid_identifier(selector) { fail plan_problem(".", "Invalid field name") }
@@ -197,6 +203,7 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
     } else {
         destroy_resource(generator, req.record) ?? fail plan_problem(".", "Invalid resource name")
     }
+    requested.json_output = req.kind == "api" || req.output == .Some("json")
     let path = receipt_path(generator, requested)?
     let invalid = plan_problem(path, "Expected the unedited receipt for this generator and model")
     let snapshot_before = snapshot(root, [path.clone()])?
@@ -208,7 +215,7 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
     if prior.version != 1 || prior.generator != generator || prior.model != requested.names.record ||
         (job_migration(generator) is .None && needs_migration(generator) != (prior.migration is .Some(_))) { fail invalid }
     let resource = resolve_associations(root, generator, existing_spec(prior, path)?)?
-    let ctx = if generator == "generate route" || generator == "generate test" || generator == "generate api" {
+    let ctx = if generator == "generate route" || generator == "generate test" || resource.json_output {
         context_for(root, generator, resource)?
     } else { RenderContext { app: app.clone() } }
     if prior.migration is .Some(version) { ctx.number = migration_digits(version) }
@@ -230,18 +237,18 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
             let numbers: Vec<str> = [ctx.number.clone()]
             if !ctx.number.is_empty() { numbers.push("") }
             let modes: Vec<bool> = [ctx.api_only]
-            if generator == "generate route" || generator == "generate test" || generator == "generate api" {
+            if generator == "generate route" || generator == "generate test" || resource.json_output {
                 modes.push(!ctx.api_only)
             }
             for number in numbers {
                 for api_only in modes {
-                    candidates.push(RenderContext { api_only, app: ctx.app.clone(), number: number.clone(),
-                        behavior_forms: generator == "generate scaffold" && prior.template >= 12,
+                    candidates.push(RenderContext { api_only, extend_controller: ctx.extend_controller, app: ctx.app.clone(), number: number.clone(),
+                        behavior_forms: generator == "generate scaffold" && prior.template >= 14,
                         install_queue: generator == "generate storage" && installs_queue(prior), shared: ctx.shared, reader_heading: ctx.reader_heading.clone() })
                     // Existing apps can predate the shared display registration. Only the
                     // exact receipt digest determines which renderer owns these files.
                     if generator == "generate scaffold" || generator == "generate view" ||
-                        generator == "generate api" || generator == "generate client" {
+                        resource.json_output || generator == "generate client" {
                         let guarded = candidates[candidates.len() - 1].clone()
                         guarded.display_rule = true
                         candidates.push(guarded)

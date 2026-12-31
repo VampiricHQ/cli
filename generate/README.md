@@ -224,12 +224,25 @@ and caps the size at 100. Use the first text field as the allowed label or
 an empty label for a model without text fields. A leading minus reverses the
 sort. Equal labels use the row ID as a stable tie-breaker.
 
+Use `has_posts()?` to check whether the reader can see any posts and
+`post_exists(id)?` to check one ID. Both use the same reader scope. A hidden
+post and a missing post both return `false`. For an optional visible record,
+use `find_post(id)?`, `first_post()?` or `last_post()?`. First and last use
+ID order.
+
 `validate_post(id, input)` runs without a database. `save_post(id, input)`
 validates first, then writes in one transaction with delivery disabled. To observe
 reader changes, provide a `vamp_web.Events` layer and call
 `save_post_with_events(id, input)`. It sends one refresh after commit if
 the public projection changed. Override `resource_changed` to handle other
 topics. Delivery misses do not roll back committed data.
+
+For ordinary single-ID models, `delete_post(id, scope)?` returns the deleted
+record. Pass a trusted nonempty write predicate without `WHERE`. Check
+permission before calling it. A denied or absent row yields `.NotFound`.
+Use `delete_post_with_events(id, scope)?` to refresh the Post reader after
+a visible row is deleted and the transaction commits. Owned scaffolds use
+their own authorized, versioned write operation.
 
 Check generated cases with `vamp test test/posts_tests.blood` in the app.
 The reader test asserts default denial. Update it when changing that policy.
@@ -254,6 +267,33 @@ A join model uses two marked keys, for example
 after generating Post and Tag. The pair is unique. A chain of references
 uses the parent fixture in generated tests.
 
+With `post:references`, a Post can have many Comments. Given a post and a
+comment, use the generated functions inside a function that provides
+`sql.Db` and can propagate `sql.Error`.
+
+```blood
+let has_replies = post_has_comments(post)?
+let total = post_comments_count(post)?
+let first_page = post_comments(post, 20, 0)?
+let parent = comment_parent_post(comment)?
+```
+
+Both models' visibility rules apply. Looking up a hidden parent returns
+`.NotFound`. A one-to-one link such as `Profile user:references:unique`
+gives you `user_has_profile(user)?` and `user_profile(user)?`, which returns an
+optional Profile. For many parents, use the bulk lookup below.
+
+To replace both reader rules for an authorized operation, pass a
+`PostCommentScopes` value as the final argument, for example
+`post_comments(post, 20, 0, filters)?`. The `parents` and `children` fields take
+complete, nonempty `WHERE` clauses. Keep these queries in trusted model code.
+
+Choose `post:references:cascade` only if deleting a Post should delete
+every linked Comment, including hidden rows. The database follows each
+foreign key marked `ON DELETE CASCADE`. Append `:cascade` to `:unique` or
+`:join` to opt in on that link. On a join table this removes the links,
+leaving the other parent intact. Use a new migration for existing tables.
+
 A foreign key never enters `CommentInput`. Use `create_comment` with the
 parent ID and an explicit application predicate. Updates through
 `save_comment` preserve the link. Use `comment_post` for a lookup or
@@ -266,7 +306,7 @@ Generate a resource for a reference, then wire its authorized creation to
 the editor explicitly. The ordinary scaffold cannot choose a parent policy.
 The generated tests demonstrate permitted, hidden and missing links.
 
-## Read-only JSON service
+## Add JSON output to a controller
 
 Start with a generated resource, scaffold or model. A separate model and
 migration work when both have the same fields. For example, from an app root
@@ -275,8 +315,8 @@ with an empty database, run
 ```sh
 vamp generate migration CreatePosts title:str body:str staff_note:str published:bool=false
 vamp generate model Post
-vamp generate api Post --dry-run --json
-vamp generate api Post
+vamp generate controller Post --output json --dry-run --json
+vamp generate controller Post --output json
 vamp routes --json
 vamp api schema
 vamp check
@@ -284,11 +324,14 @@ vamp test test/posts_api_tests.blood
 vamp db prepare
 ```
 
-The API generator reads the recorded model shape and creates
-`app/api/posts.blood` and `test/posts_api_tests.blood`. It registers two
-GET routes under `/api/v1/posts` and records ownership in
-`.vamp/generators/api-post.json`. A repeat preserves identical files and
-refuses edits. The model query still denies access by default. Change the
+The controller generator reads the recorded model shape and adds JSON
+actions in `app/controllers/posts.blood`, with transport tests in
+`test/posts_api_tests.blood`. It registers two GET routes under
+`/api/v1/posts`. The controller declares the output for each route, so a
+different URL prefix can serve JSON too. The `--json` flag formats the CLI
+response. Use `--output json` to select the controller's response format.
+
+The model query still denies access by default. Change the
 reader policy only with a test and review the explicit `PublicPost` projection.
 The generated representation contains the ID and any required text fields
 named `title` and `body`. Other fields, references and storage defaults stay
@@ -300,9 +343,17 @@ The generated `PostsApi.Http.Client` uses the same service as the mounted
 handler. The test sends invalid and foreign requests through the app, and
 uses a typed loopback read when the migration is registered. Run
 `vamp context --route 'GET /api/v1/posts/42' --json` to locate the policy,
-handler and test. The resource is `Post` in API-only applications and
-`PostApi` in a full-stack application so the existing HTML reader can coexist.
-Use `vamp destroy api Post --dry-run` to inspect removal of the API alone.
+handler and test. Both HTML and JSON routes belong to `Post` and share a
+controller. The older `vamp generate api Post` spelling remains a shortcut.
+Use `vamp destroy controller Post --output json --dry-run` to preview
+removal of the JSON actions.
+
+For an older app, compare a fresh app built with the matching runtime.
+Port the route registration and dispatch in `config/routes.blood` and
+`config/controllers.blood`, preserving your own actions and access checks.
+Copy the `// vamp:begin outputs` and `// vamp:end outputs` markers to an
+existing controller before adding a format. The generator leaves legacy
+API files and edited controllers in place. Review the dry run first.
 
 Current full-stack apps place the public record in `shared/posts.blood`.
 The capability-free `vamp_public` package lets a [desktop reader](../NATIVE.md)
@@ -310,7 +361,7 @@ decode the same type without importing the server. For a public Post with
 title and body, preview `vamp generate client desktop Post --dry-run --json`.
 After applying, refresh `blood pkg lock`. The receipt names the HTTP route,
 editable view and a focused state test. Remove the generated client before
-removing its API. API-only apps keep their public record in the service file.
+removing its API. API-only apps keep their public record in the controller.
 
 ## Add one column without replacing app code
 

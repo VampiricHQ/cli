@@ -90,6 +90,31 @@ priv fn count_visible___PLURAL__() -> i64 needs { sql.Db } fails { sql.Error } {
     sql__COUNT__.scalar<i64>()?
 }
 
+/// Existence checks use the reader scope and never load a persistence record.
+priv fn has___PLURAL__(id: Option<i64> = .None) -> bool needs { sql.Db } fails { sql.Error } {
+    let scope = visible___PLURAL___scope(id)
+    sql__EXISTS__.scalar<bool>()?
+}
+
+priv fn __NAME___exists(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    has___PLURAL__(.Some(id))?
+}
+
+priv fn find___NAME__(id: i64) -> Option<__RECORD__> needs { sql.Db } fails { sql.Error } {
+    let scope = visible___PLURAL___scope(.Some(id))
+    sql__FIND__.query_opt<__RECORD__>()?
+}
+
+priv fn first___NAME__() -> Option<__RECORD__> needs { sql.Db } fails { sql.Error } {
+    let scope = visible___PLURAL___scope(.None)
+    sql__FIRST__.query_opt<__RECORD__>()?
+}
+
+priv fn last___NAME__() -> Option<__RECORD__> needs { sql.Db } fails { sql.Error } {
+    let scope = visible___PLURAL___scope(.None)
+    sql__LAST__.query_opt<__RECORD__>()?
+}
+
 priv fn page_visible___PLURAL__(id: Option<i64>, window: vamp_web.ReaderWindow) -> Vec<__RECORD__>
     needs { sql.Db } fails { sql.Error } {
     if !window.valid() { fail .Usage }
@@ -118,14 +143,39 @@ priv fn __NAME___for_editor(id: i64) -> __RECORD__ needs { sql.Db } fails { sql.
     let asc = if label.is_empty() { "fail .Usage" } else { "sql${std.json.encode("ORDER BY $label, id")}" }
     let desc = if label.is_empty() { "fail .Usage" } else { "sql${std.json.encode("ORDER BY $label DESC, id")}" }
     let count = std.json.encode("SELECT COUNT(*) FROM $table $$scope")
+    let exists = std.json.encode("SELECT EXISTS(SELECT 1 FROM $table $$scope)")
+    let lookup = "SELECT $fields FROM $table $$scope"
     let list = std.json.encode("SELECT $fields FROM $table $$scope $$order LIMIT $${window.limit} OFFSET $${window.offset}")
     let editor = std.json.encode("SELECT $fields FROM $table WHERE id = $$id")
     render_component(source.replace("__ASC__", asc).replace("__DESC__", desc)
+        .replace("__EXISTS__", exists).replace("__FIND__", std.json.encode(lookup))
+        .replace("__FIRST__", std.json.encode("$lookup ORDER BY id LIMIT 1"))
+        .replace("__LAST__", std.json.encode("$lookup ORDER BY id DESC LIMIT 1"))
         .replace("__COUNT__", count).replace("__LIST__", list).replace("__EDITOR__", editor), ctx, spec)
 }
 
 priv fn model_writer(ctx: RenderContext, spec: ResourceSpec) -> str {
     let source = r#"
+/// Supply a trusted write predicate without WHERE. The database enforces dependent deletes.
+priv fn delete___NAME__(id: i64, scope: sql.Query) -> __RECORD__ needs { sql.Db } fails { sql.Error } {
+    provide { vamp_web.Events.Disabled } { delete___NAME___with_events(id, scope)? }
+}
+
+priv fn delete___NAME___with_events(id: i64, scope: sql.Query) -> __RECORD__
+    needs { sql.Db, vamp_web.Events } fails { sql.Error } {
+    if id <= 0 || scope.is_empty() { fail .Usage }
+    let (row, pending) = sql.tx_write(|mut tx: sql.Tx| -> (__RECORD__, vamp_web.PendingChanges) {
+        provide { sql.InTx(tx.id()) } {
+            let changes = vamp_web.PendingChanges {}
+            if __NAME___exists(id)? { changes.record("__PLURAL__") }
+            let deleted = sql"DELETE FROM \"__PLURAL__\" WHERE id = $id AND ($scope) RETURNING *".returning_one<__RECORD__>()?
+            (deleted, changes)
+        }
+    })?
+    pending.dispatch()
+    row
+}
+
 priv fn save___NAME__(id: Option<i64>, input: __RECORD__Input) -> __RECORD__
     needs { sql.Db } fails { __RECORD__Error, sql.Error } {
     provide { vamp_web.Events.Disabled } { save___NAME___with_events(id, input)? }

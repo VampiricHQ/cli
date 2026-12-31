@@ -10,7 +10,7 @@ Run these commands at the application root. Skip an existing scaffold or API.
 
 ```text
 vamp generate scaffold Post title:str body:str published:bool
-vamp generate api Post
+vamp generate controller Post --output json
 vamp generate client desktop --dry-run --json
 vamp generate client desktop
 blood pkg lock
@@ -70,7 +70,7 @@ Earlier apps without the display block keep their original behavior.
 | Responsibility | File |
 | --- | --- |
 | Visibility and database query | `app/models/post.blood` |
-| Explicit projection and public HTTP service | `app/api/posts.blood` |
+| HTML and JSON actions, public field mapping | `app/controllers/posts.blood` |
 | JSON record | `shared/posts.blood` |
 | Pure display validation | `shared/public.blood` |
 | Loading, missing, retry, withdrawal and close | `shared/reader.blood` |

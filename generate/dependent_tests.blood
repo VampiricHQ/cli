@@ -1,0 +1,34 @@
+namespace vamp
+
+test "cascade is an explicit per-link choice in both migrations and the generator receipt" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert association_plan(["Post", "title:str"]).body.ok
+        assert association_plan(["Tag", "name:str"]).body.ok
+        let args: Vec<str> = ["Tagging", "post:references:join:cascade", "tag:references:join"]
+        let preview = association_plan(args, true)
+        std.r#test.assert_eq(render(preview), preview.body.ok, true)
+        let applied = association_plan(args)
+        assert applied.body.data == preview.body.data
+        let ddl = std.sys.Fs.read_text("/project/db/migrate/003_create_taggings.blood")?
+        assert ddl.count(r#"REFERENCES \"posts\"(id) ON DELETE CASCADE"#) == 2
+        assert ddl.count(r#"REFERENCES \"tags\"(id) ON DELETE RESTRICT"#) == 2
+        assert association_plan(args).body.ok
+        assert !association_plan(["Tagging", "post:references:join", "tag:references:join"]).body.ok
+        let batch = registered_batch("/project", "blog", .{ kind: "resource", record: "Tagging" })?
+        assert normalized_fields(batch.resource) == ["post:references:join:cascade", "tag:references:join"]
+        assert inverse_batch("/project", batch)?.plan.errors.is_empty()
+        let profile = parse_resource(["Profile", "post:references:unique:cascade"])?
+        assert normalized_fields(profile) == ["post:references:unique:cascade"]
+        assert (try parse_resource(["Reply", "post:references:cascade:cascade"])) is .Err
+    }
+}
+
+test "owned scaffolds have visibility helpers but no unversioned delete" {
+    let owned = parse_resource(["Note", "title:str", "body:str", "--owned"])?
+    let files = owned_files(owned, .{ app: "garden", number: "002" })
+    let model = ""
+    for item in files { if item.path == owned.names.model { model = item.content.clone() } }
+    assert model.contains("fn has_notes(") && model.contains("fn note_exists(")
+    assert model.contains("fn change_note(") && !model.contains("fn delete_note(")
+}

@@ -16,6 +16,7 @@ priv enum ReferenceKind { Many, Unique, Join }
 priv struct Reference {
     key: str
     kind: ReferenceKind
+    cascade: bool = false
     parent: Option<ResourceNames> = .None
     parent_input: str = ""
     parent_migration: str = ""
@@ -30,6 +31,7 @@ priv struct FieldSpec {
 }
 
 priv struct ResourceSpec {
+    json_output: bool = false
     behavior: Option<BehaviorTarget> = .None
     owned: bool = false
     select_client: bool = false
@@ -77,14 +79,16 @@ priv fn parse_field(token: str) -> FieldSpec fails { SpecError } {
         fail bad_field(token, "Use a lowercase field name such as post_title. The id field is automatic")
     }
     if parts.after.starts_with("references") {
-        let kind: ReferenceKind = match parts.after {
+        let cascade = parts.after.ends_with(":cascade")
+        let relation = parts.after.strip_suffix(":cascade") ?? parts.after.clone()
+        let kind: ReferenceKind = match relation {
             "references" => .Many,
             "references:unique" => .Unique,
             "references:join" => .Join,
-            _ => fail bad_field(token, "Use post:references, person:references:unique or two :references:join fields"),
+            _ => fail bad_field(token, "Use post:references, person:references:unique or two :references:join fields. Append :cascade to delete dependents"),
         }
         return FieldSpec { name: "${parts.before}_id", kind: .Integer, initial: .None,
-            reference: .Some(Reference { key: parts.before.clone(), kind }) }
+            reference: .Some(Reference { key: parts.before.clone(), kind, cascade }) }
     }
     let default_pair: Option<std.text.Pair> = try parts.after.split_once("=")
     let type_name = match default_pair {
@@ -179,6 +183,7 @@ priv struct Proposal {
 }
 
 priv struct RenderContext {
+    extend_controller: bool = false
     behavior_forms: bool = false
     install_queue: bool = false
     shared: bool = false

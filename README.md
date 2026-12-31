@@ -79,7 +79,7 @@ Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.co
 ```sh
 work=$(mktemp -d)
 git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
-git -C "$work/web-src" archive 76c8b1278d46788b52869556d353580c475a3278 framework | tar -x -C "$work"
+git -C "$work/web-src" archive 2daadb0b13f12cfd81f38bcb6c3a30842a689b7b framework | tar -x -C "$work"
 git archive HEAD:dev | tar -x -C "$work"
 cp LICENSE "$work/"
 mkdir "$work/framework/vamp"
@@ -1102,19 +1102,27 @@ To verify publication from `framework/`, run
 `VAMP_TEST_WASM=1 blood test --engine native test/wasm_assets_tests.blood test/behavior_wasm_tests.blood`
 with the build tools and Wasmtime installed.
 
-## Read-only API applications
+## Serve JSON from a controller
 
-The installed CLI includes the Web and Server packages. To try modified
-libraries, add `--local /path/to/framework/web`. Preview the files with
-`--dry-run --json`, then create a private resource and its JSON endpoints.
+A controller route with JSON output is an API endpoint. In a full-stack
+app with a Post scaffold, run `vamp generate controller Post --output json`.
+The HTML and JSON actions live in `app/controllers/posts.blood`, use the
+same model scope and run in the same `vamp server` process. For a preview,
+append `--dry-run --json`. The `--json` flag formats the CLI response.
+
+Use the [source build](#build-from-source) for controller output selection.
+The older command `vamp generate api Post` remains a shortcut.
+
+For an app that only serves JSON, start with the slim `--api` preset.
+To try modified libraries, add `--local /path/to/framework/web` to `vamp new`.
 
 ```sh
 vamp new catalog --api
 cd catalog
 vamp generate resource Post title:str published:bool=false
-vamp generate api Post
+vamp generate controller Post --output json
 vamp db prepare
-vamp routes
+vamp routes --json
 vamp api schema
 vamp test test/posts_api_tests.blood
 vamp server --port 3000
@@ -1122,7 +1130,7 @@ vamp server --port 3000
 
 Try `curl http://127.0.0.1:3000/api/v1/posts`. Readers start private.
 Define the publication rule in `app/models/post.blood` and review the public
-fields in `app/api/posts.blood`. This example uses SQLite. Choose
+fields in `app/controllers/posts.blood`. This example uses SQLite. Choose
 `vamp new catalog --api --hemocortex` to serve JSON from Hemocortex
 and edit records with `vamp db studio`. Run a single owner of an embedded
 file at a time. When Studio is open, pass its loopback `hc://` address
@@ -1132,15 +1140,16 @@ An API app keeps the migrations, tasks, health probes, agent instructions
 and boot tests. It omits the direct HTML dependency, CSS, view directories
 and editor startup. Its declaration lives in `config/api_only.blood`.
 The framework still uses HTML internally for shared full-stack utilities.
-Use `vamp routes --json` for runtime routes and `vamp api schema` for the
-version 1 wire contract. The latter exports only declared API endpoints.
+Use `vamp routes --json` to see each route's output and `vamp api schema`
+to export the version 1 contract for JSON routes. The generated routes use
+`/api/v1/` by convention. A controller can declare JSON at any path.
 Use `vamp api schema --json` to read the same object under `data.api`
 in a CLI envelope. Neither command needs a running app or a database.
 
 ## Generate a desktop reader
 
 In a full-stack application with a `Post` scaffold that declares `title:str` and
-`body:str`, run `vamp generate api Post`, then `vamp generate client desktop --dry-run --json`.
+`body:str`, run `vamp generate controller Post --output json`, then `vamp generate client desktop --dry-run --json`.
 Review the proposal, apply without `--dry-run` and run `blood pkg lock`.
 The [native reader guide](NATIVE.md) covers platform libraries, local testing,
 public fields, keyboard navigation and cancellation.

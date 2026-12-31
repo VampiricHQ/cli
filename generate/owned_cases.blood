@@ -83,7 +83,7 @@ test "__RECORD__ denies production writes and permits only verified owner forms 
 
 priv const OWNED_API_TESTS: str = r#"
 test "__RECORD__ API writes use the same owner and version as HTML" {
-    let path = "/api/v1/__PLURAL__"
+    let path = __API__.Http.contract().endpoints[0].path.clone()
     provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
               vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000), __RECORD__Owners } {
         let _ = sql.migrate(migrations())?

@@ -1,0 +1,92 @@
+namespace vamp
+
+/// Emit both sides with the child. Adding or removing a relationship never rewrites the parent.
+priv fn relationship_helpers(spec: ResourceSpec, parent: ResourceNames, kind: ReferenceKind) -> str {
+    let source = r#"
+/// Both clauses include WHERE. Defaults use each model's reader rules.
+priv struct __PARENT____RECORD__Scopes {
+    parents: sql.Query = visible___PARENTS___scope(.None),
+    children: sql.Query = visible___PLURAL___scope(.None),
+}
+
+priv fn __PARENT____RECORD__Scopes.relation(filters: __PARENT____RECORD__Scopes) -> sql.Query fails { sql.Error } {
+    let parents = filters.parents
+    let children = filters.children
+    if parents.is_empty() || children.is_empty() { fail .Usage }
+    sql"FROM (SELECT * FROM \"__PARENTS__\" $parents) AS p
+        JOIN (SELECT * FROM \"__PLURAL__\" $children) AS c ON c.\"__KEY___id\" = p.id"
+}
+
+priv fn __NAME___parent___KEY__(child: __RECORD__, filters: __PARENT____RECORD__Scopes = .{}) -> __PARENT__
+    needs { sql.Db } fails { sql.Error } {
+    let relation = filters.relation()?
+    sql"SELECT p.* $relation WHERE c.id = ${child.id}".query_one<__PARENT__>()?
+}
+
+priv fn __KEY___has___LINK__(parent: __PARENT__, filters: __PARENT____RECORD__Scopes = .{}) -> bool
+    needs { sql.Db } fails { sql.Error } {
+    let relation = filters.relation()?
+    sql"SELECT EXISTS(SELECT 1 $relation WHERE p.id = ${parent.id})".scalar<bool>()?
+}
+"#
+    if kind == .Unique {
+        source.push(r#"
+priv fn __KEY_____NAME__(parent: __PARENT__, filters: __PARENT____RECORD__Scopes = .{}) -> Option<__RECORD__>
+    needs { sql.Db } fails { sql.Error } {
+    let relation = filters.relation()?
+    sql"SELECT c.* $relation WHERE p.id = ${parent.id}".query_opt<__RECORD__>()?
+}
+"#)
+    } else {
+        source.push(r#"
+priv fn __KEY_____PLURAL__(parent: __PARENT__, limit: i64 = 100, offset: i64 = 0, filters: __PARENT____RECORD__Scopes = .{})
+    -> Vec<__RECORD__> needs { sql.Db } fails { sql.Error } {
+    if limit < 1 || limit > 100 || offset < 0 { fail .Usage }
+    let relation = filters.relation()?
+    sql"SELECT c.* $relation WHERE p.id = ${parent.id} ORDER BY c.id LIMIT $limit OFFSET $offset".query_as<__RECORD__>()?
+}
+
+priv fn __KEY_____PLURAL___count(parent: __PARENT__, filters: __PARENT____RECORD__Scopes = .{}) -> i64
+    needs { sql.Db } fails { sql.Error } {
+    let relation = filters.relation()?
+    sql"SELECT COUNT(*) $relation WHERE p.id = ${parent.id}".scalar<i64>()?
+}
+"#)
+    }
+    let link = if kind == .Unique { spec.names.singular.clone() } else { spec.names.plural.clone() }
+    render_component(source.replace("__PARENT__", parent.record).replace("__PARENTS__", parent.plural)
+        .replace("__KEY__", parent.singular).replace("__LINK__", link), .{}, spec)
+}
+
+priv fn relationship_examples(parent: ResourceNames, kind: ReferenceKind) -> str {
+    let source = r#"        let allowed___KEY__ = __PARENT____RECORD__Scopes { parents: sql"WHERE 1 = 1", children: sql"WHERE 1 = 1" }
+        let hidden___KEY__ = __PARENT____RECORD__Scopes { parents: sql"WHERE 1 = 0", children: sql"WHERE 1 = 1" }
+        assert (try __NAME___parent___KEY__(row)) is .Err(.NotFound)
+        assert __NAME___parent___KEY__(row, allowed___KEY__)? == parent___KEY__
+        assert (try __NAME___parent___KEY__(row, hidden___KEY__)) is .Err(.NotFound)
+        assert !__KEY___has___LINK__(parent___KEY__)?
+        assert !__KEY___has___LINK__(parent___KEY__, hidden___KEY__)?
+        assert !__KEY___has___LINK__(parent___KEY__, .{ parents: sql"WHERE 1 = 1", children: sql"WHERE 1 = 0" })?
+        provide { sql.QueryBudget(1) } {
+            assert __KEY___has___LINK__(parent___KEY__, allowed___KEY__)?
+            assert sql.QueryBudgetCtrl.used() == 1
+        }
+"#
+    if kind == .Unique {
+        source.push(r#"        assert __KEY_____NAME__(parent___KEY__)? is .None
+        let related___KEY__ = __KEY_____NAME__(parent___KEY__, allowed___KEY__)? ?? fail sql.Error.NotFound
+        assert related___KEY__ == row
+"#)
+    } else {
+        source.push(r#"        assert __KEY_____PLURAL__(parent___KEY__)?.is_empty()
+        assert __KEY_____PLURAL___count(parent___KEY__)? == 0
+        assert __KEY_____PLURAL___count(parent___KEY__, allowed___KEY__)? == 1
+        let related___KEY__ = __KEY_____PLURAL__(parent___KEY__, 1, 0, allowed___KEY__)?
+        assert related___KEY__.len() == 1 && related___KEY__[0] == row
+        assert __KEY_____PLURAL__(parent___KEY__, 1, 1, allowed___KEY__)?.is_empty()
+        assert (try __KEY_____PLURAL__(parent___KEY__, 101)) is .Err(.Usage)
+        assert (try __KEY_____PLURAL__(parent___KEY__, 1, -1)) is .Err(.Usage)
+"#)
+    }
+    source.replace("__PARENT__", parent.record).replace("__LINK__", if kind == .Unique { "__NAME__" } else { "__PLURAL__" })
+}

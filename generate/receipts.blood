@@ -41,6 +41,9 @@ priv fn receipt_path(name: str, resource: ResourceSpec) -> str fails { Diagnosti
         return ".vamp/generators/plugin-$slug-$recipe-${resource.names.singular}.json"
     }
     if !valid_identifier("generator_${generator}") { fail plan_problem(name, "Invalid generator name") }
+    if generator == "controller" && resource.json_output {
+        return ".vamp/generators/controller-json-${resource.names.singular}.json"
+    }
     if generator == "field" || generator == "rich_text" {
         if resource.fields.len() != 1 { fail plan_problem(name, "Supply one field") }
         return ".vamp/generators/$generator-${resource.names.singular}-${resource.fields[0].name}.json"
@@ -56,7 +59,8 @@ priv fn normalized_fields(resource: ResourceSpec) -> Vec<str> {
     for field in resource.fields {
         if field.reference is .Some(link) {
             let suffix = match link.kind { .Many => "", .Unique => ":unique", .Join => ":join" }
-            fields.push("${link.key}:references$suffix")
+            let deletion = if link.cascade { ":cascade" } else { "" }
+            fields.push("${link.key}:references$suffix$deletion")
             continue
         }
         let kind = match field.kind { .Text => "str", .Integer => "i64", .Boolean => "bool" }
@@ -67,6 +71,7 @@ priv fn normalized_fields(resource: ResourceSpec) -> Vec<str> {
         fields.push("${field.name}:$kind$default_text")
     }
     if resource.owned { fields.push("--owned") }
+    if resource.json_output { fields.push("--output"); fields.push("json") }
     if !resource.key.is_empty() {
         fields.push("--key")
         fields.push(std.text.join(resource.key, ","))
@@ -86,19 +91,20 @@ priv fn owned_text(proposal: Proposal) -> str {
 priv fn generator_template(name: str) -> u64 {
     if name == "generate mobile" { return 4 }
     if name == "generate job" { return 2 }
-    if name == "generate scaffold" { return 12 }
-    if name == "generate route" || name == "generate view" { return 4 }
-    if name == "generate resource" { return 5 }
+    if name == "generate scaffold" { return 14 }
+    if name == "generate route" { return 5 }
+    if name == "generate view" { return 4 }
+    if name == "generate resource" { return 6 }
     if name == "generate fixture" { return 2 }
     if name == "generate authentication" { return 2 }
-    if name == "generate model" { return 3 }
-    if name == "generate migration" { return 2 }
-    if name == "generate test" || name == "generate task" { 2 } else { 1 }
+    if name == "generate model" { return 4 }
+    if name == "generate test" { return 3 }
+    if name == "generate controller" || name == "generate engine" || name == "generate migration" || name == "generate task" { 2 } else { 1 }
 }
 
 priv fn known_template(prior: Receipt) -> bool {
     prior.template == generator_template(prior.generator) ||
-        (prior.generator == "generate scaffold" && prior.template == 11)
+        (prior.generator == "generate scaffold" && prior.template == 13)
 }
 
 priv fn receipt_for(batch: Batch) -> Receipt {
@@ -110,16 +116,16 @@ priv fn receipt_for(batch: Batch) -> Receipt {
         if !outputs.contains(item) { outputs.push(item) }
     }
     let template = generator_template(batch.name)
-    // Older projects and special editors still render the exact v11 form.
+    // Special editors and projects without a behavior registry omit the form binding.
     if batch.name == "generate scaffold" && !batch.proposals.any({ p =>
         p.path == batch.resource.names.view && p.content.contains("let binding = editor_behavior(")
-    }) { template = 11 }
+    }) { template = 13 }
     Receipt { template, generator: batch.name.clone(), model: batch.resource.names.record.clone(),
               plural: batch.resource.names.plural.clone(), fields: normalized_fields(batch.resource),
               migration: batch.migration, outputs, reader_template: batch.reader_template.clone() }
 }
 
-priv fn verify_owned(file: str, proposal: Proposal) fails { Diagnostic } {
+priv fn verify_owned(file: str, proposal: Proposal, allow_output: bool = false) fails { Diagnostic } {
     let path = proposal.path
     let invalid = plan_problem(path, "Review the edited or missing generated output before retrying")
     if proposal.registration is .Some(key) {
@@ -140,7 +146,17 @@ priv fn verify_owned(file: str, proposal: Proposal) fails { Diagnostic } {
         if !has_begin || !has_end { fail invalid }
         // Revalidate the block and ensure there is no second registration with this key.
         let _ = insert_fragment(proposal, file.replace(text, ""), key)?
-    } else if file != proposal.content { fail invalid }
+    } else if file != proposal.content {
+        // A repeat can preserve a separately registered output. Removal still
+        // requires an exact match for every byte of a whole-file proposal.
+        if !allow_output || !path.starts_with("app/controllers/") { fail invalid }
+        let start = "    // vamp:key output json\n"
+        let end = "    // vamp:done output json\n"
+        if file.count(start) != 1 || file.count(end) != 1 { fail invalid }
+        let split = file.split_once(start) ?? fail invalid
+        let tail = split.after.split_once(end) ?? fail invalid
+        if "${split.before}${tail.after}" != proposal.content { fail invalid }
+    }
 }
 
 priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
@@ -205,7 +221,7 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
         observed.push(names.view.clone())
         observed.push("config/routes/${names.plural}.blood")
     }
-    if batch.name == "generate api" || batch.name == "generate client" || batch.name == "generate mobile" ||
+    if batch.resource.json_output || batch.name == "generate client" || batch.name == "generate mobile" ||
        batch.name == "generate scaffold" || batch.name == "generate view" {
         observed.push("shared/public.blood")
         observed.push("shared/package.blood")
@@ -217,11 +233,13 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
         observed.push("shared/reader.blood")
     }
     if batch.name == "generate client" || batch.name == "generate mobile" {
-        observed.push(receipt_path("generate api", batch.resource)?)
+        let controller = batch.resource.clone()
+        controller.json_output = true
+        observed.push(receipt_path("generate controller", controller)?)
         observed.push("shared/${batch.resource.names.plural}.blood")
-        observed.push("app/api/${batch.resource.names.plural}.blood")
+        observed.push(batch.resource.names.controller.clone())
     }
-    if batch.name == "generate api" {
+    if batch.resource.json_output {
         observed.push(batch.resource.names.model.clone())
         observed.push("config/api_only.blood")
         observed.push("db/migrations.blood")
@@ -239,6 +257,13 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
         }
     }
     let state = snapshot(root, observed)?
+    if (batch.resource.json_output || batch.name == "generate engine" || batch.name == "generate scaffold" ||
+        batch.name == "generate route") && paths.contains("config/routes.blood") {
+        let host = original(state, "config/routes.blood")? ?? ""
+        if host.contains("fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig)") {
+            fail plan_problem("config/routes.blood", "This app predates controller outputs. Port config/routes.blood and config/controllers.blood from a fresh app before generating routes")
+        }
+    }
     if batch.name == "generate client" { validate_client_workspace(state)? }
     if batch.name == "generate mobile" { validate_mobile(state, batch.resource)? }
     if batch.name == "generate engine" {
@@ -287,7 +312,7 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
         for path in paths {
             let bytes = original(state, path)? ?? fail plan_problem(path, "Restore missing generated file or review the receipt")
             for item in batch.proposals {
-                if item.path == path { verify_owned(bytes, item)? }
+                if item.path == path { verify_owned(bytes, item, true)? }
             }
             plan.edits.push(Edit {
                 change: Change { path: path.clone(), operation: "unchanged", reason: "matches receipt" },

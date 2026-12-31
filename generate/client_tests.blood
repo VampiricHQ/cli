@@ -22,7 +22,7 @@ test "one public API drives a separate desktop package and edits block regenerat
         let record = std.sys.Fs.read_text("/project/shared/posts.blood")?
         assert record.contains("pub struct PublicPost") && !record.contains("staff_note")
         assert !record.contains("sql.") && !record.contains("vamp_web")
-        let api = std.sys.Fs.read_text("/project/app/api/posts.blood")?
+        let api = std.sys.Fs.read_text("/project/app/controllers/posts.blood")?
         let view = std.sys.Fs.read_text("/project/app/views/posts.blood")?
         assert view.count("vamp_public.displayable_for(\"posts\", item.id, item.title, item.body)") == 2
         assert api.count("vamp_public.displayable_for(\"posts\", row.id, row.title, row.body)") == 2

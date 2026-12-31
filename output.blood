@@ -173,7 +173,8 @@ priv fn render_terminal(reply: Reply, color: bool) -> str {
         text.push("${i + 1}  ${hook.name}  ${hook.source}\n")
     }
     for route in body.data.routes {
-        text.push("${route.method}  ${route.pattern}  ${route.name}  ${route.handler}  ${route.origin}\n")
+        let output = if route.output.is_empty() { "" } else { "  ${route.output}" }
+        text.push("${route.method}  ${route.pattern}$output  ${route.name}  ${route.handler}  ${route.origin}\n")
     }
     if body.data.failed is .Some(total) && total > 1 {
         text.push("$total failures, ${body.data.distinct ?? total} distinct.\n")

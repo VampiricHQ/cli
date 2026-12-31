@@ -24,27 +24,28 @@ Keep the private Studio link and the database files local. An explicit
 `--database tmp/other.sqlite3` uses a separate SQLite database.
 
 // vamp:end-provider
-## Add a JSON resource
+## Serve JSON from a controller
 
 ```sh
 vamp generate resource Post title:str published:bool=false
-vamp generate api Post
+vamp generate controller Post --output json
 vamp db migrate
-vamp routes
+vamp routes --json
 vamp context Post
 vamp api schema
 vamp test test/posts_api_tests.blood
 ```
 
-Append `--dry-run` to preview either generator. Readers start private.
+Append `--dry-run` to preview either generator. A route with JSON output
+appears in `vamp api schema` regardless of its URL. Readers start private.
 Review the public fields and test list and detail permissions together.
 
 ## Coming from Rails
 
 | Rails responsibility | Where to work after generating Post |
 | --- | --- |
-| Routes and API registration | `config/routes.blood`, `config/api.blood` |
-| Controller and JSON projection | `app/controllers/posts.blood`, `app/api/posts.blood` |
+| Routes and controller registration | `config/routes.blood`, `config/controllers.blood` |
+| Controller actions and public JSON projection | `app/controllers/posts.blood` |
 | Model and scoped SQL | `app/models/post.blood` |
 | Migrations and seeds | `db/migrate/`, `db/migrations.blood`, `db/seeds.blood` |
 | Model and API tests | `test/posts_tests.blood`, `test/posts_api_tests.blood` |

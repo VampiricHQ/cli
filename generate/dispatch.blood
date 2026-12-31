@@ -36,7 +36,8 @@ priv fn execute_generation(root: str, available: Vec<Generator>, request: Genera
             plugin_outputs(root, key, resource, ctx)?
         } else { propose_resource(available, name, resource, ctx)? }
         let migration: Option<u64> = if needs_migration(name) { try ctx.number.parse_u64() } else { .None }
-        let work = prepare(root, Batch { name: name.clone(), resource: resource.clone(), proposals, migration, reader_template: selected.clone() })?
+        let owner = if resource.json_output { "generate controller" } else { name.clone() }
+        let work = prepare(root, Batch { name: owner, resource: resource.clone(), proposals, migration, reader_template: selected.clone() })?
         if !request.dry_run && work.plan.errors.is_empty() { apply_plan(root, work)? }
         let reply = generation_reply(name, resource, work.plan)
         reply.body.data.reader_template = selected

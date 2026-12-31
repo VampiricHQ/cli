@@ -19,14 +19,14 @@ priv fn desktop_resource(root: str, input: ResourceSpec) -> ResourceSpec
     }
     let selection: Option<ResourceSpec> = .None
     for name in files {
-        if !name.starts_with("api-") { continue }
+        if !name.starts_with("controller-json-") { continue }
         let path = "$dir/$name"
         let state = snapshot(root, [path.clone()])?
         let record = std.json.decode<Receipt>(original(state, path)? ?? fail missing) ?? fail missing
-        if record.generator != "generate api" || record.version != 1 { fail missing }
+        if record.generator != "generate controller" || record.version != 1 { fail missing }
         if !input.select_client && record.model != input.names.record { continue }
         let api = existing_spec(record, path)?
-        if receipt_path("generate api", api)? != path || api.fields.len() != 2 { continue }
+        if !api.json_output || receipt_path("generate controller", api)? != path || api.fields.len() != 2 { continue }
         let fields: Vec<str> = []
         for field in api.fields {
             if field.kind == .Text && field.initial is .None { fields.push(field.name.clone()) }
@@ -36,7 +36,7 @@ priv fn desktop_resource(root: str, input: ResourceSpec) -> ResourceSpec
             fail plan_problem(dir, "Several public APIs match. Select one with vamp generate client desktop MODEL")
         }
         let shared = "shared/${api.names.plural}.blood"
-        let endpoint = "app/api/${api.names.plural}.blood"
+        let endpoint = api.names.controller
         let code = snapshot(root, [shared.clone(), endpoint.clone()])?
         if (original(code, shared)? ?? "") != "namespace vamp_public\n\n${api_record(api)}" ||
            !(original(code, endpoint)? ?? "").contains("vamp_public.Public${api.names.record}") {

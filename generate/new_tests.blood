@@ -103,7 +103,7 @@ test "API apps carry a release marker and omit HTML, editor and asset boot" {
             if path == "config/api_only.blood" { assert prop.content.contains("API_ONLY: bool = true") }
         }
         for path in ["config/api_only.blood", "test/boot_tests.blood", "db/migrations.blood", "config/routes.blood",
-                     "AGENTS.md", ".agents/skills/vamp-app/SKILL.md", "config/api.blood", "package.blood"] {
+                     "AGENTS.md", ".agents/skills/vamp-app/SKILL.md", "config/controllers.blood", "package.blood"] {
             assert seen.contains(path)
         }
     }
@@ -122,7 +122,7 @@ test "new apps carry a Rails directory guide specific to the chosen stack" {
         assert guide.contains("vamp docs extensions") && guide.contains("vamp context Post")
         assert guide.contains("--watch") && guide.contains("vamp check --lint") && guide.contains("vamp docs testing")
         assert guide.contains("app/views/posts.blood") != api
-        assert guide.contains("vamp generate api Post") == api
+        assert guide.contains("vamp generate controller Post --output json")
     }
 }
 

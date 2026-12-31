@@ -72,7 +72,7 @@ priv fn resolve_associations(root: str, generator: str, spec: ResourceSpec) -> R
                 if field.initial is .None { sample.push("${field.name}: ${example_literal(field)}, ") }
             }
         }
-        resource.fields[index].reference = .Some(Reference { key: link.key.clone(), kind: link.kind,
+        resource.fields[index].reference = .Some(Reference { key: link.key.clone(), kind: link.kind, cascade: link.cascade,
             parent: .Some(parent.names.clone()), parent_input: "${parent.names.record}Input { $sample}",
             parent_fixture: fixture, parent_migration: migration })
     }
@@ -143,6 +143,7 @@ priv fn association_writer(spec: ResourceSpec) -> str {
             checks.push("            if ${key}_scope.is_empty() { fail sql.Error.Usage }\n")
             checks.push("            let _ = sql\"SELECT id FROM \\\"${parent.plural}\\\" WHERE id = $$${key}_id AND ($$${key}_scope)\".scalar<i64>()?\n")
             readers.push(association_readers(spec, parent))
+            readers.push(relationship_helpers(spec, parent, link.kind))
         } else {
             values.push("$${input.${field.name}}")
         }
@@ -199,6 +200,7 @@ priv fn parent_arguments(spec: ResourceSpec, allowed: bool) -> str {
 priv fn association_examples(ctx: RenderContext, spec: ResourceSpec) -> str {
     let input = ""
     let assertions = ""
+    let cascades = ""
     let constrained = false
     for field in spec.fields {
         if field.reference is .Some(link) && link.parent is .Some(parent) {
@@ -216,12 +218,32 @@ priv fn association_examples(ctx: RenderContext, spec: ResourceSpec) -> str {
             // Scope to the created parent: nested fixtures may also have
             // created ancestor rows, which must not count as this group.
             let groups = __PARENTS___with___PLURAL__(sql"\"id\" = ${parent___KEY__.id}", sql"1 = 1")?
-            assert groups.len() == 1 && groups[0].parent.id == parent___KEY__.id && groups[0].children == [row]
+            assert groups.len() == 1 && groups[0].parent.id == parent___KEY__.id
+            assert groups[0].children.len() == 1 && groups[0].children[0] == row
             assert sql.QueryBudgetCtrl.used() == 2
         }
         assert __PARENTS___with___PLURAL__(sql"\"id\" = ${parent___KEY__.id}", sql"1 = 0")?[0].children.is_empty()
-        assert (try sql"DELETE FROM \"__PARENTS__\" WHERE id = ${parent___KEY__.id}".exec()) is .Err(_)
 "#
+            example.push(relationship_examples(parent, link.kind))
+            if link.cascade {
+                let cascade = r#"
+test "deleting a __PARENT__ cascades to its __RECORD__" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+__PARENT_SETUP__        let input = __RECORD__Input {
+__INPUT__        }
+        let row = create___NAME__(input__ALLOW__)?
+        let _ = sql"DELETE FROM \"__PARENTS__\" WHERE id = ${parent___KEY__.id}".exec()?
+        assert sql"SELECT COUNT(*) FROM \"__PLURAL__\" WHERE id = ${row.id}".scalar<i64>()? == 0
+    }
+}
+"#
+                cascades.push(cascade.replace("__KEY__", link.key).replace("__PARENTS__", parent.plural)
+                    .replace("__PARENT__", parent.record))
+            } else {
+                example.push(r#"        assert (try sql"DELETE FROM \"__PARENTS__\" WHERE id = ${parent___KEY__.id}".exec()) is .Err(_)
+"#)
+            }
             assertions.push(example.replace("__KEY__", link.key).replace("__PARENTS__", parent.plural))
         } else if field.initial is .None {
             input.push("            ${field.name}: ${example_literal(field)},\n")
@@ -252,6 +274,7 @@ __INPUT__        }
 __ASSERTIONS__    }
 }
 "#
+    source.push(cascades)
     render_component(source.replace("__PARENT_SETUP__", parent_setup(spec, "        ")).replace("__INPUT__", input)
         .replace("__ASSERTIONS__", assertions).replace("__DENY__", parent_arguments(spec, false))
         .replace("__ALLOW__", parent_arguments(spec, true)), ctx, spec)
