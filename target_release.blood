@@ -96,8 +96,8 @@ priv fn staged_revision(root: str) -> str needs { std.sys.Fs } fails { Diagnosti
 /// A cross-build never executes foreign code on the build host. Validate the
 /// same numbered registry as the generator and leave guest execution unverified.
 priv fn declared_schema(root: str) -> i64 needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
-    let entries = state_entries(root, "db/migrate", ".blood")?
-    let registry = manifest_text("$root/db/migrations.blood")?
+    let entries = state_entries(root, "database/changes", ".blood")?
+    let registry = manifest_text("$root/database/migrations.blood")?
     (migration_number(entries, registry, .None)? - 1).to_i64()
 }
 

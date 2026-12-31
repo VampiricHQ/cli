@@ -6,7 +6,8 @@ test "dev rechecks changed credential declarations before retiring the working c
     provide { std.sys.SystemEnv, std.sys.Env.Overlay(move patch), std.sys.MemFs } {
         component_root()?
         std.sys.Fs.make_dir_all("/project/tmp")?
-        std.sys.write_text("/project/tmp/development.sqlite3", "database")?
+        std.sys.Fs.make_dir_all("/project/storage/databases")?
+        std.sys.write_text("/project/storage/databases/development.sqlite3", "database")?
         let path = "/project/config/credentials.json"
         std.sys.write_text(path, "[\"VAMP_SECRET_OLD\"]")?
         let app = locate_project("/project")?
@@ -40,14 +41,15 @@ test "server defaults are local and editor requires an explicit switch" {
         let defaults = cli.parse<ServerOptions>([])?
         assert defaults.port == 3000 && !defaults.editor
         assert (try server_command(app, defaults)) is .Err(_)
-        std.sys.write_text("/test app/tmp/development.sqlite3", "fixture")?
+        std.sys.Fs.make_dir_all("/test app/storage/databases")?
+        std.sys.write_text("/test app/storage/databases/development.sqlite3", "fixture")?
         let cmd = server_command(app, defaults)?
         assert cmd.cwd == "/test app"
         assert cmd.program == "/test app/tmp/bin/demo"
         assert cmd.timeout_ns == 0
-        assert cmd.args == ["server", "--port", "3000", "--database", "/test app/tmp/development.sqlite3"]
-        let explicit = cli.parse<ServerOptions>(["--port","0","--editor","--database","tmp/development.sqlite3"])?
-        assert server_command(app, explicit)?.args == ["server", "--port", "0", "--database", "/test app/tmp/development.sqlite3", "--editor"]
+        assert cmd.args == ["server", "--port", "3000", "--database", "/test app/storage/databases/development.sqlite3"]
+        let explicit = cli.parse<ServerOptions>(["--port","0","--editor","--database","storage/databases/development.sqlite3"])?
+        assert server_command(app, explicit)?.args == ["server", "--port", "0", "--database", "/test app/storage/databases/development.sqlite3", "--editor"]
         assert (try cli.parse<ServerOptions>(["--port","65536"])) is .Err(_)
         assert (try cli.parse<ServerOptions>(["--unknown"])) is .Err(_)
     }
@@ -109,14 +111,15 @@ test "server controls validate before build and dev forwards only requested flag
         assert request.limits == vamp_web.ServerLimits { workers: 2, max_in_flight: 8, drain_ms: 1_750, sse: true }
         provide { std.sys.MemFs, std.sys.Env.Test } {
             std.sys.Fs.make_dir_all("/app/tmp")?
-            std.sys.write_text("/app/tmp/development.sqlite3", "fixture")?
+            std.sys.Fs.make_dir_all("/app/storage/databases")?
+            std.sys.write_text("/app/storage/databases/development.sqlite3", "fixture")?
             let app = Project { root: "/app", workspace: "/", member: "app", name: "demo", entry: "demo.main", pin: "0.0.24" }
             let cmd = server_command(app, request.options)?
-            assert cmd.args == ["server", "--port", "0", "--database", "/app/tmp/development.sqlite3",
+            assert cmd.args == ["server", "--port", "0", "--database", "/app/storage/databases/development.sqlite3",
                                 "--workers", "2", "--max-in-flight", "8", "--drain-ms", "1750", "--realtime", "sse"]
             let explicit_off = cli.parse<ServerOptions>(["--realtime", "off"])?
             assert server_command(app, explicit_off)?.args == ["server", "--port", "3000", "--database",
-                                                               "/app/tmp/development.sqlite3", "--realtime", "off"]
+                                                               "/app/storage/databases/development.sqlite3", "--realtime", "off"]
         }
         assert (try verify_controls(request, vamp_web.server_ready(1234, .None))) is .Err
         assert (try verify_controls(request, vamp_web.server_ready(1234, .Some(.{})))) is .Err

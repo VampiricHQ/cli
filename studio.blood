@@ -12,7 +12,7 @@ priv struct StudioOptions {
 priv fn studio_command() -> Command {
     Command { handler: .Studio, info: CommandInfo {
         path: "db studio", usage: "vamp db studio [--database PATH|URL] [--port N] [--no-open] [--mcp]",
-        description: "Open Vampiric Studio for a local Hemocortex database. Use the example's development target or tmp/development.hcx.",
+        description: "Open Vampiric Studio for a local Hemocortex database. Use the example's development target or storage/databases/development.hcx.",
         arguments: ["[--database FILE.hcx|hc://127.0.0.1:PORT]", "[--port N]", "[--no-open]", "[--mcp]"],
         examples: ["vamp db studio", "vamp db studio --database tmp/trial.hcx",
                    "vamp db studio --database hc://127.0.0.1:4949 --port 54321 --no-open",
@@ -50,7 +50,10 @@ priv fn studio_program() -> str needs { std.sys.Env, std.sys.Fs } fails { Diagno
 priv fn studio_target(root: str, selected: Option<str>) -> str needs { std.sys.Fs }
     fails { std.sys.IoError, Diagnostic } {
     let settings = load_example_targets(root)?
-    let target = selected.clone() ?? if settings is .Some(example) { example.development.clone() } else { "tmp/development.hcx" }
+    let fallback = if settings is .Some(example) { example.development.clone() } else { "storage/databases/development.hcx" }
+    let target = if selected is .Some(path) { path.clone() }
+        else if fallback == "storage/databases/development.hcx" { development_file(root, "development.hcx")? }
+        else { fallback }
     let address = if target.starts_with("hc://") { target.clone() } else { std.path.normalize(std.path.join(root, target)) }
     if settings is .Some(example) && (address == example.testing || address == std.path.join(root, example.testing)) {
         fail Diagnostic { code: "VAMP_DATABASE_ENVIRONMENT", message: "The example's test database is reserved for tests." }
@@ -61,6 +64,7 @@ priv fn studio_target(root: str, selected: Option<str>) -> str needs { std.sys.F
         fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Choose a direct .hcx file path without symbolic links." }
     }
     let parent = std.path.parent(address) ?? fail std.sys.io(.Invalid, address)
+    prepare_database_directory(root, address)?
     if !std.sys.Fs.exists(parent)? {
         std.sys.Fs.make_dir_all(std.path.parent(parent) ?? root)?
         std.sys.Fs.create_dir_mode(parent, 448)?

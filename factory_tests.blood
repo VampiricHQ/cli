@@ -23,7 +23,7 @@ test "factory recognizes only the exact default static publication sources and r
         let app = context_app()
         app.name = "post"
         app.entry = "post.site.main"
-        app.example_targets = .Some(.{ development: "tmp/development.hcx", testing: "tmp/test.hcx" })
+        app.example_targets = .Some(.{ development: "storage/databases/development.hcx", testing: "tmp/test.hcx" })
         for name in ["x/../post", "Title", "vamp_web", "vamp_server", "html", "sql", "vamp_hemocortex"] {
             assert !factory_name(name)
         }
@@ -39,8 +39,8 @@ test "factory recognizes only the exact default static publication sources and r
             feed.entry = "post.site.other"
             assert !factory_project(feed, files)
             for path in ["package.lock", "package.blood", "workspace.blood", "shared/package.blood",
-                         "vendor/vamp_server/package.blood", "vendor/vamp_web/static_site.blood",
-                         "app/pages/publication.blood", "db/seeds.blood", "config/static.blood",
+                         "framework/vamp_server/package.blood", "framework/vamp_web/static_site.blood",
+                         "app/pages/publication.blood", "database/starting_data.blood", "config/static.blood",
                          "clients/browser/main.blood", "clients/browser/package.blood"] {
                 let found = false
                 let changed = Vec.new<str>()
@@ -55,7 +55,7 @@ test "factory recognizes only the exact default static publication sources and r
                 changed.sort_by { a, b => a.cmp(b) }
                 assert !factory_project(app, changed)
             }
-            for path in ["extra.blood", "vendor/custom/package.blood", "vendor/vamp_web/more.blood",
+            for path in ["extra.blood", "framework/custom/package.blood", "framework/vamp_web/more.blood",
                          "app/extensions/format.blood", "clients/extra/package.blood", "nested/package.lock"] {
                 let added = files.clone()
                 added.push("$FACTORY_TEST_LOCK:$path")

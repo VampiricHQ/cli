@@ -5,10 +5,10 @@ namespace vamp
 priv fn registered_parent(root: str, key: str, tuple: bool = false) -> (ResourceSpec, str) needs { std.sys.Fs } fails { Diagnostic } {
     let model = "app/data/$key.blood"
     let invalid = plan_problem(model, "Generate the parent model and its registered single id migration first")
-    let paths: Vec<str> = ["db/migrations.blood", model.clone()]
+    let paths: Vec<str> = ["database/migrations.blood", model.clone()]
     for kind in ["resource", "scaffold", "model", "migration"] { paths.push(".vamp/generators/$kind-$key.json") }
     let state = snapshot(root, paths)?
-    let registry = original(state, "db/migrations.blood")? ?? fail invalid
+    let registry = original(state, "database/migrations.blood")? ?? fail invalid
     let _ = migration_number(state.migrations, registry, .None)?
     let source = original(state, model)? ?? fail invalid
     let found: Option<ResourceSpec> = .None
@@ -31,7 +31,7 @@ priv fn registered_parent(root: str, key: str, tuple: bool = false) -> (Resource
     let parent = found ?? fail invalid
     if !tuple && !parent.key.is_empty() { fail plan_problem(model, "A composite parent requires its complete ordered key") }
     let number = migration_digits(version ?? fail invalid)
-    let migration = "db/migrate/${number}_create_${parent.names.plural}.blood"
+    let migration = "database/changes/${number}_create_${parent.names.plural}.blood"
     let db = snapshot(root, [migration.clone()])?
     let ddl = original(db, migration)? ?? fail invalid
     if tuple {
@@ -62,7 +62,7 @@ priv fn resolve_associations(root: str, generator: str, spec: ResourceSpec) -> R
         let sample = ""
         let fixture = ""
         if associated(parent) {
-            fixture = "test/fixtures/${parent.names.plural}_tests.blood"
+            fixture = "test/sample_data/${parent.names.plural}_tests.blood"
             let state = snapshot(root, [fixture.clone()])?
             if !(original(state, fixture)? ?? "").contains("fn ${link.key}_fixture()") {
                 fail plan_problem(fixture, "Generate the parent fixture before adding another association")

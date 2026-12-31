@@ -13,7 +13,7 @@ priv fn storage_generator() -> Generator {
 
 priv fn installs_queue(receipt: Receipt) -> bool {
     for item in receipt.outputs {
-        if item.path.starts_with("db/migrate/") && item.path.ends_with("_create_vamp_jobs.blood") { return true }
+        if item.path.starts_with("database/changes/") && item.path.ends_with("_create_vamp_jobs.blood") { return true }
     }
     false
 }

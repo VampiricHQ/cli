@@ -1,14 +1,14 @@
 namespace templates
 
 test "the renderer shares the ordered migration registrations and the application namespace substitutions" {
-    let first = Input { path: "db/migrate/001_init.blood", text: "namespace __APP__\npriv fn init_001() -> sql.Migration {}\n" }
-    let second = Input { path: "db/migrate/002_more.blood", text: "namespace __APP__\npriv fn more_002() -> sql.Migration {}\n" }
+    let first = Input { path: "database/changes/001_init.blood", text: "namespace __APP__\npriv fn init_001() -> sql.Migration {}\n" }
+    let second = Input { path: "database/changes/002_more.blood", text: "namespace __APP__\npriv fn more_002() -> sql.Migration {}\n" }
     let studio = [first.clone(), second.clone(),
                   Input { path: "app/pages/publication.blood", text: "namespace __APP__\nfn render() { \"__APP__\" }\n" },
                   Input { path: "config/static.blood", text: "namespace __APP__.site\npub fn main() {}\n" }]
     let registry = publication_registry(studio)?
     assert registry == "        init_001(),\n        more_002(),\n"
-    let migrations = Input { path: "db/migrations.blood", text: "namespace __APP__\n        // vamp:begin migrations\n" }
+    let migrations = Input { path: "database/migrations.blood", text: "namespace __APP__\n        // vamp:begin migrations\n" }
     let code = publication_source([migrations.clone()], studio, registry)?
     assert code.contains(registry) && code.contains("\"vamp_publication\"")
     assert !code.contains("__APP__") && !code.contains("main()") && code.count("namespace ") == 1
@@ -40,7 +40,7 @@ test "database command partial is resolved once for each API and HTML entry" {
     for text in ["missing", "${source.text}${source.text}"] {
         assert (try variants(mut files, mut provider, [Input { path: "main.blood", text: text.clone() }], commands)) is .Err(_)
     }
-    for path in ["db/migrations.blood", "config/workers.blood", "config/jobs.blood", "config/tasks.blood"] {
+    for path in ["database/migrations.blood", "config/workers.blood", "config/jobs.blood", "config/tasks.blood"] {
         assert shared_api(path)
     }
     for path in ["main.blood", "config/boot.blood", "config/routes.blood", "app/pages/pages.blood", "public/assets/vamp.css"] {

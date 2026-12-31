@@ -31,16 +31,16 @@ The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.s
 
 ### Manual installation
 
-Download [Vamp CLI 0.0.7 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.7/vamp-0.0.7-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.7/SHA256SUMS)
+Download [Vamp CLI 0.0.8 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.8/vamp-0.0.8-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.8/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.7 &&
-  tar -xf vamp-0.0.7-linux-x64.tar -C vamp-0.0.7 &&
-  ./vamp-0.0.7/bin/vamp install
+  mkdir vamp-0.0.8 &&
+  tar -xf vamp-0.0.8-linux-x64.tar -C vamp-0.0.8 &&
+  ./vamp-0.0.8/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Vampiric Studio and the matching
@@ -101,7 +101,7 @@ Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.co
 ```sh
 work=$(mktemp -d)
 git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
-git -C "$work/web-src" archive 7f77140e2ac5df74794b7a66163e5a839bfa5212 framework | tar -x -C "$work"
+git -C "$work/web-src" archive 97c4bcbab65f47b64fc49d7e38f083c2c1d92396 framework | tar -x -C "$work"
 git archive HEAD:dev | tar -x -C "$work"
 cp LICENSE "$work/"
 mkdir "$work/framework/vamp"
@@ -128,7 +128,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.7-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.8-linux-x64.tar -C tmp/extracted
 tmp/extracted/bin/vamp install
 ```
 
@@ -188,7 +188,7 @@ Pick one watcher. It runs immediately, then repeats the same selection after
 a quiet poll. Edits during a test run trigger another run. A failed test or
 compiler error keeps the watcher alive. It watches the same inputs as
 `vamp dev`, including application and test sources, templates and asset
-inputs. Restart after changing vendored code, a lockfile or another workspace
+inputs. Restart after changing framework code, a lockfile or another workspace
 member. The watcher ignores build output, local databases and hidden files.
 
 Press Ctrl-C between runs to return the last result. Interrupting a running
@@ -225,7 +225,7 @@ The [catalog](https://github.com/VampiricHQ/web/blob/main/extensions/README.md) 
 
 The wizard selects Hemocortex by default for a blog, full-stack application
 or JSON service. The pinned adapter needs access to its Git packages.
-New Hemocortex projects use `tmp/development.hcx` or `tmp/test.hcx`.
+New Hemocortex projects use `storage/databases/development.hcx` or `tmp/test.hcx`.
 An older app with the adapter keeps its previous default. To try a separate
 file, use the same target for prepare, status, seed, jobs, tasks and serving.
 
@@ -240,7 +240,7 @@ vamp server --database tmp/trial.hcx --workers 2 --port 0
 ```
 
 Edit `config/database.blood` to review the selected provider. Add sample
-rows to `db/seeds.blood` before running `db seed`. An embedded process
+rows to `database/starting_data.blood` before running `db seed`. An embedded process
 owns its `.hcx` file until shutdown. Stop the app before running another
 command on that file. For standalone mode, start a compatible server on
 trusted loopback with a separate data file. Use its exact address, for
@@ -277,7 +277,7 @@ vamp db studio
 Studio opens a browser and prints a private session link and the `hc://`
 address for your app. No Cloud account is needed. In generated examples it
 reads the development target from `config/example_database.json`. Elsewhere
-it opens or creates `tmp/development.hcx`. This leaves SQLite and the app's
+it opens or creates `storage/databases/development.hcx`. This leaves SQLite and the app's
 default provider unchanged. Relative paths start at the nearest directory
 with `package.blood`, or at the current directory outside a Blood project.
 
@@ -316,7 +316,7 @@ vamp build --release
 vamp db studio
 ```
 
-The generator prepares `tmp/development.hcx` with a published story and
+The generator prepares `storage/databases/development.hcx` with a published story and
 a private draft. Edit **posts**, upload an image in **Assets** and select
 it in **cover_id**. Describe it in **cover_alt**. Add extra pictures in
 **post_images** by setting **post_id**, **asset_id**, **position** and **alt**
@@ -348,11 +348,11 @@ both processes. All data lives in disposable directories.
 
 #### Generate one of the three database examples
 
-Use Vamp CLI 0.0.5 with Blood 0.0.24, GitHub access,
+Use Vamp CLI 0.0.8 with Blood 0.0.24, GitHub access,
 `curl` and `tar`. Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
 it. The first argument is the destination. The application keeps its original
-package name and vendored framework.
+package name and framework code.
 
 ```sh
 vamp new paper --example nightwire --database hemocortex --dry-run --json
@@ -364,7 +364,7 @@ vamp db prepare
 vamp server --port 3000 --workers 2
 ```
 
-The example uses `tmp/development.hcx` with a separate `tmp/test.hcx`.
+The example uses `storage/databases/development.hcx` with a separate `tmp/test.hcx`.
 Each installation has a source receipt in `.vamp/example.json`. Repeating
 the same install with unchanged files is safe. If files have changed, choose
 a fresh destination and review your edits.
@@ -390,7 +390,7 @@ and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
 #### Install a starter into an existing app
 
 The experimental [Hemocortex adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
-uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.5.
+uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.8.
 
 ```sh
 vamp docs hemocortex
@@ -616,11 +616,11 @@ no socket and installs no public route. Browsers keep the HTML refresh link.
 
 From Night Journal, run `vamp db status --json` for the ordered migration list. A missing database has pending migrations and stays absent. Run `vamp db prepare` to create the database and apply pending versions. Use `db create` for an empty database, `db migrate` for pending migrations and `db seed` for a fictional draft in a prepared database. Repeating these commands preserves existing data.
 
-Night Journal defaults to `tmp/development.sqlite3`. Use `--environment test` for `tmp/test.sqlite3`. The [Studio blog](STATIC.md#build-from-hemocortex) uses `tmp/development.hcx` and `tmp/test.hcx`. Each environment reserves its default file. `--database PATH` accepts a custom file relative to the app root or an absolute path. Use separate custom files for each environment. Writes announce the target on stderr before launching the app. If another prepare holds the database lock, retry when it finishes.
+Night Journal defaults to `storage/databases/development.sqlite3`. Use `--environment test` for `tmp/test.sqlite3`. The [Studio blog](STATIC.md#build-from-hemocortex) uses `storage/databases/development.hcx` and `tmp/test.hcx`. Each environment reserves its default file. `--database PATH` accepts a custom file relative to the app root or an absolute path. Use separate custom files for each environment. Writes announce the target on stderr before launching the app. If another prepare holds the database lock, retry when it finishes.
 
 ## Validate fixtures in a generated app
 
-Run these commands from a fresh generated app. Each resource registers a typed builder and a dependency list under `test/fixtures/`.
+Run these commands from a fresh generated app. Each resource registers a typed builder and a dependency list under `test/sample_data/`.
 
 ```sh
 vamp generate resource Post title:str
@@ -647,7 +647,7 @@ vamp db prepare --environment test
 vamp cache clear --environment test
 ```
 
-The SQLite command switches the app and environment to a new generation in one statement. Its first result is generation 2. Requests in another namespace keep their keys. A clear leaves previous entries unreachable until bounded cleanup removes them. The command refuses unknown environments and custom database paths. Install the [migration](https://github.com/VampiricHQ/web/blob/main/framework/journal/db/migrate/004_create_fragment_cache.blood) before using it. A missing database stays absent.
+The SQLite command switches the app and environment to a new generation in one statement. Its first result is generation 2. Requests in another namespace keep their keys. A clear leaves previous entries unreachable until bounded cleanup removes them. The command refuses unknown environments and custom database paths. Install the [migration](https://github.com/VampiricHQ/web/blob/main/framework/journal/database/changes/004_create_fragment_cache.blood) before using it. A missing database stays absent.
 
 For another public projection, start with [the Journal reader](https://github.com/VampiricHQ/web/blob/main/framework/journal/app/actions/public_cache.blood) and [its database operations](https://github.com/VampiricHQ/web/blob/main/framework/journal/config/cache.blood). Capture a key after permission and publication checks. Include every contributing version and bump the template revision when the view changes. Pass the next scheduled visibility change as `FragmentLifetime.transition_ms` in Unix milliseconds. Supply a shorter TTL when needed. Skip caching when a dependency is unknown. Use the original lookup slot for a late fill. Render normally when a read or write fails.
 
@@ -659,7 +659,7 @@ Use `MemoryFragments` with explicit clock ticks for deterministic tests. See [th
 
 From a migrated app, run `vamp db verify --json` and `vamp db schema dump`.
 The CLI compares ordered migration identities and the live catalog against
-a clean replay by your compiled app. Dump writes `db/schema.json` atomically.
+a clean replay by your compiled app. Dump writes `database/schema.json` atomically.
 A second dump of the same schema has identical bytes. Add that file and the
 original migrations to source control.
 
@@ -671,7 +671,7 @@ that leave rows in the replay are refused. Keep fixture data in seeds.
 
 ## Plan a compensating migration
 
-On the primary development writer, `vamp db rollback VERSION` writes a new forward migration. It requires a reviewed declaration at `db/compensations/NNN.json`. For version 2 named `index_posts` that created `CREATE INDEX posts_title ON posts (title)`, add this declaration at `db/compensations/002.json`.
+On the primary development writer, `vamp db rollback VERSION` writes a new forward migration. It requires a reviewed declaration at `database/compensations/NNN.json`. For version 2 named `index_posts` that created `CREATE INDEX posts_title ON posts (title)`, add this declaration at `database/compensations/002.json`.
 
 ```json
 {"version":2,"migration":"index_posts","inverse":"drop_posts_title_index","check":"exact_index","index":"posts_title","table":"posts","columns":["title"]}
@@ -683,7 +683,7 @@ vamp db rollback 2
 vamp db status
 ```
 
-Preview reads source only and reports `live_verified` as false. Applying the plan checks the latest applied entry, registry, pending work and exact index definition under the migration lock. It writes `db/migrate/003_drop_posts_title_index.blood` and registers it. Review both edits before `vamp db migrate`, then run `vamp db verify`. The new migration rechecks the index inside its transaction before dropping it. The original migration and its history remain intact.
+Preview reads source only and reports `live_verified` as false. Applying the plan checks the latest applied entry, registry, pending work and exact index definition under the migration lock. It writes `database/changes/003_drop_posts_title_index.blood` and registers it. Review both edits before `vamp db migrate`, then run `vamp db verify`. The new migration rechecks the index inside its transaction before dropping it. The original migration and its history remain intact.
 
 Only ordinary non-unique SQLite indexes on named columns are supported. Use the exact spelling shown above, or consistently double-quote each identifier. List multiple columns in order with a comma and space. Changed definitions, unsupported inverse operations, later registrations and repeated compensation requests are refused.
 
@@ -698,8 +698,8 @@ always uses the primary registry.
 
 | Journal writer | Development file | Registry | Snapshot |
 | --- | --- | --- | --- |
-| primary | `tmp/development.sqlite3` | `db/migrations.blood` | `db/schema.json` |
-| archive | `tmp/archive_development.sqlite3` | `db/archive_migrations.blood` | `db/archive_schema.json` |
+| primary | `storage/databases/development.sqlite3` | `database/migrations.blood` | `database/schema.json` |
+| archive | `storage/databases/archive_development.sqlite3` | `database/archive_migrations.blood` | `database/archive_schema.json` |
 
 Each writer has an independent lock and applied history. Archives in the
 Journal example support schema operations on SQLite. The server and seed
@@ -785,14 +785,14 @@ Inspect `data.behaviors` for the selected resource. Each entry names the
 frame, owner view, declaration, input, output, hint rule, focused test and
 required host capabilities. The default context omits these details.
 The generated hint starts neutral. Bind the app's own rule in
-`app/behaviors/title_feedback.blood` and add its cases to the focused test.
+`app/interactions/title_feedback.blood` and add its cases to the focused test.
 Keep the HTML form usable without a browser host. Server validation decides
 whether to persist a write.
 
 Both `vamp check` and `vamp check --changed` verify registered bindings after
 the Blood check. They read the generated registration and declaration
 without executing application code. For `VAMP_BEHAVIOR_BINDING`, follow the
-reported path. Keep one keyed entry per editor in `config/behaviors.blood`.
+reported path. Keep one keyed entry per editor in `config/interactions.blood`.
 In `app/pages/posts.blood`, restore `let binding = editor_behavior("Post")`.
 Pass `local` as the fifth argument of the matching text control. Keep
 `$attrs` on the form and `$feedback` inside it. Both local target names
@@ -816,7 +816,7 @@ gets focus and references its escaped error message. Supply a literal
 message in a generated view so the binding checker can read the call.
 
 Generate one behavior per scaffold editor. Existing apps without a
-`config/behaviors.blood` registry still generate ordinary forms. To opt
+`config/interactions.blood` registry still generate ordinary forms. To opt
 in, copy that file from a new full-stack app with the same namespace.
 Preview generation and apply the returned view guidance by hand. Run
 `vamp destroy behavior TitleFeedback --dry-run` before reversing the
@@ -879,7 +879,7 @@ vamp server --port 0
 
 The starter has an empty route registry plus `/assets/vamp.css`. It includes
 Tailwind and daisyUI, a short AGENTS.md and a project-local Vampiric skill.
-The CLI copies the web and sibling server packages into `vendor/` as independent
+The CLI copies the web and sibling server packages into `framework/` as independent
 Blood workspace members. It locks dependencies, checks the staged project and
 runs the boot tests before publishing. Track package.lock and generator receipts.
 This full-stack example creates the database at `vamp db prepare`.
@@ -889,6 +889,30 @@ For template maintenance, edit `templates/app/*.in` or its subdirectories and
 run `blood run tools/templates/main.blood` from the repository root. Add
 `-- --check` to detect a stale bundle. The packer takes both stylesheets
 from the journal so generated applications work without an asset build.
+
+## Moving an existing project to 0.0.8
+
+This alpha release changes the layout that generators and updates expect.
+Commit your work and back up the database first. Create a fresh project of
+the same type alongside the original. Keep its framework files, workspace
+and generator receipts together. Bring over your app code, tests, dependencies
+and custom settings, following these paths.
+
+| Earlier path | New path | What belongs here |
+| --- | --- | --- |
+| `vendor/vamp_web`, `vendor/vamp_server` | `framework/vamp_web`, `framework/vamp_server` | Code managed by `vamp web update` |
+| `db/migrate` | `database/changes` | Changes to tables and columns, in order |
+| `db/migrations.blood`, `db/schema.json` | `database/migrations.blood`, `database/schema.json` | List of changes and a snapshot of the table structure |
+| `db/seeds.blood` | `database/starting_data.blood` | Records to start with |
+| `app/policies`, `test/policies` | `app/permissions`, `test/permissions` | Who can do what and the tests for those rules |
+| `app/behaviors`, `config/behaviors.blood` | `app/interactions`, `config/interactions.blood` | What happens when someone uses the page |
+| `test/fixtures` | `test/sample_data` | Example records for tests |
+
+New development databases live in `storage/databases/`. An existing
+development database in `tmp/` is still recognized. If both exist, choose
+one with `--database`. Keep test databases in `tmp/`. Check your data and
+run `vamp check`, `vamp test` and `vamp web update --dry-run` before switching
+over. A folder rename alone leaves old paths in manifests and receipts.
 
 ## Update Vampiric Web in one project
 
@@ -902,7 +926,7 @@ files stay in place. Use `vamp update` separately to upgrade the global tools.
 
 Generated applications track framework files in `.vamp/generators/new.json`.
 Small static sites can instead commit a `vamp-web.lock.json` containing
-`{"format":1,"files":[{"path":"vendor/vamp_web/package.blood","sha256":"…"}]}`
+`{"format":1,"files":[{"path":"framework/vamp_web/package.blood","sha256":"…"}]}`
 with one entry per managed module, including the package manifest.
 Use the lowercase SHA-256 digest of each original file. The smaller
 manifest keeps its selected dependencies. New modules outside that list
@@ -919,7 +943,7 @@ checkout explicitly use `vamp web update --local /path/to/framework/web --dry-ru
 On Linux x64, run `vamp update` to install the
 [latest published release](https://github.com/VampiricHQ/cli/releases/latest).
 Inside a generated app this also updates its runtime and template. Commit
-or back up your app first, including `vendor/`, `package.lock` and
+or back up your app first, including `framework/`, `package.lock` and
 `.vamp/generators/new.json`.
 
 ```sh
@@ -953,7 +977,7 @@ No shell configuration changes are required. Use `vamp docs upgrade` for help.
 **Review the plan.** `vamp update --dry-run --json` lists paths, operations
 and conflicts without invoking the compiler. Both runtime packages must match
 the CLI. A runtime refresh can add, replace or retire Blood files owned by the
-generator under `vendor/vamp_web` and `vendor/vamp_server`. An edited or
+generator under `framework/vamp_web` and `framework/vamp_server`. An edited or
 untracked file there stops the upgrade. Move custom code into the app or an
 extension, restore the original, and preview again. Downgrades, major-version
 jumps and unknown templates are refused.
@@ -1073,7 +1097,7 @@ To opt into Journal's blank-title decision, copy
 `framework/journal_rules/{package,title}.blood` into `journal_rules/`
 in your app. Add `"journal_rules"` to the workspace members and
 `Dep { name: "journal_rules", caps: [] }` to the application dependencies.
-Run `blood pkg lock`. In `app/behaviors/title_feedback.blood`, replace
+Run `blood pkg lock`. In `app/interactions/title_feedback.blood`, replace
 the neutral hint with the shared rule.
 
 ```blood
@@ -1194,7 +1218,7 @@ listener. Check `/up` and `/ready`. The server refuses `--editor` and ignores
 the development asset switch. The release directory includes neither the
 database nor the compiler. Keep credentials out of source and public assets.
 
-Packaging stages the pinned workspace in a private directory, validates vendored
+Packaging stages the pinned workspace in a private directory, validates the local
 versions, builds with the frozen lock, checks migration order and hashes the
 payload before promotion. Inspect `release.json` for target, schema, package
 versions, byte sizes and SHA-256 digests. Failed builds leave earlier directories

@@ -151,7 +151,7 @@ priv fn app_sources(parent: str, request: NewRequest) -> Vec<Proposal>
         let manifest = std.path.join(dir, "package.blood")
         let name = string_field(manifest_text(manifest)?, manifest, "name")?
         if name != "vamp_$member" { fail plan_problem(member, "Expected the vamp_$member package") }
-        vendor_files(dir, "vendor/$name", mut files)?
+        vendor_files(dir, "framework/$name", mut files)?
     }
     files.sort_by { a, b => a.path.cmp(b.path) }
     files
@@ -199,7 +199,7 @@ priv fn create_app(parent: str, request: NewRequest) -> Reply needs { std.sys.Cl
         }
         let publication = request.static && request.hemocortex
         if publication {
-            changes.push(Change { path: "$app/tmp/development.hcx", operation: "create",
+            changes.push(Change { path: "$app/storage/databases/development.hcx", operation: "create",
                 reason: "private Hemocortex database with a published article and a draft" })
         }
         if !request.dry_run {

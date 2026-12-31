@@ -43,16 +43,26 @@ priv fn parse_database(name: str, move options: DatabaseOptions) -> Action {
     .Database(DatabaseRequest { name: name.clone(), options })
 }
 
-priv fn database_target(app: Project, options: DatabaseOptions) -> str fails { Diagnostic } {
+priv fn database_target(app: Project, options: DatabaseOptions) -> str needs { std.sys.Fs } fails { Diagnostic } {
     if options.db is .Some(db) && db != "primary" {
         if !vamp_web.database_name(db) || options.database is .Some {
             fail Diagnostic { code: "VAMP_DATABASE_NAME", message: "Choose one registered database." }
+        }
+        if options.environment == "development" {
+            return std.path.join(app.root, development_file(app.root, "${db}_development.sqlite3")?)
         }
         return "${app.root}/tmp/${db}_${options.environment}.sqlite3"
     }
     let other = if options.environment == "development" { "test" } else { "development" }
     let path = database_path(app, options.database, options.environment)?
-    if path == database_path(app, .None, other)? {
+    // A test command must never have to choose between development files.
+    let reserved = if other == "test" { database_path(app, .None, other)? }
+        else if app.example_targets is .Some(targets) { database_path(app, .Some(targets.development.clone()), other)? }
+        else { "${app.root}/storage/databases/development.sqlite3" }
+    if path == reserved ||
+        (other == "development" && (path == "${app.root}/tmp/development.sqlite3" ||
+            path == "${app.root}/storage/databases/development.sqlite3" ||
+            path == "${app.root}/tmp/development.hcx" || path == "${app.root}/storage/databases/development.hcx")) {
         fail Diagnostic { code: "VAMP_DATABASE_ENVIRONMENT", message: "The $other database is reserved for --environment $other." }
     }
     path
@@ -98,6 +108,9 @@ priv fn run_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std
         let environment = request.options.environment
         let executable = "${app.root}/${build.body.data.binary}"
         let group = database_group_for(app, executable, request.options.db ?? "primary")?
+        if name == "db prepare" || name == "db create" || name == "db migrate" || name == "db schema load" {
+            prepare_database_directory(app.root, path)?
+        }
         if name != "db status" && name != "db verify" {
             let target = if name == "db schema dump" { "${app.root}/${group.snapshot}" } else { path }
             std.sys.Stdio.write_err_bytes_no_sigpipe("$name  $environment  $target\n")?

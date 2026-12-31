@@ -4,7 +4,7 @@ test "compatibility reports the failing component and a local correction" {
     provide { std.sys.MemFs } {
         let app = Project { root: "/garden", workspace: "/garden", member: ".", name: "garden", entry: "garden.main", pin: "0.0.24" }
         for member in ["web", "server"] {
-            let path = "/garden/vendor/vamp_$member"
+            let path = "/garden/framework/vamp_$member"
             std.sys.Fs.make_dir_all(path)?
             std.sys.write_text("$path/package.blood", "Package {\n name: \"vamp_$member\"\n version: \"${vamp_web.version()}\"\n}\n")?
         }
@@ -19,13 +19,13 @@ test "compatibility reports the failing component and a local correction" {
         std.sys.write_text(path, record.replace("\"version\":1", "\"version\":8"))?
         assert (compatibility_issue(app) ?? fail invalid_manifest(path, "receipt")).code == "VAMP_COMPAT_RECEIPT"
         std.sys.write_text(path, record)?
-        let vendor = "vendor/vamp_server/package.blood"
+        let vendor = "framework/vamp_server/package.blood"
         std.sys.write_text("/garden/$vendor", "Package {\n name: \"vamp_server\"\n version: \"9.9.9\"\n}")?
         let issue = compatibility_issue(app) ?? fail invalid_manifest(path, "server")
         assert issue.code == "VAMP_COMPAT_LIBRARY" && issue.path == .Some(vendor) && issue.hint is .Some(_)
-        std.sys.Fs.remove_tree("/garden/vendor")?
+        std.sys.Fs.remove_tree("/garden/framework")?
         let missing = compatibility_issue(app) ?? fail invalid_manifest(path, "missing vendor")
-        assert missing.code == "VAMP_COMPAT_LIBRARY" && missing.path == .Some("vendor/vamp_web/package.blood")
+        assert missing.code == "VAMP_COMPAT_LIBRARY" && missing.path == .Some("framework/vamp_web/package.blood")
         app.pin = "0.0.23"
         assert (compatibility_issue(app) ?? fail invalid_manifest(path, "toolchain")).code == "VAMP_COMPAT_BLOOD"
         let help = render(immediate(["docs", "compatibility"]))

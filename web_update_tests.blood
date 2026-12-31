@@ -18,7 +18,7 @@ test "generated projects refresh Web and Server without applying unrelated chang
         for change in preview.body.data.changes {
             assert runtime_path(change.path) || change.path == UPGRADE_RECEIPT
         }
-        let file = "/garden/vendor/vamp_web/page.blood"
+        let file = "/garden/framework/vamp_web/page.blood"
         assert std.sys.Fs.read_text(file)? == "original\n"
         std.sys.write_text(file, "local edit")?
         let refused: Option<Reply> = try local_web_update(app, "/source/web", true)
@@ -30,9 +30,9 @@ test "generated projects refresh Web and Server without applying unrelated chang
 test "a static Web subset only replaces pinned files and refuses a missing or changed module" {
     provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
         let app = runtime_fixture()?
-        let path = "vendor/vamp_web/page.blood"
+        let path = "framework/vamp_web/page.blood"
         let files = Vec.new<WebModule>()
-        for leaf in ["vendor/vamp_web/package.blood", path.clone()] {
+        for leaf in ["framework/vamp_web/package.blood", path.clone()] {
             files.push(WebModule { path: leaf.clone(), sha256: upgrade_digest(std.sys.Fs.read_text("/garden/$leaf")?) })
         }
         let pin = WebLock { format: 1, files }
@@ -47,7 +47,7 @@ test "a static Web subset only replaces pinned files and refuses a missing or ch
         let changed: Option<Prepared> = try plan_web_modules(app, "/source/web")
         assert changed is .None
         std.sys.write_text("/garden/$path", "revised\n")?
-        pin.files[1].path = "vendor/vamp_web/../../config/private.blood"
+        pin.files[1].path = "framework/vamp_web/../../config/private.blood"
         std.sys.write_text("/garden/$WEB_LOCK", std.json.encode(pin))?
         let invalid: Option<Prepared> = try plan_web_modules(app, "/source/web")
         assert invalid is .None

@@ -8,7 +8,7 @@ test "db studio is discoverable and validates local targets before launching" {
     let plan = dispatch(["db", "studio", "--port", "5130", "--no-open", "--database", "tmp/a b.hcx", "--json"])
     let .Studio(options) = plan.action else { fail std.NotFound {} }
     assert plan.json && options.port == 5130 && options.no_open && options.database == .Some("tmp/a b.hcx")
-    for bad in ["tmp/development.sqlite3", "tmp/other.db", ".hcx", "hc://localhost:7", "hc://127.0.0.1:0",
+    for bad in ["storage/databases/development.sqlite3", "tmp/other.db", ".hcx", "hc://localhost:7", "hc://127.0.0.1:0",
                 "hc://127.0.0.1:9/schema", "hc://192.0.2.4:4949", "postgres://user:private@localhost/db"] {
         let refused = immediate(["db", "studio", "--database", bad.clone(), "--json"])
         assert exit_code(refused.status) == 2 && refused.body.errors[0].code == "VAMP_DATABASE_PATH"
@@ -26,8 +26,8 @@ test "studio runs offline from a plain directory with an isolated development pa
         let options = cli.parse<StudioOptions>([])?
         let cmd = studio_process("/new project", options, "/tools/hc_studio")?
         assert cmd.cwd == "/new project" && cmd.program == "/tools/hc_studio" && cmd.timeout_ns == 0
-        assert cmd.args == ["--database", "/new project/tmp/development.hcx", "--project", "new project", "--port", "0"]
-        assert std.sys.Fs.list("/new project/tmp")?.is_empty()
+        assert cmd.args == ["--database", "/new project/storage/databases/development.hcx", "--project", "new project", "--port", "0"]
+        assert std.sys.Fs.list("/new project/storage/databases")?.is_empty()
         let env = cmd.env ?? []
         assert env.contains("WAYLAND_DISPLAY=wayland-1") && !env.contains("VAMP_SECRET_PRIVATE=sentinel")
         std.sys.Env.Test.set("VAMP_HC_STUDIO", "./hc_studio")
@@ -64,9 +64,9 @@ test "studio rejects symbolic links and directories as data files" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/folder.hcx")?
         std.sys.Fs.make_dir_all("/elsewhere")?
-        std.sys.Fs.symlink("/elsewhere", "/app/tmp")?
+        std.sys.Fs.symlink("/elsewhere", "/app/storage")?
         std.sys.Fs.symlink("/elsewhere/dev.hcx", "/app/link.hcx")?
-        for path in ["tmp/development.hcx", "link.hcx", "folder.hcx"] {
+        for path in ["storage/databases/development.hcx", "link.hcx", "folder.hcx"] {
             let invalid: Option<str> = try studio_target("/app", .Some(path.clone()))
             assert invalid is .None
         }

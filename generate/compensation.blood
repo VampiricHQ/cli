@@ -61,9 +61,9 @@ priv fn read_inverse(path: str, text: str, requested: u64) -> IndexInverse fails
 }
 
 priv fn prepare_compensation(root: str, app: str, version: u64) -> Compensation needs { std.sys.Fs } fails { Diagnostic } {
-    let registry = "db/migrations.blood"
+    let registry = "database/migrations.blood"
     let number = migration_digits(version)
-    let source = "db/compensations/$number.json"
+    let source = "database/compensations/$number.json"
     let declaration = snapshot(root, [source.clone()])?
     let text = original(declaration, source)? ?? fail plan_problem(source, "Add a reviewed index inverse first")
     let spec = read_inverse(source, text, version)?
@@ -71,9 +71,9 @@ priv fn prepare_compensation(root: str, app: str, version: u64) -> Compensation 
     let next = version + 1
     let digits = migration_digits(next)
     let suffix = spec.inverse
-    let target = "db/migrate/${digits}_$suffix.blood"
+    let target = "database/changes/${digits}_$suffix.blood"
     let paths: Vec<str> = [source.clone(), registry.clone(), target.clone()]
-    for file in declaration.migrations { paths.push("db/migrate/$file") }
+    for file in declaration.migrations { paths.push("database/changes/$file") }
     let state = snapshot(root, paths)?
     if state.migrations != declaration.migrations || original(state, source)? != .Some(text) {
         fail plan_problem(source, "The declaration or migration list changed. Preview again")

@@ -37,7 +37,7 @@ test "an association resolves its existing migration and typed parent before pla
         for change in association_plan(args).body.data.changes { assert change.operation == "unchanged" }
         assert std.sys.Fs.read_text("/project/app/data/post.blood")? == original
         let source = std.sys.Fs.read_text("/project/app/data/comment.blood")?
-        let migration = std.sys.Fs.read_text("/project/db/migrate/002_create_comments.blood")?
+        let migration = std.sys.Fs.read_text("/project/database/changes/002_create_comments.blood")?
         assert migration.contains(r#"REFERENCES \"posts\"(id) ON DELETE RESTRICT"#)
         assert migration.contains("CREATE INDEX") && migration.contains("post_id")
         assert source.contains("post_id: i64") && !source.contains("input.post_id")
@@ -60,7 +60,7 @@ test "irregular plurals, unique foreign keys and join pair indexes resolve witho
         assert association_plan(["Person", "--plural", "people", "name:str"]).body.ok
         assert association_plan(["Tag", "name:str"]).body.ok
         assert association_plan(["Profile", "person:references:unique"]).body.ok
-        let profile = std.sys.Fs.read_text("/project/db/migrate/003_create_profiles.blood")?
+        let profile = std.sys.Fs.read_text("/project/database/changes/003_create_profiles.blood")?
         assert !std.sys.Fs.read_text("/project/app/actions/profiles.blood")?.contains("rows[0].clone()")
         assert profile.contains("UNIQUE") && profile.contains(r#"REFERENCES \"people\"(id)"#)
         let model = std.sys.Fs.read_text("/project/app/data/profile.blood")?
@@ -68,7 +68,7 @@ test "irregular plurals, unique foreign keys and join pair indexes resolve witho
         assert model.contains("fn person_has_profile(") && !model.contains("fn person_profiles(")
         assert model.contains("visible_people_scope(.None)")
         assert association_plan(["Tagging", "person:references:join", "tag:references:join"]).body.ok
-        let pair = std.sys.Fs.read_text("/project/db/migrate/004_create_taggings.blood")?
+        let pair = std.sys.Fs.read_text("/project/database/changes/004_create_taggings.blood")?
         assert pair.contains(r#"UNIQUE (\"person_id\", \"tag_id\")"#)
         let join = std.sys.Fs.read_text("/project/app/data/tagging.blood")?
         assert join.contains("fn person_taggings(") && join.contains("fn tag_taggings(")
@@ -81,7 +81,7 @@ test "association fixtures use explicit parent authorization and ordinary inputs
         component_root()?
         assert association_plan(["Post", "title:str"]).body.ok
         assert association_plan(["Comment", "post:references", "body:str"]).body.ok
-        let fixture = std.sys.Fs.read_text("/project/test/fixtures/comments_tests.blood")?
+        let fixture = std.sys.Fs.read_text("/project/test/sample_data/comments_tests.blood")?
         assert fixture.contains("create_comment(") && !fixture.contains("post_id:")
         let tests = std.sys.Fs.read_text("/project/test/comments_tests.blood")?
         assert tests.contains("sql.QueryBudget(2)") && tests.contains("posts_with_comments(")
@@ -99,11 +99,11 @@ test "a parent edit after planning invalidates a child generation without touchi
         let ctx = context_for("/project", "generate resource", resource)?
         let batch = Batch { name: "generate resource", resource: resource.clone(), proposals: resource_files(resource, ctx), migration: .Some(2) }
         let work = prepare("/project", batch)?
-        let before = std.sys.Fs.read_text("/project/db/migrations.blood")?
+        let before = std.sys.Fs.read_text("/project/database/migrations.blood")?
         std.sys.write_text("/project/app/data/post.blood", "namespace blog\n")?
         assert (try apply_plan("/project", work)) is .Err(_)
         assert !std.sys.Fs.exists("/project/app/data/comment.blood")?
-        assert std.sys.Fs.read_text("/project/db/migrations.blood")? == before
+        assert std.sys.Fs.read_text("/project/database/migrations.blood")? == before
     }
 }
 

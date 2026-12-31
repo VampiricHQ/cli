@@ -1,7 +1,7 @@
 namespace vamp
 
 priv fn sample_fixture(name: str, parents: Vec<str> = []) -> vamp_web.FixtureInfo {
-    vamp_web.FixtureInfo { label: name.clone(), depends: parents.clone(), origin: "test/fixtures/${name}s_tests.blood" }
+    vamp_web.FixtureInfo { label: name.clone(), depends: parents.clone(), origin: "test/sample_data/${name}s_tests.blood" }
 }
 
 test "fixture labels resolve in dependency order and report only the failing source" {
@@ -16,29 +16,30 @@ test "fixture labels resolve in dependency order and report only the failing sou
     assert (try vamp_web.fixture_order([post.clone(), sample_fixture("bad", ["post", "post"])])) is .Err(_)
     let a = sample_fixture("post", ["comment"])
     let cycle = try vamp_web.fixture_order([a, comment.clone()])
-    assert cycle is .Err(issue) && issue.origin == "test/fixtures/posts_tests.blood"
+    assert cycle is .Err(issue) && issue.origin == "test/sample_data/posts_tests.blood"
     assert (try vamp_web.fixture_order([sample_fixture("post", ["post"])])) is .Err(_)
     assert (try vamp_web.fixture_order([sample_fixture("../bad")])) is .Err(_)
 }
 
 test "a failed fixture load names its origin in human-readable output too" {
-    let text = render(fixture_error("test/fixtures/posts_tests.blood"))
-    assert text.contains("test/fixtures/posts_tests.blood") && text.contains("VAMP_FIXTURE")
-    assert render(fixture_error("test/fixtures/registry_tests.blood")).contains("registry_tests.blood")
+    let text = render(fixture_error("test/sample_data/posts_tests.blood"))
+    assert text.contains("test/sample_data/posts_tests.blood") && text.contains("VAMP_FIXTURE")
+    assert render(fixture_error("test/sample_data/registry_tests.blood")).contains("registry_tests.blood")
 }
 
 test "fixture storage rejects aliases, existing contents and caller-selected databases" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/news/tmp/private")?
-        std.sys.write_text("/news/tmp/development.sqlite3", "untouched")?
+        std.sys.Fs.make_dir_all("/news/storage/databases")?
+        std.sys.write_text("/news/storage/databases/development.sqlite3", "untouched")?
         assert vamp_web.fixture_directory("/news", "/news/tmp/private")
         assert !vamp_web.fixture_directory("/news", "/news/tmp")
-        assert !vamp_web.fixture_directory("/news", "/news/tmp/development.sqlite3")
+        assert !vamp_web.fixture_directory("/news", "/news/storage/databases/development.sqlite3")
         std.sys.Fs.symlink("/news/tmp/private", "/news/tmp/alias")?
         assert !vamp_web.fixture_directory("/news", "/news/tmp/alias")
-        std.sys.Fs.symlink("/news/tmp/development.sqlite3", "/news/tmp/private/fixtures.sqlite3")?
+        std.sys.Fs.symlink("/news/storage/databases/development.sqlite3", "/news/tmp/private/fixtures.sqlite3")?
         assert !vamp_web.fixture_directory("/news", "/news/tmp/private")
-        assert std.sys.Fs.read_text("/news/tmp/development.sqlite3")? == "untouched"
+        assert std.sys.Fs.read_text("/news/storage/databases/development.sqlite3")? == "untouched"
     }
 }
 
@@ -51,8 +52,8 @@ test "fixture load accepts no database overrides or payload and hides child outp
     let ok = fixture_result(r#"{"labels":["post","comment"]}"#)
     assert ok.body.ok && ok.body.data.count == .Some(2) && ok.body.data.labels == ["post", "comment"]
     assert !fixture_result(r#"{"labels":["post","post"]}"#).body.ok
-    let broken = fixture_result(r#"{"labels":[],"failed":"test/fixtures/comments_tests.blood"}"#)
-    assert !broken.body.ok && broken.body.errors[0].path == .Some("test/fixtures/comments_tests.blood")
+    let broken = fixture_result(r#"{"labels":[],"failed":"test/sample_data/comments_tests.blood"}"#)
+    assert !broken.body.ok && broken.body.errors[0].path == .Some("test/sample_data/comments_tests.blood")
     assert !render(fixture_result("sample private payload")).contains("private")
 }
 
@@ -61,7 +62,7 @@ test "typed fixture registration reuses the seeded parent and is removed by dest
         component_root()?
         assert association_plan(["Post", "title:str"]).body.ok
         assert association_plan(["Comment", "post:references", "body:str"]).body.ok
-        let path = "/project/test/fixtures/registry_tests.blood"
+        let path = "/project/test/sample_data/registry_tests.blood"
         let registry = std.sys.Fs.read_text(path)?
         assert registry.contains("depends: [\"post\"]") && registry.contains("create_comment_with_events(comment_input()")
         assert !registry.contains("post_fixture()")

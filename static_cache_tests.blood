@@ -16,18 +16,19 @@ test "static release exporters spend optimization time only when reusable" {
 test "frozen exporter inputs follow local code and locks but always leave publication data to the renderer" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/site/config")?
-        std.sys.Fs.make_dir_all("/site/vendor/vamp_web")?
+        std.sys.Fs.make_dir_all("/site/framework/vamp_web")?
+        std.sys.Fs.make_dir_all("/site/storage/databases")?
         std.sys.Fs.make_dir_all("/site/tmp")?
         std.sys.Fs.make_dir_all("/site/dist")?
         std.sys.write_text("/site/config/static.blood", "aaa")?
         std.sys.write_text("/site/package.lock", "locked")?
-        std.sys.write_text("/site/vendor/vamp_web/view.blood", "a")?
+        std.sys.write_text("/site/framework/vamp_web/view.blood", "a")?
         let key = exporter_inputs("/site")?
-        for file in ["tmp/development.hcx", "dist/index.html", "stories.json", "logo.png"] {
+        for file in ["storage/databases/development.hcx", "dist/index.html", "stories.json", "logo.png"] {
             std.sys.write_text("/site/$file", "updated")?
         }
         assert exporter_inputs("/site")? == key
-        for file in ["config/static.blood", "package.lock", "vendor/vamp_web/view.blood"] {
+        for file in ["config/static.blood", "package.lock", "framework/vamp_web/view.blood"] {
             let path = "/site/$file"
             let original = std.sys.Fs.read_text(path)?
             std.sys.write_text(path, "bbb")?

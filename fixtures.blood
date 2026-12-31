@@ -1,6 +1,6 @@
 namespace vamp
 
-priv const FIXTURE_REGISTRY: str = "test/fixtures/registry_tests.blood"
+priv const FIXTURE_REGISTRY: str = "test/sample_data/registry_tests.blood"
 
 priv fn fixture_command() -> Command {
     Command { handler: .Database, info: CommandInfo {
@@ -22,7 +22,7 @@ priv fn fixture_result(text: str) -> Reply {
     let report = std.json.decode<vamp_web.FixtureReport>(text) ?? return fixture_error(FIXTURE_REGISTRY)
     if !report.failed.is_empty() {
         let origin = report.failed
-        if !safe_relative(origin) || !origin.starts_with("test/fixtures/") || !origin.ends_with("_tests.blood") ||
+        if !safe_relative(origin) || !origin.starts_with("test/sample_data/") || !origin.ends_with("_tests.blood") ||
             origin.split("/").len() != 3 { return fixture_error(FIXTURE_REGISTRY) }
         return fixture_error(origin)
     }

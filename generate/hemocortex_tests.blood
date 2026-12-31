@@ -9,7 +9,7 @@ test "API provider reuses database workers and commands without the HTML startup
     install_database_provider("ledger", mut api)?
     install_database_provider("ledger", mut full)?
     let shared: Vec<str> = ["config/database.blood", "config/workers.blood", "config/jobs.blood",
-                           "config/tasks.blood", "db/migrations.blood", "test/provider_tests.blood"]
+                           "config/tasks.blood", "database/migrations.blood", "test/provider_tests.blood"]
     let paths: Vec<str> = []
     for file in api {
         assert !paths.contains(file.path)

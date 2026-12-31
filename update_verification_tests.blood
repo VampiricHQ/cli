@@ -80,9 +80,9 @@ test "frozen staging verifies the static exporter and keeps generated output out
         assert std.sys.Fs.read_text("/garden/package.lock")? == "existing sql.pg lock"
         assert std.sys.Fs.read_text("/garden/package.blood")? == manifest
         assert std.sys.Fs.exists("/garden/$UPGRADE_TEST")?
-        assert std.sys.Fs.read_text("/garden/vendor/vamp_web/page.blood")? == "revised\n"
-        assert std.sys.Fs.read_text("/garden/vendor/local_plugin/entry.blood")? == "plugin"
-        assert !std.sys.Fs.exists("/garden/vendor/vamp_server/retired.blood")?
+        assert std.sys.Fs.read_text("/garden/framework/vamp_web/page.blood")? == "revised\n"
+        assert std.sys.Fs.read_text("/garden/framework/local_plugin/entry.blood")? == "plugin"
+        assert !std.sys.Fs.exists("/garden/framework/vamp_server/retired.blood")?
         assert refresh_preview(app)?.plan.edits.is_empty()
         assert !std.sys.Fs.exists("/garden/dist")?
         assert !std.sys.Fs.exists("/garden/.vamp-apply")?

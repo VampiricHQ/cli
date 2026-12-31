@@ -168,8 +168,8 @@ test "setup never overwrites app work or changes the pin on an existing dependen
     provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
         let app = previous_app(false)?
         let options = AddOptions { name: "permissions", dry_run: true }
-        let path = "/garden/app/policies/vamp_permissions.blood"
-        std.sys.Fs.make_dir_all("/garden/app/policies")?
+        let path = "/garden/app/permissions/vamp_permissions.blood"
+        std.sys.Fs.make_dir_all("/garden/app/permissions")?
         std.sys.write_text(path, "mine")?
         assert !add_to(app, options).body.ok
         assert std.sys.Fs.read_text(path)? == "mine"

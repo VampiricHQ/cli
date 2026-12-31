@@ -18,10 +18,10 @@ priv fn plan_web_modules(app: Project, local: str) -> Prepared needs { std.sys.F
     let record = std.json.decode<WebLock>(original_lock) ?? fail bad
     if record.format != 1 || record.files.is_empty() { fail bad }
     let paths: Vec<str> = [WEB_LOCK, "workspace.blood", "package.lock", "package.blood"]
-    let manifest = "vendor/vamp_web/package.blood"
+    let manifest = "framework/vamp_web/package.blood"
     for module in record.files {
         let path = module.path
-        if !safe_relative(path) || !path.starts_with("vendor/vamp_web/") ||
+        if !safe_relative(path) || !path.starts_with("framework/vamp_web/") ||
            !path.ends_with(".blood") || path.ends_with("_tests.blood") || paths.contains(path) { fail bad }
         paths.push(path.clone())
     }
@@ -41,7 +41,7 @@ priv fn plan_web_modules(app: Project, local: str) -> Prepared needs { std.sys.F
         let conflict = plan_problem(path, "Missing or modified Web module. Reconcile local changes before updating")
         let current = original(state, path)? ?? fail conflict
         if upgrade_digest(current) != record.files[i].sha256 { fail conflict }
-        let relative = path.strip_prefix("vendor/vamp_web/") ?? fail bad
+        let relative = path.strip_prefix("framework/vamp_web/") ?? fail bad
         let next = if path == manifest {
             // Subset manifests retain their own capabilities and dependency list.
             let updated = current.replace("version: \"$installed\"", "version: \"$target\"")
@@ -76,7 +76,7 @@ priv fn verify_web_update(app: Project, work: Prepared)
     let staged = locate_project(temp.path())?
     let result = run_blood(staged, ["check", "--frozen"])?
     if result.status != 0 || !adapt_report(staged, "check", result).body.ok {
-        fail plan_problem("vendor", "Candidate failed blood check --frozen. Review package compatibility and dependency pins")
+        fail plan_problem("framework", "Candidate failed blood check --frozen. Review package compatibility and dependency pins")
     }
     let current = Vec.new<ReleaseFile>()
     upgrade_inputs(app.root, "", mut current)?

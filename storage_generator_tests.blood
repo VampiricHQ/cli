@@ -27,9 +27,9 @@ test "storage installs a private route and one shared queue in a fresh app or af
             std.r#test.assert_eq(render(rerun), rerun.body.ok, true)
             for row in rerun.body.data.changes { assert row.operation == "unchanged" }
             assert generate_job("PublishPost", false).body.ok
-            let registry = std.sys.Fs.read_text("/project/db/migrations.blood")?
+            let registry = std.sys.Fs.read_text("/project/database/migrations.blood")?
             assert registry.count("create_vamp_jobs") == 1 && registry.count("create_vamp_storage") == 1
-            assert std.sys.Fs.exists("/project/db/migrate/002_create_vamp_storage.blood")?
+            assert std.sys.Fs.exists("/project/database/changes/002_create_vamp_storage.blood")?
             assert std.sys.Fs.read_text("/project/config/jobs.blood")?.contains("run_blob_purge(lease, data)")
             let batch = registered_batch("/project", "blog", .{ kind: "storage", record: "Blob" })?
             if !prior { assert (try inverse_batch("/project", batch)) is .Err(_) }
@@ -45,7 +45,7 @@ test "a fresh unmodified storage installer may remove both pending migrations" {
         let inverse = inverse_batch("/project", batch)?
         apply_plan("/project", inverse)?
         assert !std.sys.Fs.exists("/project/config/storage.blood")?
-        assert !std.sys.Fs.exists("/project/db/migrate/001_create_vamp_jobs.blood")?
-        assert !std.sys.Fs.exists("/project/db/migrate/002_create_vamp_storage.blood")?
+        assert !std.sys.Fs.exists("/project/database/changes/001_create_vamp_jobs.blood")?
+        assert !std.sys.Fs.exists("/project/database/changes/002_create_vamp_storage.blood")?
     }
 }

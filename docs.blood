@@ -37,10 +37,10 @@ priv fn recipes() -> Vec<Recipe> {
     let needs_browser = std.text.join(behavior_capabilities(), ", ")
     let result: Vec<Recipe> = [
         Recipe { name: "rails", command: "new",
-            summary: "Follow GET /posts from config/routes.blood through config/routes/posts.blood to app/actions/posts.blood. The controller handles HTML and JSON. Keep visibility in app/data/post.blood and render HTML in app/pages/posts.blood. Add migrations under db/migrate/ and run vamp test test/posts_tests.blood.",
+            summary: "Follow GET /posts from config/routes.blood through config/routes/posts.blood to app/actions/posts.blood. The controller handles HTML and JSON. Keep visibility in app/data/post.blood and render HTML in app/pages/posts.blood. Add migrations under database/changes/ and run vamp test test/posts_tests.blood.",
             example: "vamp context Post", related: ["vamp docs scaffold", "vamp docs generate controller", "vamp docs extensions"] },
         Recipe { name: "interactivity", command: "generate behavior",
-            summary: "Add a hint to a scaffold editor. Bind the rule in app/behaviors/title_feedback.blood. The host needs $needs_browser. Without it the HTML form still submits. If a target changes, restore the editor_behavior binding and matching text field in app/pages/posts.blood, then run vamp check.",
+            summary: "Add a hint to a scaffold editor. Bind the rule in app/interactions/title_feedback.blood. The host needs $needs_browser. Without it the HTML form still submits. If a target changes, restore the editor_behavior binding and matching text field in app/pages/posts.blood, then run vamp check.",
             example: "vamp generate behavior TitleFeedback --resource Post --dry-run --json",
             related: ["vamp context Post --explain", "vamp test test/title_feedback_tests.blood"] },
         Recipe { name: "engines", command: "generate engine",
@@ -65,7 +65,7 @@ priv fn recipes() -> Vec<Recipe> {
         Recipe { name: "change-field", command: "generate field",
             summary: "Preview one new defaulted column. Expect a migration, registration and receipt. Review app_edits before changing app/data/post.blood. If a rename caused VAMP_STALE_FIELD, locate references and write a preserving migration.",
             example: "vamp generate field Post summary:str=Pending --dry-run --json",
-            related: ["vamp context Post --field title", "db/migrations.blood", "vamp docs schema"] },
+            related: ["vamp context Post --field title", "database/migrations.blood", "vamp docs schema"] },
         Recipe { name: "visibility", command: "context",
             summary: "Keep visible_posts_scope in app/data/post.blood shared. A draft must be absent from the list and return 404 by ID. If VAMP_REQUEST_STATUS persists, test both routes before editing app/actions/posts.blood.",
             example: "vamp context Post --json", related: ["vamp test test/posts_tests.blood", "vamp docs reader"] },
@@ -100,7 +100,7 @@ priv fn recipes() -> Vec<Recipe> {
             example: "vamp test test/posts_tests.blood", related: ["visible_posts", "vamp docs reader"] },
         Recipe { name: "schema", command: "db verify",
             summary: "Compare SQLite with a clean replay. Keep previous migrations and commit the verified schema dump.",
-            example: "vamp db verify --json", related: ["db/schema.json", "vamp docs db schema dump", "vamp docs db schema load"] },
+            example: "vamp db verify --json", related: ["database/schema.json", "vamp docs db schema dump", "vamp docs db schema load"] },
     ]
     let names: Vec<str> = []
     for item in extension_catalog() {
@@ -126,7 +126,7 @@ priv fn doc_index(commands: Vec<CommandInfo>, extra: Vec<Recipe>) -> Vec<DocTopi
         let example = command.examples.get(0) ?? "vamp help $path"
         let page = DocTopic { name: path.clone(), version: version.clone(), summary: command.description.clone(), example }
         if path == "db studio" {
-            page.summary = "Vampiric Studio comes with the complete Vamp bundle. Run ./bin/vamp install once after extraction. Open the example's development database or tmp/development.hcx. Use --database FILE.hcx or attach to a running server with --database hc://127.0.0.1:PORT. Keep the private browser link and both ports on your machine. Press Ctrl+C to stop Studio."
+            page.summary = "Vampiric Studio comes with the complete Vamp bundle. Run ./bin/vamp install once after extraction. Open the example's development database or storage/databases/development.hcx. Use --database FILE.hcx or attach to a running server with --database hc://127.0.0.1:PORT. Keep the private browser link and both ports on your machine. Press Ctrl+C to stop Studio."
             page.related = ["vamp help db studio", "vamp docs hemocortex", "vamp docs db prepare"]
         }
         if path == "generate channel" {

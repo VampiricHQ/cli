@@ -42,7 +42,7 @@ test "mailers and record jobs compose one shared queue regardless of installatio
             let again = generate_mailer("Digest", false)
             assert again.body.ok
             for edit in again.body.data.changes { assert edit.operation == "unchanged" }
-            assert std.sys.Fs.read_text("/project/db/migrations.blood")?.count("create_vamp_jobs") == 1
+            assert std.sys.Fs.read_text("/project/database/migrations.blood")?.count("create_vamp_jobs") == 1
             let kind = if mail_first { "mailer" } else { "job" }
             let record = if mail_first { "Digest" } else { "ArchivePost" }
             let owner = registered_batch("/project", "blog", .{ kind, record })?

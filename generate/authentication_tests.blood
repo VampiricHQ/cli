@@ -21,8 +21,8 @@ test "authentication has a single no-argument plan, one receipt and test-only pr
         assert !std.sys.Fs.exists("/project/app/actions/sessions.blood")?
         let applied = auth_generate(false)
         assert applied.body.ok && preview.body.data.changes == applied.body.data.changes
-        for path in ["app/data/identity.blood", "app/policies/private.blood", "app/actions/sessions.blood",
-                     "app/pages/sessions.blood", "config/routes/sessions.blood", "db/migrate/001_create_identities.blood",
+        for path in ["app/data/identity.blood", "app/permissions/private.blood", "app/actions/sessions.blood",
+                     "app/pages/sessions.blood", "config/routes/sessions.blood", "database/changes/001_create_identities.blood",
                      "test/sessions_tests.blood", ".vamp/generators/authentication-identity.json"] {
             assert std.sys.Fs.exists("/project/$path")?
             let text = std.sys.Fs.read_text("/project/$path")?

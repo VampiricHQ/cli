@@ -19,7 +19,7 @@ priv fn authentication_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Prop
         content: "        if resource == \"Identity\" { return sessions_handle(req, action, config) }" })
     for file in [
         ("app/data/identity.blood", AUTH_MODEL),
-        ("app/policies/private.blood", AUTH_POLICY),
+        ("app/permissions/private.blood", AUTH_POLICY),
         ("app/actions/sessions.blood", AUTH_CONTROLLER),
         ("app/pages/sessions.blood", AUTH_FORM),
         ("config/routes/sessions.blood", AUTH_ROUTES),

@@ -10,7 +10,7 @@ test "cascade is an explicit per-link choice in both migrations and the generato
         std.r#test.assert_eq(render(preview), preview.body.ok, true)
         let applied = association_plan(args)
         assert applied.body.data == preview.body.data
-        let ddl = std.sys.Fs.read_text("/project/db/migrate/003_create_taggings.blood")?
+        let ddl = std.sys.Fs.read_text("/project/database/changes/003_create_taggings.blood")?
         assert ddl.count(r#"REFERENCES \"posts\"(id) ON DELETE CASCADE"#) == 2
         assert ddl.count(r#"REFERENCES \"tags\"(id) ON DELETE RESTRICT"#) == 2
         assert association_plan(args).body.ok

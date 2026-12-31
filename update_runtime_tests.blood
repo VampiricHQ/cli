@@ -12,7 +12,7 @@ priv fn runtime_fixture(template_one: bool = false, web: str = "0.0.0", server: 
     let record = std.json.decode<SourceVersion>(manifest_text(path)?) ?? fail plan_problem(path, "fixture")
     for name in ["web", "server"] {
         let member = "vamp_$name"
-        let target = "vendor/$member/package.blood"
+        let target = "framework/$member/package.blood"
         let installed = if name == "web" { fixture_runtime_manifest(member, web) } else { fixture_runtime_manifest(member, server) }
         std.sys.write_text("/garden/$target", installed)?
         let index = original_owner(record, target)?
@@ -25,7 +25,7 @@ priv fn runtime_fixture(template_one: bool = false, web: str = "0.0.0", server: 
         std.sys.write_text("/source/$name/tmp_tests.blood", "not runtime")?
         std.sys.write_text("/source/$name/.env", "ignored")?
     }
-    for item in ["vendor/vamp_web/page.blood", "vendor/vamp_server/retired.blood"] {
+    for item in ["framework/vamp_web/page.blood", "framework/vamp_server/retired.blood"] {
         let text = "original\n"
         std.sys.write_text("/garden/$item", text)?
         record.outputs.push(OutputDigest { path: item.clone(), key: .None, digest: upgrade_digest(text) })
@@ -34,8 +34,10 @@ priv fn runtime_fixture(template_one: bool = false, web: str = "0.0.0", server: 
     std.sys.write_text("/source/web/page.blood", "revised\n")?
     std.sys.Fs.make_dir_all("/source/server/requests")?
     std.sys.write_text("/source/server/requests/reader.blood", "added\n")?
-    std.sys.Fs.make_dir_all("/garden/vendor/local_plugin")?
-    std.sys.write_text("/garden/vendor/local_plugin/entry.blood", "plugin")?
+    std.sys.Fs.make_dir_all("/garden/framework/local_plugin")?
+    std.sys.write_text("/garden/framework/local_plugin/entry.blood", "plugin")?
+    std.sys.Fs.make_dir_all("/garden/vendor/syntax")?
+    std.sys.write_text("/garden/vendor/syntax/highlight.blood", "other library")?
     std.sys.write_text("/garden/AGENTS.md", "Team guide\n")?
     let app_manifest = manifest_text("/garden/package.blood")?
     std.sys.write_text("/garden/package.lock", "pinned extension resolution\n")?
@@ -67,25 +69,27 @@ test "runtime refresh combines a template transition, replaces adds and deletes 
                 seen.push(edit.change.path.clone())
             }
             assert seen.contains("config/boot.blood") == old_template
-            assert seen.contains("vendor/vamp_web/page.blood")
-            assert seen.contains("vendor/vamp_server/requests/reader.blood")
-            assert seen.contains("vendor/vamp_server/retired.blood")
+            assert seen.contains("framework/vamp_web/page.blood")
+            assert seen.contains("framework/vamp_server/requests/reader.blood")
+            assert seen.contains("framework/vamp_server/retired.blood")
             assert !seen.contains("AGENTS.md") && !seen.contains("package.blood")
             assert !std.json.encode(preview.body).contains("/source")
             std.sys.Fs.create_dir("/candidate")?
             copy_upgrade(app, "/candidate", work, upgrade_listing(app.root)?)?
-            assert std.sys.Fs.read_text("/candidate/vendor/vamp_web/page.blood")? == "revised\n"
+            assert std.sys.Fs.read_text("/candidate/framework/vamp_web/page.blood")? == "revised\n"
+            assert std.sys.Fs.read_text("/candidate/vendor/syntax/highlight.blood")? == "other library"
             assert std.sys.Fs.read_text("/candidate/package.lock")? == lock
-            assert std.sys.Fs.read_text("/garden/vendor/vamp_web/page.blood")? == "original\n"
+            assert std.sys.Fs.read_text("/garden/framework/vamp_web/page.blood")? == "original\n"
             apply_plan(app.root, work)?
-            assert std.sys.Fs.read_text("/garden/vendor/vamp_web/page.blood")? == "revised\n"
-            assert std.sys.Fs.read_text("/garden/vendor/vamp_server/requests/reader.blood")? == "added\n"
-            assert !std.sys.Fs.exists("/garden/vendor/vamp_server/retired.blood")?
-            assert !std.sys.Fs.exists("/garden/vendor/vamp_server/test")?
-            assert !std.sys.Fs.exists("/garden/vendor/vamp_web/tmp_tests.blood")?
-            assert !std.sys.Fs.exists("/garden/vendor/vamp_web/.env")?
-            assert !std.sys.Fs.read_text("/garden/vendor/vamp_web/package.blood")?.contains("test_caps")
-            assert std.sys.Fs.read_text("/garden/vendor/local_plugin/entry.blood")? == "plugin"
+            assert std.sys.Fs.read_text("/garden/framework/vamp_web/page.blood")? == "revised\n"
+            assert std.sys.Fs.read_text("/garden/framework/vamp_server/requests/reader.blood")? == "added\n"
+            assert !std.sys.Fs.exists("/garden/framework/vamp_server/retired.blood")?
+            assert !std.sys.Fs.exists("/garden/framework/vamp_server/test")?
+            assert !std.sys.Fs.exists("/garden/framework/vamp_web/tmp_tests.blood")?
+            assert !std.sys.Fs.exists("/garden/framework/vamp_web/.env")?
+            assert !std.sys.Fs.read_text("/garden/framework/vamp_web/package.blood")?.contains("test_caps")
+            assert std.sys.Fs.read_text("/garden/framework/local_plugin/entry.blood")? == "plugin"
+            assert std.sys.Fs.read_text("/garden/vendor/syntax/highlight.blood")? == "other library"
             assert std.sys.Fs.read_text("/garden/AGENTS.md")? == "Team guide\n"
             assert std.sys.Fs.read_text("/garden/package.lock")? == lock
             assert std.sys.Fs.read_text("/garden/package.blood")? == manifest
@@ -126,15 +130,15 @@ test "runtime refresh refuses missing, customized and untracked vendor content, 
     for kind in ["edit", "delete", "untracked", "incoming", "linked", "source-link"] {
         provide { std.sys.MemFs } {
             let app = runtime_fixture()?
-            let dir = "/garden/vendor/vamp_web"
+            let dir = "/garden/framework/vamp_web"
             let receipt = std.sys.Fs.read_text("/garden/$UPGRADE_RECEIPT")?
             match kind {
                 "edit" => std.sys.write_text("$dir/page.blood", "hand-edited")?,
-                "delete" => std.sys.Fs.remove("/garden/vendor/vamp_server/retired.blood")?,
+                "delete" => std.sys.Fs.remove("/garden/framework/vamp_server/retired.blood")?,
                 "untracked" => std.sys.write_text("$dir/local.txt", "keep me")?,
                 "incoming" => {
-                    std.sys.Fs.create_dir("/garden/vendor/vamp_server/requests")?
-                    std.sys.write_text("/garden/vendor/vamp_server/requests/reader.blood", "added\n")?
+                    std.sys.Fs.create_dir("/garden/framework/vamp_server/requests")?
+                    std.sys.write_text("/garden/framework/vamp_server/requests/reader.blood", "added\n")?
                 },
                 "linked" => std.sys.Fs.symlink("/garden/AGENTS.md", "$dir/alias.blood")?,
                 _ => std.sys.Fs.symlink("/garden/AGENTS.md", "/source/web/alias.blood")?,
@@ -151,10 +155,10 @@ test "runtime changes between planning and applying preserve all original owners
         let app = runtime_fixture()?
         let before = std.sys.Fs.read_text("/garden/$UPGRADE_RECEIPT")?
         let work = refresh_preview(app)?
-        std.sys.write_text("/garden/vendor/vamp_web/page.blood", "concurrent edit")?
+        std.sys.write_text("/garden/framework/vamp_web/page.blood", "concurrent edit")?
         assert (try apply_plan(app.root, work)) is .Err(_)
-        assert std.sys.Fs.read_text("/garden/vendor/vamp_web/page.blood")? == "concurrent edit"
-        assert std.sys.Fs.read_text("/garden/vendor/vamp_server/retired.blood")? == "original\n"
+        assert std.sys.Fs.read_text("/garden/framework/vamp_web/page.blood")? == "concurrent edit"
+        assert std.sys.Fs.read_text("/garden/framework/vamp_server/retired.blood")? == "original\n"
         assert std.sys.Fs.read_text("/garden/$UPGRADE_RECEIPT")? == before
     }
 }

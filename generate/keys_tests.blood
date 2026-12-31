@@ -28,12 +28,12 @@ test "the composite resource generator preserves both keys in the typed model, f
         assert !std.sys.Fs.exists("/project/app")?
         assert association_plan(args).body.ok
         assert association_plan(args).body.ok
-        let ddl = std.sys.Fs.read_text("/project/db/migrate/001_create_memberships.blood")?
+        let ddl = std.sys.Fs.read_text("/project/database/changes/001_create_memberships.blood")?
         assert ddl.contains(r#"PRIMARY KEY (\"tenant_id\", \"user_id\")"#) && !ddl.contains("id INTEGER PRIMARY KEY")
         let model = std.sys.Fs.read_text("/project/app/data/membership.blood")?
         assert model.contains("struct MembershipKey") && model.contains("Option<MembershipKey>")
         assert !model.contains("WHERE id =") && !model.contains("input.tenant_id")
-        assert std.sys.Fs.read_text("/project/test/fixtures/memberships_tests.blood")?.contains("key: MembershipKey")
+        assert std.sys.Fs.read_text("/project/test/sample_data/memberships_tests.blood")?.contains("key: MembershipKey")
         let batch = registered_batch("/project", "blog", DestroyRequest { kind: "resource", record: "Membership", dry_run: true })?
         assert batch.resource.key == ["tenant_id", "user_id"]
         assert !association_plan(["Membership", "tenant_id:i64", "user_id:i64", "--key", "user_id,tenant_id"]).body.ok
@@ -64,11 +64,11 @@ test "composite foreign keys require the entire ordered parent prefix, validated
         assert association_plan(args, true).body.ok
         assert association_plan(args).body.ok
         assert association_plan(args).body.ok
-        let ddl = std.sys.Fs.read_text("/project/db/migrate/002_create_assignments.blood")?
+        let ddl = std.sys.Fs.read_text("/project/database/changes/002_create_assignments.blood")?
         assert ddl.contains(r#"FOREIGN KEY (\"tenant_id\", \"user_id\") REFERENCES \"memberships\" (\"tenant_id\", \"user_id\")"#)
         // The child fixture reuses an existing parent row instead of
         // creating the same parent key a second time.
-        let child_fixture = std.sys.Fs.read_text("/project/test/fixtures/assignments_tests.blood")?
+        let child_fixture = std.sys.Fs.read_text("/project/test/sample_data/assignments_tests.blood")?
         assert child_fixture.contains("scoped_membership(MembershipKey { tenant_id: key.tenant_id, user_id: key.user_id, }, sql\"1 = 1\")")
         assert child_fixture.contains("sql.Error.NotFound => membership_fixture(MembershipKey { tenant_id: key.tenant_id, user_id: key.user_id, })?")
         let source = std.sys.Fs.read_text("/project/app/data/assignment.blood")?

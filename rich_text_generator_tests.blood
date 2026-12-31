@@ -21,14 +21,14 @@ test "rich fields are additive, observe private storage and never claim existing
         assert !std.sys.Fs.exists("/project/app/data/post_body.blood")?
         let apply = rich_install("body")
         assert preview.body.data == apply.body.data && apply.body.ok
-        assert std.sys.Fs.exists("/project/db/migrate/005_create_vamp_rich_text.blood")?
+        assert std.sys.Fs.exists("/project/database/changes/005_create_vamp_rich_text.blood")?
         assert std.sys.Fs.exists("/project/app/data/post_body.blood")?
         assert std.sys.Fs.exists("/project/app/helpers/post_body.blood")?
         assert std.sys.Fs.exists("/project/test/post_body_rich_text_tests.blood")?
         assert std.sys.Fs.read_text("/project/app/data/post.blood")? == model
         assert !add_column(["Post", "body:str=Pending"]).body.ok
         assert rich_install("summary").body.ok
-        assert std.sys.Fs.read_text("/project/db/migrations.blood")?.count("create_vamp_rich_text") == 1
+        assert std.sys.Fs.read_text("/project/database/migrations.blood")?.count("create_vamp_rich_text") == 1
         for field in ["body", "summary"] {
             let again = rich_install(field)
             std.r#test.assert_eq(render(again), again.body.ok, true)

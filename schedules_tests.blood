@@ -10,18 +10,18 @@ test "the schedule installer needs a registered job and shares a separate cursor
         std.sys.write_text("/project/config/schedules.blood",
             "namespace blog\n        // vamp:begin schedules\n        // vamp:end schedules\n")?
         assert !generate_schedule("PublishPost", false).body.ok
-        assert !std.sys.Fs.exists("/project/db/migrate")?
+        assert !std.sys.Fs.exists("/project/database/changes")?
         assert generate_job("PublishPost", false).body.ok
-        let queue = std.sys.Fs.read_text("/project/db/migrate/001_create_vamp_jobs.blood")?
+        let queue = std.sys.Fs.read_text("/project/database/changes/001_create_vamp_jobs.blood")?
         let preview = generate_schedule("PublishPost", true)
         std.r#test.assert_eq(render(preview), preview.body.ok, true)
-        assert !std.sys.Fs.exists("/project/db/migrate/002_create_vamp_schedules.blood")?
+        assert !std.sys.Fs.exists("/project/database/changes/002_create_vamp_schedules.blood")?
         assert generate_schedule("PublishPost", false).body.data == preview.body.data
-        assert std.sys.Fs.exists("/project/db/migrate/002_create_vamp_schedules.blood")?
+        assert std.sys.Fs.exists("/project/database/changes/002_create_vamp_schedules.blood")?
         assert generate_job("ArchivePost", false).body.ok
         assert generate_schedule("ArchivePost", false).body.ok
-        assert std.sys.Fs.read_text("/project/db/migrations.blood")?.count("create_vamp_schedules") == 1
-        assert queue == std.sys.Fs.read_text("/project/db/migrate/001_create_vamp_jobs.blood")?
+        assert std.sys.Fs.read_text("/project/database/migrations.blood")?.count("create_vamp_schedules") == 1
+        assert queue == std.sys.Fs.read_text("/project/database/changes/001_create_vamp_jobs.blood")?
         let again = generate_schedule("PublishPost", false)
         assert again.body.ok
         for edit in again.body.data.changes { assert edit.operation == "unchanged" }
@@ -48,8 +48,8 @@ test "removing a pending schedule preserves its job and the original migration" 
         assert generate_schedule("PublishPost", false).body.ok
         let registration = registered_batch("/project", "blog", .{ kind: "schedule", record: "PublishPost" })?
         apply_plan("/project", inverse_batch("/project", registration)?)?
-        assert !std.sys.Fs.exists("/project/db/migrate/002_create_vamp_schedules.blood")?
-        assert std.sys.Fs.exists("/project/db/migrate/001_create_vamp_jobs.blood")?
+        assert !std.sys.Fs.exists("/project/database/changes/002_create_vamp_schedules.blood")?
+        assert std.sys.Fs.exists("/project/database/changes/001_create_vamp_jobs.blood")?
         assert generate_job("PublishPost", false).body.ok
     }
 }

@@ -8,7 +8,7 @@ priv fn install_publication(app: str, mut files: Vec<Proposal>) fails { Diagnost
         let path = files[i].path
         if path == "config/database.blood" {
             files[i].content.push("\n$PUBLICATION_DATABASE\n")
-        } else if path == "db/migrations.blood" {
+        } else if path == "database/migrations.blood" {
             let marker = "        // vamp:begin migrations\n"
             if files[i].content.count(marker) != 1 { fail plan_problem(path, "Missing migration registry") }
             files[i].content = files[i].content.replace(marker, "$marker$PUBLICATION_REGISTRY")
@@ -24,11 +24,12 @@ priv fn prepare_publication(root: str, destination: str) needs { std.sys.Clock, 
     fails { Diagnostic, std.sys.IoError } {
     let app = locate_project(root)?
     let path = database_path(app, .None, "development")?
-    if path != "$root/tmp/development.hcx" || std.sys.Fs.resolve(path)? != path ||
+    if path != "$root/storage/databases/development.hcx" || std.sys.Fs.resolve(path)? != path ||
        std.sys.Fs.exists(path)? || std.sys.Fs.exists("$path.head")? {
-        fail plan_problem("tmp/development.hcx", "Expected a fresh development database")
+        fail plan_problem("storage/databases/development.hcx", "Expected a fresh development database")
     }
     if !std.sys.Fs.exists("$root/tmp")? { std.sys.Fs.create_dir_mode("$root/tmp", 448)? }
+    prepare_database_directory(root, path)?
     if factory_stock(app) {
         // The CLI and this starter use the same generated registry and seed.
         // No user application code or existing project cache runs here.

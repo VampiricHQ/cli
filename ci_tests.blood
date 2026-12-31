@@ -23,11 +23,11 @@ test "CI stops at check when valid Blood has a broken behavior registration" {
               std.sys.Env.Test, std.sys.MemFs, ToolRunner.CiBindings } {
         std.sys.Fs.make_dir_all("/app/config")?
         std.sys.write_text("/app/package.lock", "Lock { deps: [] }")?
-        std.sys.write_text("/app/config/behaviors.blood", "namespace garden\n// vamp:begin behaviors\n")?
+        std.sys.write_text("/app/config/interactions.blood", "namespace garden\n// vamp:begin behaviors\n")?
         let result = execute_ci(context_app(), 2)?
         assert !result.body.ok && result.body.command == "ci"
         assert result.body.errors[0].code == "VAMP_BEHAVIOR_BINDING"
-        assert result.body.errors[0].path == .Some("config/behaviors.blood")
+        assert result.body.errors[0].path == .Some("config/interactions.blood")
         assert result.body.data.ci is .Some(run) && run.stopped_at == "check" && run.steps == ["doctor"]
         assert result.body.next == ["vamp check --json"]
     }
@@ -37,7 +37,7 @@ test "clean test workers ignore development settings, share no writable database
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("BLOOD_JOBS", "7")
         std.sys.Env.Test.set("DATABASE_URL", "dev=private")
-        std.sys.Env.Test.set("VAMP_DATABASE", "tmp/development.sqlite3")
+        std.sys.Env.Test.set("VAMP_DATABASE", "storage/databases/development.sqlite3")
         let cmd = test_command(context_app(), ["test", "--list"], 2, true)
         assert test_command(context_app(), ["test"], 2, true).timeout_ns == 600_000_000_000
         let env = cmd.env ?? []

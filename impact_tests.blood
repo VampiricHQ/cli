@@ -39,7 +39,7 @@ test "JSON route selection uses the transport suite and controller edits cover b
 }
 
 test "uncertain coverage widens even if one changed path has a known test" {
-    for file in ["app/pages/layout.blood", "config/routes.blood", "workspace.blood", "db/migrate/002.blood",
+    for file in ["app/pages/layout.blood", "config/routes.blood", "workspace.blood", "database/changes/002.blood",
                  "app/actions/shared.blood", "app/channels/posts.blood", "test/helper.blood"] {
         let coverage = select_suites(sample_index(), ["app/data/post.blood", file.clone()], .None)
         assert coverage.suites.is_empty() && !coverage.fallback.is_empty()

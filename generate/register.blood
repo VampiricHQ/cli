@@ -155,7 +155,7 @@ priv fn migration_digits(number: u64) -> str {
 }
 
 priv fn migration_number(files: Vec<str>, registry: str, previous: Option<u64>) -> u64 fails { Diagnostic } {
-    let problem = plan_problem("db/migrations.blood", "Match each numbered migration to one ordered registration in db/migrate")
+    let problem = plan_problem("database/migrations.blood", "Match each numbered migration to one ordered registration in database/changes")
     let registered: Vec<str> = []
     let inside = false
     let seen = false

@@ -16,13 +16,13 @@ test "mailboxes require private storage and share one inbound receipt migration"
         assert !std.sys.Fs.exists("/project/app/mailboxes")?
         let result = mailbox_install("Replies", false)
         assert result.body.ok && result.body.data == preview.body.data
-        assert std.sys.Fs.exists("/project/db/migrate/003_create_vamp_inbound.blood")?
+        assert std.sys.Fs.exists("/project/database/changes/003_create_vamp_inbound.blood")?
         assert std.sys.Fs.read_text("/project/config/mailboxes.blood")?.contains("replies@example.invalid")
         assert std.sys.Fs.read_text("/project/config/jobs.blood")?.contains("route_replies_mailbox")
         assert std.sys.Fs.exists("/project/test/replies_mailbox_tests.blood")?
         let more = mailbox_install("Feedback", false)
         std.r#test.assert_eq(render(more), more.body.ok, true)
-        assert std.sys.Fs.read_text("/project/db/migrations.blood")?.count("create_vamp_inbound") == 1
+        assert std.sys.Fs.read_text("/project/database/migrations.blood")?.count("create_vamp_inbound") == 1
         for name in ["Replies", "Feedback"] {
             let same = mailbox_install(name, false)
             std.r#test.assert_eq(render(same), same.body.ok, true)

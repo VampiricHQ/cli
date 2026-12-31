@@ -16,7 +16,7 @@ priv fn generation_reply(name: str, spec: ResourceSpec, plan: Plan) -> Reply {
     if reply.body.ok && spec.behavior is .Some(target) {
         let id = spec.names.singular
         reply.body.next = ["vamp test test/${id}_tests.blood", "vamp context ${target.owner.record} --explain"]
-        reply.body.data.summary = "app/behaviors/$id.blood · ${target.owner.view} · Review ${id}_hint before building client assets"
+        reply.body.data.summary = "app/interactions/$id.blood · ${target.owner.view} · Review ${id}_hint before building client assets"
         if target.manual { reply.body.data.app_edits = [behavior_edit(target)] }
     }
     if reply.body.ok && name == "generate channel" {
@@ -51,7 +51,7 @@ priv fn generation_reply(name: str, spec: ResourceSpec, plan: Plan) -> Reply {
     }
     if reply.body.ok && name == "generate authentication" {
         reply.body.next = ["vamp db prepare", "vamp test test/sessions_tests.blood"]
-        reply.body.data.summary = "Disabled until providers are configured. Review app/policies/private.blood and test/sessions_tests.blood"
+        reply.body.data.summary = "Disabled until providers are configured. Review app/permissions/private.blood and test/sessions_tests.blood"
     }
     if reply.body.ok && name == "generate engine" {
         let slug = spec.names.singular

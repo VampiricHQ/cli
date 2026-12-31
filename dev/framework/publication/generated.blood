@@ -140,7 +140,7 @@ priv fn boot_options(args: [str]) -> BootOptions fails { Usage } {
     BootOptions { action, database, port: port ?? 3000, editor, limits }
 }
 
-// db/migrations.blood
+// database/migrations.blood
 
 priv fn migrations() -> Vec<sql.Migration> {
     [
@@ -326,7 +326,7 @@ priv fn dispatch_database(options: BootOptions) -> u8
 priv fn migration_path(entry: sql.Migration) -> str {
     let number = "${entry.version}"
     while number.len() < 3 { number = "0$number" }
-    "db/migrate/${number}_${entry.name}.blood"
+    "database/changes/${number}_${entry.name}.blood"
 }
 
 // app/data/publication.blood
@@ -691,7 +691,7 @@ priv fn publish_snapshot(out: str, theme: str, name: str, browser: bool)
     }
 }
 
-// db/migrate/001_create_studio_assets.blood
+// database/changes/001_create_studio_assets.blood
 
 priv fn create_studio_assets_001() -> sql.Migration {
     sql.Migration {
@@ -700,7 +700,7 @@ priv fn create_studio_assets_001() -> sql.Migration {
     }
 }
 
-// db/migrate/002_create_posts.blood
+// database/changes/002_create_posts.blood
 
 priv fn create_posts_002() -> sql.Migration {
     sql.Migration {
@@ -709,7 +709,7 @@ priv fn create_posts_002() -> sql.Migration {
     }
 }
 
-// db/migrate/003_create_post_images.blood
+// database/changes/003_create_post_images.blood
 
 // A post owns its links. Removing a link keeps the original asset available
 // for other posts. Reordering only needs to change the position column.
@@ -720,7 +720,7 @@ priv fn create_post_images_003() -> sql.Migration {
     }
 }
 
-// db/seeds.blood
+// database/starting_data.blood
 
 /// The project generator prepares its private staging database with the
 /// regular migration registry and seed commands before publishing the app.
@@ -742,7 +742,7 @@ pub fn prepare(args: [str]) -> vamp_web.DatabaseReport
         _ => fail invalid,
     }
     let path = args[3]
-    if !path.ends_with("/tmp/development.hcx") || path.starts_with("hc://") { fail invalid }
+    if !path.ends_with("/storage/databases/development.hcx") || path.starts_with("hc://") { fail invalid }
     // Referencing the general dispatcher here would link SQLite into every
     // static export. Use its Hemocortex migration and transaction code directly.
     try {

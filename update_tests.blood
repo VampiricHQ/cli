@@ -14,9 +14,9 @@ priv fn previous_app(api: bool) -> Project needs { std.sys.Fs } fails { Diagnost
         receipt.outputs.push(OutputDigest { path: file.path.clone(), key: .None, digest: std.enc.hex_str(std.crypto.sha256(text)) })
     }
     for member in ["web", "server"] {
-        let path = "vendor/vamp_$member/package.blood"
+        let path = "framework/vamp_$member/package.blood"
         let text = "Package {\n name: \"vamp_$member\"\n version: \"${vamp_web.version()}\"\n}\n"
-        std.sys.Fs.make_dir_all("$root/vendor/vamp_$member")?
+        std.sys.Fs.make_dir_all("$root/framework/vamp_$member")?
         std.sys.write_text("$root/$path", text)?
         receipt.outputs.push(OutputDigest { path: path.clone(), key: .None, digest: std.enc.hex_str(std.crypto.sha256(text)) })
     }
@@ -48,12 +48,12 @@ test "a deterministic app preview neither invokes the compiler nor adopts a cust
 }
 
 test "unknown template, user boot edits, missing dependencies and conflicting new paths block an upgrade" {
-    for path in ["config/boot.blood", "vendor/vamp_server/package.blood", "test/database_path_tests.blood",
+    for path in ["config/boot.blood", "framework/vamp_server/package.blood", "test/database_path_tests.blood",
                  "package.lock", ".vamp/generators/new.json"] {
         provide { std.sys.MemFs } {
             let app = previous_app(false)?
             let receipt = std.sys.Fs.read_text("/garden/.vamp/generators/new.json")?
-            if path.starts_with("vendor/") { std.sys.Fs.remove("/garden/$path")? }
+            if path.starts_with("framework/") { std.sys.Fs.remove("/garden/$path")? }
             else if path.ends_with(".json") { std.sys.write_text("/garden/$path", receipt.replace("\"template\":1", "\"template\":9"))? }
             else { std.sys.write_text("/garden/$path", "mine")? }
             assert (try plan_upgrade(app)) is .Err(_)
@@ -67,8 +67,8 @@ test "a changed migration after preview aborts before publishing any boot change
         let app = previous_app(false)?
         let work = plan_upgrade(app)?
         let prior = std.sys.Fs.read_text("/garden/config/boot.blood")?
-        std.sys.Fs.make_dir_all("/garden/db/migrate")?
-        std.sys.write_text("/garden/db/migrate/001_original.blood", "new")?
+        std.sys.Fs.make_dir_all("/garden/database/changes")?
+        std.sys.write_text("/garden/database/changes/001_original.blood", "new")?
         assert (try apply_plan(app.root, work)) is .Err(_)
         assert std.sys.Fs.read_text("/garden/config/boot.blood")? == prior
         assert !std.sys.Fs.exists("/garden/test/database_path_tests.blood")?

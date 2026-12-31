@@ -49,7 +49,7 @@ priv fn policy_test_source(app: str, spec: ResourceSpec) -> str {
 /// own private parents and is still available for independent model tests.
 priv fn fixture_registration(spec: ResourceSpec) -> Vec<Proposal> {
     let name = spec.names.singular
-    let origin = "test/fixtures/${spec.names.plural}_tests.blood"
+    let origin = "test/sample_data/${spec.names.plural}_tests.blood"
     let dependencies: Vec<str> = []
     let args = ""
     for field in spec.fields {

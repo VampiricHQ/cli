@@ -1,11 +1,11 @@
 namespace vamp
 
 priv fn runtime_path(path: str) -> bool {
-    path.starts_with("vendor/vamp_web/") || path.starts_with("vendor/vamp_server/")
+    path.starts_with("framework/vamp_web/") || path.starts_with("framework/vamp_server/")
 }
 
 priv fn runtime_version(text: str, member: str) -> str fails { Diagnostic } {
-    let path = "vendor/$member/package.blood"
+    let path = "framework/$member/package.blood"
     let invalid = plan_problem(path, "Expected $member with a numeric major.minor.patch version")
     if string_field(text, path, "name")? != member { fail invalid }
     let version = string_field(text, path, "version")?
@@ -35,8 +35,8 @@ priv fn runtime_sources(local: str) -> Vec<Proposal> needs { std.sys.Fs } fails 
         if runtime_version(manifest, member)? != vamp_web.version() {
             fail plan_problem("--local", "Use the $member sources matching vamp ${vamp_web.version()}")
         }
-        vendor_files(dir, "vendor/$member", mut sources)?
-        if upgrade_file(sources, "vendor/$member/package.blood")? != manifest {
+        vendor_files(dir, "framework/$member", mut sources)?
+        if upgrade_file(sources, "framework/$member/package.blood")? != manifest {
             fail plan_problem("--local", "The $member manifest changed. Preview again")
         }
     }
@@ -53,7 +53,7 @@ priv fn runtime_inventory(root: str, dir: str, expected: Vec<str>)
         if entry.kind == .Dir && safe_relative(path) {
             runtime_inventory(root, path, expected)?
         } else if entry.kind != .File || !expected.contains(path) {
-            fail plan_problem(path, "Untracked runtime file or indirect path. Move local changes outside the vendored package")
+            fail plan_problem(path, "Untracked runtime file or indirect path. Move local changes outside the framework package")
         }
     }
 }
@@ -66,14 +66,14 @@ priv fn runtime_inputs(app: Project, base: Snapshot, receipt: SourceVersion, sou
     for output in receipt.outputs {
         if !runtime_path(output.path) { continue }
         if !output.path.ends_with(".blood") || output.path.contains("/.") {
-            fail plan_problem(UPGRADE_RECEIPT, "Unexpected vendored path in the app receipt")
+            fail plan_problem(UPGRADE_RECEIPT, "Unexpected framework path in the app receipt")
         }
         paths.push(output.path.clone())
         expected.push(output.path.clone())
     }
     let installed = ""
     for member in ["vamp_web", "vamp_server"] {
-        let dir = "vendor/$member"
+        let dir = "framework/$member"
         let path = "$dir/package.blood"
         let text = original(base, path)? ?? fail plan_problem(path, "Restore the installed package")
         let version = runtime_version(text, member)?
@@ -122,7 +122,7 @@ priv fn plan_runtime(app: Project, local: str, base: Prepared) -> Prepared
     for output in receipt.outputs {
         if !runtime_path(output.path) { retained.push(output.clone()); continue }
         let path = output.path
-        let edited = plan_problem(path, "Missing or modified vendored file. Reconcile local changes before updating")
+        let edited = plan_problem(path, "Missing or modified framework file. Reconcile local changes before updating")
         let current = original(state, path)? ?? fail edited
         if upgrade_digest(current) != output.digest { fail edited }
         if !incoming.contains(path) {

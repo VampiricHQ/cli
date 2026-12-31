@@ -9,7 +9,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         // normal export takes only the staging path and never runs seeds.
         if args.len() != 1 { return __APP__.setup_publication(args)? }
         let site = __APP__.Publication { out: args[0].clone() }
-        __APP__.publish_database(site, std.sys.Env.var("VAMP_DATABASE") ?? "tmp/development.hcx")?
+        __APP__.publish_database(site, std.sys.Env.var("VAMP_DATABASE") ?? "storage/databases/development.hcx")?
     }
     0
 }

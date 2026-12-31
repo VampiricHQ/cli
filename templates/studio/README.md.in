@@ -1,7 +1,7 @@
 # __APP__
 
 Write in Vampiric Studio and publish a static site. The generator prepares
-a private Hemocortex database under `tmp/` with one story and one draft.
+a private Hemocortex database in `storage/databases/` with one story and one draft.
 With Blood 0.0.24 and Vamp CLI on PATH, run
 
 ```sh
@@ -48,7 +48,8 @@ image bytes are unchanged.
 
 ## Start from a clone
 
-The app vendors Web and Server. Blood resolves the pinned Hemocortex Git
+The app keeps copies of Vampiric Web and Server in `framework/`.
+Update those files with `vamp web update`. Blood resolves the pinned Hemocortex Git
 packages on first use. The development database stays out of Git. Recreate
 the example records in a fresh checkout with these commands.
 
@@ -59,7 +60,7 @@ vamp test
 vamp build --release
 ```
 
-The generator and the build use `tmp/development.hcx`. To use another
+The generator and the build use `storage/databases/development.hcx`. To use another
 database, pass the same `--database FILE.hcx` or live loopback address to
 prepare, seed, Studio and build. Repeating the seed preserves edited rows.
 
@@ -71,7 +72,7 @@ prepare, seed, Studio and build. Repeating the seed preserves edited rows.
 | Reading a local JSON feed | `app/data/publication_feed.blood` |
 | How pages look and which URLs they use | `app/pages/publication.blood` |
 | Export entry point and data source | `config/static.blood` |
-| Schema and sample content | `db/migrate/`, `db/migrations.blood`, `db/seeds.blood` |
+| Schema and sample content | `database/changes/`, `database/migrations.blood`, `database/starting_data.blood` |
 | Publication checks | `test/publication_tests.blood` |
 
 After a build, run `vamp preview` and open http://127.0.0.1:8000/ to check

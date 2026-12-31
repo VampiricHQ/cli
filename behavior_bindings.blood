@@ -30,7 +30,7 @@ priv fn binding_value(line: str, key: str, invalid: Diagnostic) -> str fails { D
 }
 
 priv fn read_behavior(root: str, name: str) -> BehaviorInfo needs { std.sys.Fs } fails { Diagnostic } {
-    let file = "app/behaviors/$name.blood"
+    let file = "app/interactions/$name.blood"
     let invalid = binding_error(file, "Check the literal $name declaration, target names and hint rule.")
     let body = context_source(root, file) ?? fail invalid
     let head = "priv fn ${name}_behavior() -> BehaviorBinding {"
@@ -120,7 +120,7 @@ priv fn check_behavior_view(root: str, info: BehaviorInfo) needs { std.sys.Fs } 
 /// The generator can inspect ownership before a manual view edit has been applied.
 priv fn behavior_bindings(root: str, check_view: bool = true, only: Option<str> = .None)
     -> Vec<BehaviorInfo> needs { std.sys.Fs } fails { Diagnostic } {
-    let path = "config/behaviors.blood"
+    let path = "config/interactions.blood"
     let invalid = binding_error(path, "Keep one keyed registration per editor inside the behaviors block.")
     if !(inspect_path(root, path, false) ?? fail invalid) { return [] }
     let body = context_source(root, path) ?? fail invalid

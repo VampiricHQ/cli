@@ -96,7 +96,7 @@ test "changing the rule expires context cursors without publishing its source" {
         let focus = first.body.data.focus ?? fail std.NotFound {}
         req.cursor = focus.cursor.clone()
         assert req.cursor is .Some
-        let file = "/project/app/behaviors/title_feedback.blood"
+        let file = "/project/app/interactions/title_feedback.blood"
         let declaration = std.sys.Fs.read_text(file)?
         let changed = declaration.replace("{ false }", "{ _value.trim().is_empty() }")
         assert changed != declaration
@@ -127,7 +127,7 @@ test "checks reject missing output, duplicate fields, absent tests and edited de
             assert behavior_bindings("/project", false)?.len() == 1
         }
         std.sys.write_text(path, view_text)?
-        let file = "/project/app/behaviors/title_feedback.blood"
+        let file = "/project/app/interactions/title_feedback.blood"
         let original = std.sys.Fs.read_text(file)?
         for bad in [original.replace("app/pages/posts.blood", "../outside.blood"),
                     original.replace("frame: \"post_editor\"", "frame: \"page_editor\""),
@@ -135,7 +135,7 @@ test "checks reject missing output, duplicate fields, absent tests and edited de
                     original.replace("title_feedback_hint", "unknown_hint")] {
             assert original != bad
             std.sys.write_text(file, bad)?
-            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("app/behaviors/title_feedback.blood")
+            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("app/interactions/title_feedback.blood")
         }
         std.sys.write_text(file, original)?
         std.sys.Fs.remove("/project/test/title_feedback_tests.blood")?
@@ -146,7 +146,7 @@ test "checks reject missing output, duplicate fields, absent tests and edited de
 test "registration markers cannot select unknown names or register a behavior twice" {
     provide { std.sys.MemFs } {
         behavior_fixture()?
-        let path = "/project/config/behaviors.blood"
+        let path = "/project/config/interactions.blood"
         let text = std.sys.Fs.read_text(path)?
         let call = "behaviors.push(title_feedback_behavior())"
         let again = fragment("behavior TitleFeedback", "    $call")
@@ -154,7 +154,7 @@ test "registration markers cannot select unknown names or register a behavior tw
                     text.replace("// vamp:end behaviors", "$again// vamp:end behaviors"),
                     text.replace("// vamp:begin behaviors", ""), text.replace("TitleFeedback", "../outside")] {
             std.sys.write_text(path, bad)?
-            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("config/behaviors.blood")
+            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("config/interactions.blood")
         }
     }
 }

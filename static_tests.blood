@@ -147,15 +147,15 @@ test "independent directory exporters can vendor libraries without skipping chec
     provide { std.sys.MemFs } {
         let app = context_app()
         std.sys.Fs.make_dir_all("/app/config")?
-        std.sys.Fs.make_dir_all("/app/vendor/markdown")?
+        std.sys.Fs.make_dir_all("/app/framework/markdown")?
         assert compatibility_issue(app) is .Some(_)
         std.sys.write_text("/app/config/static.blood", "namespace garden.site\n$STATIC_DIRECTORY\n")?
         assert compatibility_issue(app) is .None
-        std.sys.Fs.create_dir("/app/vendor/vamp_web")?
+        std.sys.Fs.create_dir("/app/framework/vamp_web")?
         assert compatibility_issue(app) is .Some(_)
         std.sys.Fs.make_dir_all("/app/.vamp/generators")?
         std.sys.write_text("/app/.vamp/generators/new.json", std.json.encode(AppReceipt { app: "garden", outputs: [] }))?
-        std.sys.Fs.remove("/app/vendor/vamp_web")?
+        std.sys.Fs.remove("/app/framework/vamp_web")?
         assert compatibility_issue(app) is .Some(_)
     }
 }

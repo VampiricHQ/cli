@@ -5,8 +5,8 @@ test "the in-process renderer uses the specified root, brand and browser with a 
         let temp = std.r#test.TempDir.new_in("/tmp", "vamp-factory-publication")?
         defer temp.close_quiet()
         let root = temp.path()
-        let db = "$root/tmp/development.hcx"
-        std.sys.Fs.make_dir_all("$root/tmp")?
+        let db = "$root/storage/databases/development.hcx"
+        std.sys.Fs.make_dir_all("$root/storage/databases")?
         std.sys.Fs.make_dir_all("$root/public/assets")?
         std.sys.write_text("$root/public/assets/vamp.css", "/* winter theme */")?
         let invalid: Option<vamp_web.DatabaseReport> = try prepare(["db", "seed", "--database", "$root/other.hcx"])

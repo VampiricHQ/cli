@@ -18,7 +18,7 @@ Use your resource's singular and plural names. Test `visible_posts` on the list
 and direct URL. Both private and missing IDs must return 404.
 
 Preview generators with `--dry-run --json`. Keep receipts and package.lock tracked.
-Preserve `// vamp:` markers in routes, tasks and migrations. Leave vendor code alone.
+Preserve `// vamp:` markers in routes, tasks and migrations. Update `framework/` with `vamp web update`.
 Generate Post with `vamp generate scaffold Post title:str body:str published:bool=false`.
 Add a task with `vamp generate task CountPosts`.
 

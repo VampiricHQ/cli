@@ -25,7 +25,7 @@ In [new.blood](new.blood), `app_sources` starts with the API, fixed site
 or server template. The [Studio blog](../STATIC.md#build-from-hemocortex)
 adds the database adapter and publication files to the server template.
 Its migrations create `studio_assets`, `posts` and the ordered `post_images`
-links. Generation prepares and seeds a private `tmp/development.hcx`.
+links. Generation prepares and seeds a private `storage/databases/development.hcx`.
 
 The frontend step adds the Blood client (`--wasm`) or local Preact scripts
 (`--preact`). A static Blood client also receives `clients/browser/start.js`.
@@ -62,7 +62,7 @@ spellings, non-UTF-8 source and files over 4 MiB. No subprocess runs and no
 file is written. Missing files and files omitted from the snapshot are distinct.
 
 A registration targets exactly one pair of comment lines in `config/routes.blood`
-or `db/migrations.blood`. Keep the `// vamp:begin routes` and `// vamp:end routes`
+or `database/migrations.blood`. Keep the `// vamp:begin routes` and `// vamp:end routes`
 lines intact. Migrations use the block name `migrations`. A key like `GET /posts`
 is unique within that file. The CLI keeps surrounding hand-written code in place.
 

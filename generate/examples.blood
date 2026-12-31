@@ -1,18 +1,18 @@
 namespace vamp
 
-// Independently released apps own their vendored framework and frozen package
+// Independently released apps own their framework copies and frozen package
 // locks. NAME selects the destination, never a package rename or a remote URL.
 @derive(Eq, std.Json)
 priv struct ExampleSource { name: str, revision: str, sha256: str }
 
 priv fn example_source(name: str) -> Option<ExampleSource> {
     match name {
-        "nightwire" => .Some(.{name: "nightwire", revision: "089b56ab8c0f8ffd3c5682e686ff9efc2459da26",
-            sha256: "150e6b40ce61e31f456d46150d557c358d22f1a8b75324e1fb613d6436666e6a"}),
-        "coven" => .Some(.{name: "coven", revision: "993bd98ae86e8e0af999df61919f9314fe3f13c9",
-            sha256: "8a4f70d723e0900932a9773dc1f8abf2cda2d21594e5f368d6f544a477118f53"}),
-        "fangmates" => .Some(.{name: "fangmates", revision: "1cf583471e342adf145fb0791df8606cab47b3a8",
-            sha256: "9d44804007dca7dc82b50fe6e28062c0554160b0a0b3e1a7a17ddd730a2c0098"}),
+        "nightwire" => .Some(.{name: "nightwire", revision: "804017692674a09d72fb567062d82cbd71877de9",
+            sha256: "15375edfeb601449361db9f2afae65fd9cdfb2dbb7647983ac1eae4968b41831"}),
+        "coven" => .Some(.{name: "coven", revision: "178ec1863ea2c3e78fa3b84052d649f71a834b44",
+            sha256: "42a5ef4febcbcfca03da2c72a504a015db486caec77b7525fd48725b7f208024"}),
+        "fangmates" => .Some(.{name: "fangmates", revision: "059bd9fb71602e90596c46dee69a55c431a7e106",
+            sha256: "3d33b396923dee1ed94f33ea9cb2a9e96865a36e26cf374c60b1216a77ab1b81"}),
         _ => .None,
     }
 }
@@ -20,6 +20,8 @@ priv fn example_source(name: str) -> Option<ExampleSource> {
 priv const EXAMPLE_RECEIPT: str = ".vamp/example.json"
 priv const EXAMPLE_DATABASE: str = "config/example_database.json"
 priv const EXAMPLE_MARKER: str = "config/database.blood"
+// The three published workspaces share an adapter pin, independent of new apps.
+priv const EXAMPLE_ADAPTER: str = "49da3d69707b06c85a46912ca8c8596645a805b1"
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -40,12 +42,12 @@ priv fn load_example_targets(root: str) -> Option<ExampleTargets>
                 fail plan_problem(EXAMPLE_MARKER, "The default database requires the Hemocortex provider")
             }
             if (lines.contains(PUBLICATION_DATABASE) || lines.contains(HEMOCORTEX_DEFAULT)) && lines.contains("// vamp:database hemocortex") {
-                return .Some(.{ development: "tmp/development.hcx", testing: "tmp/test.hcx" })
+                return .Some(.{ development: "storage/databases/development.hcx", testing: "tmp/test.hcx" })
             }
         }
         return .None
     }
-    let invalid = plan_problem(EXAMPLE_DATABASE, "Use distinct development and testing targets under tmp/ ending in .hcx or hc://127.0.0.1:PORT")
+    let invalid = plan_problem(EXAMPLE_DATABASE, "Use separate .hcx files in storage/databases/ for development and tmp/ for tests, or hc://127.0.0.1:PORT")
     if !inspect_path(root, EXAMPLE_RECEIPT, false)? || !inspect_path(root, EXAMPLE_DATABASE, false)? ||
        !inspect_path(root, EXAMPLE_MARKER, false)? { fail invalid }
     let marker = manifest_text("$root/$EXAMPLE_MARKER")?
@@ -55,19 +57,20 @@ priv fn load_example_targets(root: str) -> Option<ExampleTargets>
     for target in [settings.development.clone(), settings.testing.clone()] {
         let provider = vamp_web.local_database(target) ?? fail invalid
         if provider == .Standalone { continue }
-        if provider != .Embedded || !target.starts_with("tmp/") || !safe_relative(target) { fail invalid }
+        let local = target.starts_with("tmp/") || (target == settings.development && target.starts_with("storage/databases/"))
+        if provider != .Embedded || !local || !safe_relative(target) { fail invalid }
     }
     .Some(settings)
 }
 
 priv fn example_changes(app: str, source: ExampleSource, pin: str) -> Vec<Change> {
     [
-        .{path: app.clone(), operation: "create", reason: "VampiricHQ/${source.name}@${source.revision} with vendored Vampiric, assets and tests"},
+        .{path: app.clone(), operation: "create", reason: "VampiricHQ/${source.name}@${source.revision} with framework code, assets and tests"},
         .{path: "$app/package.blood", operation: "create", reason: "vamp_hemocortex@$pin with Clock, Fs and Net"},
         .{path: "$app/package.lock", operation: "create", reason: "preserve the example's frozen dependency versions"},
         .{path: "$app/workspace.blood", operation: "create", reason: "hemocortex needs Clock and Fs, hc_client needs Clock and Net"},
         .{path: "$app/$EXAMPLE_MARKER", operation: "create", reason: "enable Hemocortex in vamp db and vamp server"},
-        .{path: "$app/$EXAMPLE_DATABASE", operation: "create", reason: "development tmp/development.hcx and testing tmp/test.hcx"},
+        .{path: "$app/$EXAMPLE_DATABASE", operation: "create", reason: "development storage/databases/development.hcx and testing tmp/test.hcx"},
         .{path: "$app/$EXAMPLE_RECEIPT", operation: "create", reason: "record the pinned source and file digests"},
     ]
 }
@@ -124,7 +127,7 @@ priv fn stage_example(root: str, source: ExampleSource, adapter: Extension)
        !installed_extension(adapter, manifest_text("$root/package.blood")?, manifest_text("$root/package.lock")?)? {
         fail plan_problem("package.blood", "The example must already pin this adapter and its exact workspace grants")
     }
-    let targets = ExampleTargets {development: "tmp/development.hcx", testing: "tmp/test.hcx"}
+    let targets = ExampleTargets {development: "storage/databases/development.hcx", testing: "tmp/test.hcx"}
     exclusive("$root/$EXAMPLE_MARKER", "namespace ${source.name}\n// vamp:database hemocortex\n// CLI defaults are in config/example_database.json.\n")?
     exclusive("$root/$EXAMPLE_DATABASE", "${std.json.encode(targets)}\n")?
     let files = Vec.new<ReleaseFile>()
@@ -153,6 +156,7 @@ priv fn create_example(parent: str, app: str, source: ExampleSource, preview: bo
             fail plan_problem(app, "Choose one reviewed example and a valid directory name")
         }
         let adapter = find_extension("hemocortex") ?? fail plan_problem(app, "Missing Hemocortex extension")
+        adapter.revision = EXAMPLE_ADAPTER
         let exists = inspect_path(parent, app, true)?
         if exists {
             verify_existing_example(std.path.join(parent, app), source)?
@@ -166,7 +170,7 @@ priv fn create_example(parent: str, app: str, source: ExampleSource, preview: bo
         }
         let state = if exists { "Already installed" } else if preview { "Preview" } else { "Installed" }
         let changes = if exists { Vec.new<Change>() } else { example_changes(app, source, extension_pin(adapter)) }
-        let data = Data { changes, db: "hemocortex", database_path: "tmp/development.hcx",
+        let data = Data { changes, db: "hemocortex", database_path: "storage/databases/development.hcx",
             summary: "$state  ${source.name}@${source.revision}  Blood $VAMP_BLOOD  SHA-256 ${source.sha256}" }
         let reply = success("new", move data)
         reply.body.next = if preview && !exists { ["vamp new $app --example ${source.name} --database hemocortex"] }

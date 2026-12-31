@@ -34,8 +34,8 @@ priv fn database_result(db: str, move reply: Reply) -> Reply {
     } else if !reply.body.errors.is_empty() {
         let error = reply.body.errors[0].clone()
         error.message = "$db  ${error.message}"
-        if db != "primary" && error.code == "VAMP_SCHEMA" && error.path is .Some(path) && path.starts_with("db/") {
-            let label = "db/${db}_${path.strip_prefix("db/") ?? ""}"
+        if db != "primary" && error.code == "VAMP_SCHEMA" && error.path is .Some(path) && path.starts_with("database/") {
+            let label = "database/${db}_${path.strip_prefix("database/") ?? ""}"
             error.path = .Some(label.clone())
             error.hint = .Some("Review $label")
         }

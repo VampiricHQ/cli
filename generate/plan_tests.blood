@@ -3,10 +3,10 @@ namespace vamp
 test "a preview takes a bounded snapshot of targets and generator state" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/project/config")?
-        std.sys.Fs.make_dir_all("/project/db/migrate")?
+        std.sys.Fs.make_dir_all("/project/database/changes")?
         std.sys.Fs.make_dir_all("/project/.vamp/generators")?
         std.sys.write_text("/project/config/routes.blood", "private route source")?
-        std.sys.write_text("/project/db/migrate/007_people.blood", "migration")?
+        std.sys.write_text("/project/database/changes/007_people.blood", "migration")?
         std.sys.write_text("/project/.vamp/generators/scaffold-person.json", "{}")?
         let state = snapshot("/project", ["config/routes.blood", "app/data/post.blood", "config/routes.blood"])?
         assert state.files.len() == 3

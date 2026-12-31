@@ -20,17 +20,62 @@ test "database commands advertise writes, accept typed options and reject unsafe
 }
 
 test "database targets normalize app relative paths and reserve each profiles default" {
-    let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
-    let dev = DatabaseOptions { environment: "development", database: .None }
-    let test_db = DatabaseOptions { environment: "test", database: .None }
-    assert database_target(app, dev)? == "/repo/news/tmp/development.sqlite3"
-    assert database_target(app, test_db)? == "/repo/news/tmp/test.sqlite3"
-    test_db.database = .Some("./tmp/../tmp/development.sqlite3")
-    assert (try database_target(app, test_db)) is .Err(_)
-    dev.database = .Some("/repo/news/tmp/test.sqlite3")
-    assert (try database_target(app, dev)) is .Err(_)
-    dev.database = .Some("tmp/../data/items.db")
-    assert database_target(app, dev)? == "/repo/news/data/items.db"
+    provide { std.sys.MemFs } {
+        let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
+        let dev = DatabaseOptions { environment: "development", database: .None }
+        let test_db = DatabaseOptions { environment: "test", database: .None }
+        assert database_target(app, dev)? == "/repo/news/storage/databases/development.sqlite3"
+        assert database_target(app, test_db)? == "/repo/news/tmp/test.sqlite3"
+        test_db.database = .Some("./storage/../tmp/development.sqlite3")
+        assert (try database_target(app, test_db)) is .Err(_)
+        dev.database = .Some("/repo/news/tmp/test.sqlite3")
+        assert (try database_target(app, dev)) is .Err(_)
+        dev.database = .Some("tmp/../data/items.db")
+        assert database_target(app, dev)? == "/repo/news/data/items.db"
+    }
+}
+
+test "development databases stay discoverable after an upgrade without touching old content" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let project = locate_project("/project")?
+        let request = DatabaseOptions { environment: "development", database: .None }
+        let archive = DatabaseOptions { environment: "development", database: .None, db: .Some("archive") }
+        let folder = "/project/storage/databases"
+        let fresh = database_target(project, request)?
+        assert fresh == "$folder/development.sqlite3"
+        assert database_target(project, archive)? == "$folder/archive_development.sqlite3"
+        assert !std.sys.Fs.exists(folder)?
+        std.sys.Fs.make_dir_all("/project/tmp")?
+        for leaf in ["development.sqlite3", "archive_development.sqlite3", "development.hcx"] {
+            std.sys.write_text("/project/tmp/$leaf", "existing")?
+        }
+        assert database_target(project, request)? == "/project/tmp/development.sqlite3"
+        assert database_target(project, archive)? == "/project/tmp/archive_development.sqlite3"
+        assert studio_target("/project", .None)? == "/project/tmp/development.hcx"
+        prepare_database_directory("/project", fresh)?
+        std.sys.write_text(fresh, "new")?
+        assert (try database_target(project, request)) is .Err(Diagnostic { code: "VAMP_DATABASE_PATH", .. })
+        let testing = DatabaseOptions { environment: "test", database: .None }
+        assert database_target(project, testing)? == "/project/tmp/test.sqlite3"
+        for protected in [fresh.clone(), "tmp/development.sqlite3", "storage/databases/development.hcx"] {
+            testing.database = .Some(protected.clone())
+            assert (try database_target(project, testing)) is .Err(Diagnostic { code: "VAMP_DATABASE_ENVIRONMENT", .. })
+        }
+        assert database_target(project, .{ environment: "development", database: .Some(fresh.clone()) })? == fresh
+        assert std.sys.Fs.read_text("/project/tmp/development.sqlite3")? == "existing"
+    }
+}
+
+test "database storage refuses redirected directories" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("/app")?
+        std.sys.Fs.create_dir("/outside")?
+        std.sys.Fs.symlink("/outside", "/app/storage")?
+        let refused: Option<str> = try studio_target("/app", .None)
+        assert refused is .None
+        assert std.sys.Fs.list("/outside")?.is_empty()
+    }
 }
 
 test "status rows render in both modes, malformed output and app errors fail cleanly" {

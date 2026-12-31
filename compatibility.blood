@@ -44,9 +44,9 @@ priv fn compatibility_issue(app: Project) -> Option<Diagnostic> needs { std.sys.
             return incompatible_component("TEMPLATE", receipt, "Preview supported upgrades with vamp update --dry-run or use the CLI matching template ${record.template}. See vamp docs upgrade.")
         }
     }
-    if !(std.sys.Fs.exists("$root/vendor") ?? true) {
+    if !(std.sys.Fs.exists("$root/framework") ?? true) {
         if generated {
-            return incompatible_component("LIBRARY", "vendor/vamp_web/package.blood", "Restore vendor/vamp_web ${vamp_web.version()} from the matching framework checkout.")
+            return incompatible_component("LIBRARY", "framework/vamp_web/package.blood", "Restore framework/vamp_web ${vamp_web.version()} from the matching framework checkout.")
         }
         return .None
     }
@@ -54,8 +54,8 @@ priv fn compatibility_issue(app: Project) -> Option<Diagnostic> needs { std.sys.
     // using the server stack. Still check any framework libraries it uses.
     let independent = !generated && (context_source(root, STATIC_EXPORTER) ?? "").lines().contains(STATIC_DIRECTORY)
     for member in ["vamp_web", "vamp_server"] {
-        if independent && !(std.sys.Fs.exists("$root/vendor/$member") ?? true) { continue }
-        let path = "vendor/$member/package.blood"
+        if independent && !(std.sys.Fs.exists("$root/framework/$member") ?? true) { continue }
+        let path = "framework/$member/package.blood"
         let issue = incompatible_component("LIBRARY", path, "Preview vamp update --local /path/to/framework/web --dry-run or restore $member ${vamp_web.version()} from the matching checkout.")
         let source = manifest_text("$root/$path") ?? return issue
         if (string_field(source, path, "name") ?? "") != member ||

@@ -15,7 +15,7 @@ priv fn resolve_tuple(root: str, generator: str, spec: ResourceSpec, name: str) 
     for i in 0..parent.key.len() {
         if parent.key[i] != spec.key[i] { fail invalid }
     }
-    let fixture = "test/fixtures/${parent.names.plural}_tests.blood"
+    let fixture = "test/sample_data/${parent.names.plural}_tests.blood"
     let files = snapshot(root, [fixture.clone()])?
     let marker = "fn ${name}_fixture(key: ${parent.names.record}Key)"
     if !(original(files, fixture)? ?? "").contains(marker) { fail plan_problem(fixture, "Restore the typed parent fixture first") }

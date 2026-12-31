@@ -3,12 +3,12 @@ namespace vamp
 priv const INDEX_INVERSE: str = r#"{"version":2,"migration":"index_posts","inverse":"drop_posts_title_index","check":"exact_index","index":"posts_title","table":"posts","columns":["title"]}"#
 
 priv fn compensation_root() needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all("/project/db/migrate")?
-    std.sys.Fs.make_dir_all("/project/db/compensations")?
-    std.sys.write_text("/project/db/migrate/001_create_posts.blood", "immutable table")?
-    std.sys.write_text("/project/db/migrate/002_index_posts.blood", "immutable index")?
-    std.sys.write_text("/project/db/migrations.blood", "    // vamp:begin migrations\n        create_posts_001(),\n        index_posts_002(),\n    // vamp:end migrations\n")?
-    std.sys.write_text("/project/db/compensations/002.json", INDEX_INVERSE)?
+    std.sys.Fs.make_dir_all("/project/database/changes")?
+    std.sys.Fs.make_dir_all("/project/database/compensations")?
+    std.sys.write_text("/project/database/changes/001_create_posts.blood", "immutable table")?
+    std.sys.write_text("/project/database/changes/002_index_posts.blood", "immutable index")?
+    std.sys.write_text("/project/database/migrations.blood", "    // vamp:begin migrations\n        create_posts_001(),\n        index_posts_002(),\n    // vamp:end migrations\n")?
+    std.sys.write_text("/project/database/compensations/002.json", INDEX_INVERSE)?
 }
 
 test "dry-run is an offline additive plan and publishes no changes until apply" {
@@ -18,16 +18,16 @@ test "dry-run is an offline additive plan and publishes no changes until apply" 
         let reply = compensation_reply(task, false)
         let report = reply.body.data.compensation ?? fail plan_problem("db", "Missing report")
         assert report.original == 2 && report.pending == 3 && !report.live_verified
-        assert report.source == "db/compensations/002.json" && report.inverse == "drop_posts_title_index"
+        assert report.source == "database/compensations/002.json" && report.inverse == "drop_posts_title_index"
         assert reply.body.data.changes.len() == 2 && render(reply).contains("unverified")
-        let path = "/project/db/migrate/003_drop_posts_title_index.blood"
+        let path = "/project/database/changes/003_drop_posts_title_index.blood"
         assert !std.sys.Fs.exists(path)?
         assert !std.sys.Fs.exists("/project/tmp")?
         assert (try prepare_compensation("/project", "blog", 1)) is .Err(_)
         apply_plan("/project", task.work)?
         let source = std.sys.Fs.read_text(path)?
         assert source.contains("version: 3") && source.contains("DROP INDEX") && source.contains("sqlite_master")
-        assert std.sys.Fs.read_text("/project/db/migrate/002_index_posts.blood")? == "immutable index"
+        assert std.sys.Fs.read_text("/project/database/changes/002_index_posts.blood")? == "immutable index"
         assert (try prepare_compensation("/project", "blog", 2)) is .Err(_)
     }
 }
@@ -35,7 +35,7 @@ test "dry-run is an offline additive plan and publishes no changes until apply" 
 test "refuse destructive inverses, missing declarations, invalid names and stale snapshots" {
     provide { std.sys.MemFs } {
         compensation_root()?
-        let path = "/project/db/compensations/002.json"
+        let path = "/project/database/compensations/002.json"
         let task = prepare_compensation("/project", "blog", 2)?
         for source in [INDEX_INVERSE.replace("exact_index", "drop_table"), INDEX_INVERSE.replace("posts_title\"", "posts title\""),
                        INDEX_INVERSE.replace("index_posts", "other"), INDEX_INVERSE.replace("title\"", "title; DROP TABLE posts\""),

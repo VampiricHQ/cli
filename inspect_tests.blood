@@ -6,12 +6,12 @@ priv fn sample_index() -> vamp_web.Metadata {
             vamp_web.ResourceInfo {
                 name: "Post", model: "app/data/post.blood", reader: "visible_posts",
                 controller: "app/actions/posts.blood", view: "app/pages/posts.blood",
-                migrations: ["db/migrate/001_create_posts.blood"], request_test: "test/posts_tests.blood",
+                migrations: ["database/changes/001_create_posts.blood"], request_test: "test/posts_tests.blood",
             },
             vamp_web.ResourceInfo {
                 name: "Page", model: "app/data/page.blood", reader: "visible_pages",
                 controller: "app/actions/pages.blood", view: "app/pages/pages.blood",
-                migrations: ["db/migrate/002_create_pages.blood"], request_test: "test/pages_tests.blood",
+                migrations: ["database/changes/002_create_pages.blood"], request_test: "test/pages_tests.blood",
             },
         ],
         routes: [

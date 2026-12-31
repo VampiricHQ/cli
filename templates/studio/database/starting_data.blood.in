@@ -20,7 +20,7 @@ pub fn prepare(args: [str]) -> vamp_web.DatabaseReport
         _ => fail invalid,
     }
     let path = args[3]
-    if !path.ends_with("/tmp/development.hcx") || path.starts_with("hc://") { fail invalid }
+    if !path.ends_with("/storage/databases/development.hcx") || path.starts_with("hc://") { fail invalid }
     // Referencing the general dispatcher here would link SQLite into every
     // static export. Use its Hemocortex migration and transaction code directly.
     try {

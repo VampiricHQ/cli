@@ -6,7 +6,7 @@ Start with `vamp check`, `vamp db prepare`, then `vamp server`.
 // vamp:hemocortex
 ## Hemocortex and Vampiric Studio
 
-Development uses `tmp/development.hcx`. Test commands use `tmp/test.hcx`.
+Development uses `storage/databases/development.hcx`. Test commands use `tmp/test.hcx`.
 Run `vamp db prepare` after adding migrations. For an embedded database,
 start `vamp server --workers 2`. Stop it before opening the same file in
 another process.
@@ -50,7 +50,8 @@ fields as JSON. This starter needs no HTML pages.
 | Which actions handle requests | `config/routes.blood`, `config/controllers.blood` |
 | How a request becomes JSON and which fields are public | `app/actions/posts.blood` |
 | What a post stores and who can see it | `app/data/post.blood` |
-| Migrations and seeds | `db/migrate/`, `db/migrations.blood`, `db/seeds.blood` |
+| Changes to tables and columns | `database/changes/` and `database/migrations.blood` |
+| Initial records for `vamp db seed` | `database/starting_data.blood` |
 | Model and API tests | `test/posts_tests.blood`, `test/posts_api_tests.blood` |
 | Environment | `config/environments/runtime.blood` |
 | Dependencies | `package.blood`, `workspace.blood`, `package.lock` |
@@ -61,3 +62,12 @@ while editing, `vamp check --lint` for static checks and `vamp ci` before sharin
 Use `vamp docs testing` for test selection and debugging,
 `vamp docs extensions` for packages and local plugins, and
 `vamp docs credentials` for secret configuration.
+
+## What should I keep?
+
+- Edit your own code in `app/`. Commit the copies of Vampiric Web and Server
+  in `framework/` and update them with `vamp web update`.
+- Commit the instructions in `database/`. For SQLite, `vamp db schema dump`
+  saves the table structure in `database/schema.json` without the records.
+- Back up the local database in `storage/databases/` separately. It contains
+  your development records and stays out of Git. Tests use a separate database.

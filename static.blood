@@ -284,7 +284,7 @@ priv fn render_publication(app: Project, site: str, database: Option<str>, feed:
             ?? fail site_error(path, "Check the story fields, unique slugs, theme and referenced images.")
         return
     }
-    let path = database ?? "${app.root}/tmp/development.hcx"
+    let path = database ?? "${app.root}/storage/databases/development.hcx"
     if !path.starts_with("hc://") && !std.sys.Fs.exists(path)? {
         fail site_error(STATIC_EXPORTER, "Prepare the database with vamp db prepare and vamp db seed, or pass --database.")
     }
@@ -310,7 +310,11 @@ priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: O
         }
         feed = .Some(std.path.join(app.root, file))
     }
-    let database = site_database(app.root, source)?
+    let selected: Option<str> = if source is .None && feed is .None && app.example_targets is .Some(targets) &&
+        targets.development == "storage/databases/development.hcx" {
+        .Some(development_file(app.root, "development.hcx")?)
+    } else { source.clone() }
+    let database = site_database(app.root, selected)?
     if !inspect_path(app.root, "tmp", true)? { std.sys.Fs.create_dir("${app.root}/tmp")? }
     let stage = "${app.root}/tmp/vamp-static"
     std.sys.Fs.create_dir_mode(stage, 448)?

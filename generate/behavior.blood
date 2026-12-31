@@ -1,6 +1,6 @@
 namespace vamp
 
-priv const BEHAVIOR_CONFIG: str = "config/behaviors.blood"
+priv const BEHAVIOR_CONFIG: str = "config/interactions.blood"
 
 priv struct BehaviorTarget {
     owner: ResourceNames
@@ -155,7 +155,7 @@ test "__RECORD__ only handles input from the connected __OWNER__ editor" {
         .replace("__VIEW__", target.owner.view)
     let suite = render_component(checks, ctx, spec).replace("__OWNER__", target.owner.record).replace("__SOURCE__", target.source)
     [
-        Proposal { path: "app/behaviors/$id.blood", content: code },
+        Proposal { path: "app/interactions/$id.blood", content: code },
         Proposal { path: "test/${id}_tests.blood", content: suite },
         Proposal { path: BEHAVIOR_CONFIG, registration: .Some("behavior ${spec.names.record}"),
             content: "    behaviors.push(${id}_behavior())" },

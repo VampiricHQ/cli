@@ -17,7 +17,7 @@ priv fn update_project(cwd: str) -> Option<Project> needs { std.sys.Fs } fails {
     let .Some(root) = find_root(cwd, "package.blood")? else { return .None }
     let receipt = "$root/$UPGRADE_RECEIPT"
     if !std.sys.Fs.exists(receipt)? {
-        if std.sys.Fs.exists("$root/vendor/vamp_web/package.blood")? {
+        if std.sys.Fs.exists("$root/framework/vamp_web/package.blood")? {
             fail plan_problem(UPGRADE_RECEIPT, "Restore this app's generator receipt or run vamp update --cli-only.")
         }
         return .None

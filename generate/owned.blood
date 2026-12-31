@@ -1,7 +1,7 @@
 namespace vamp
 
 priv fn owned_dependencies() -> Vec<str> {
-    [".vamp/generators/authentication-identity.json", "app/data/identity.blood", "app/policies/private.blood",
+    [".vamp/generators/authentication-identity.json", "app/data/identity.blood", "app/permissions/private.blood",
      "test/sessions_tests.blood", "config/routes/sessions.blood"]
 }
 

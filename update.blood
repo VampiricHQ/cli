@@ -29,7 +29,7 @@ priv fn plan_upgrade(app: Project, refresh: bool = false) -> Prepared needs { st
     if app.member != "." || app.pin != VAMP_BLOOD || APP_TEMPLATE != 2 {
         fail plan_problem("workspace.blood", "Use a generated Blood 0.0.24 app with the template 2 CLI")
     }
-    let vendor: Vec<str> = ["vendor/vamp_web/package.blood", "vendor/vamp_server/package.blood"]
+    let vendor: Vec<str> = ["framework/vamp_web/package.blood", "framework/vamp_server/package.blood"]
     let paths = vendor
     for item in [path.clone(), "config/boot.blood", "config/api_only.blood", "AGENTS.md", UPGRADE_TEST, "package.lock", "workspace.blood", "package.blood"] {
         paths.push(item.clone())
@@ -47,13 +47,13 @@ priv fn plan_upgrade(app: Project, refresh: bool = false) -> Prepared needs { st
         seen.push(output.path.lower())
     }
     if !refresh {
-        let _ = release_framework(app.root) ?? fail plan_problem("vendor", "Preview a framework upgrade with vamp update --local /path/to/framework/web --dry-run using sources matching vamp ${vamp_web.version()}")
+        let _ = release_framework(app.root) ?? fail plan_problem("framework", "Preview a framework upgrade with vamp update --local /path/to/framework/web --dry-run using sources matching vamp ${vamp_web.version()}")
     }
     let plan = Plan {}
     if receipt.template == APP_TEMPLATE { return Prepared { state, plan, receipt: path.clone() } }
     let api = upgrade_stylesheet(app.root)? is .None
     let sources = if api { bundled_api(app.name) } else { bundled_app(app.name) }
-    for file in ["vendor/vamp_web/package.blood", "vendor/vamp_server/package.blood", "package.lock", "config/boot.blood", "AGENTS.md"] {
+    for file in ["framework/vamp_web/package.blood", "framework/vamp_server/package.blood", "package.lock", "config/boot.blood", "AGENTS.md"] {
         let index = original_owner(receipt, file)?
         let current = original(state, file)?
         let old = current ?? ""
@@ -140,7 +140,7 @@ priv fn update_command(name: str) -> Command {
 priv fn upgrade_inputs(root: str, dir: str, mut files: Vec<ReleaseFile>)
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let here = if dir.is_empty() { root.clone() } else { "$root/$dir" }
-    let directories: Vec<str> = ["app", "config", "test", "db", "vendor", "lib", "shared", "clients"]
+    let directories: Vec<str> = ["app", "config", "test", "database", "framework", "vendor", "lib", "shared", "clients"]
     for item in std.sys.Fs.list(here)? {
         if item.name.starts_with(".") { continue }
         let path = if dir.is_empty() { item.name.clone() } else { "$dir/${item.name}" }
@@ -156,7 +156,7 @@ priv fn upgrade_inputs(root: str, dir: str, mut files: Vec<ReleaseFile>)
             // private drafts or stale generated fingerprints alongside the selected assets.
             if path.starts_with("app/assets/") && path != ASSET_DECLARATION && path != "app/assets/vamp.css" { continue }
             if path.ends_with(".blood") || path.ends_with(".json") || path == "app/assets/vamp.css" ||
-               path == "package.lock" || path == "AGENTS.md" || path.starts_with("test/fixtures/") {
+               path == "package.lock" || path == "AGENTS.md" || path.starts_with("test/sample_data/") {
                 files.push(digest_file(root, path)?)
             }
         }
@@ -240,7 +240,7 @@ priv fn upgrade_release_error(result: Reply) -> Diagnostic {
             return plan_problem("main.blood", "$reason Restore the generated RELEASE_BUILD editor guard")
         }
         if issue.message == "Could not read the release migration registry." {
-            return plan_problem("db/migrations.blood", "$reason Check the migration registry")
+            return plan_problem("database/migrations.blood", "$reason Check the migration registry")
         }
     }
     plan_problem("main.blood", "$reason Run vamp build --release locally for details")
@@ -300,7 +300,7 @@ priv fn update_app(app: Project, request: UpdateRequest) -> Reply
     } else { base }
     let scope = "Template $APP_TEMPLATE"
     if local is .Some {
-        let path = "vendor/vamp_web/package.blood"
+        let path = "framework/vamp_web/package.blood"
         let installed = runtime_version(original(work.state, path)? ?? "", "vamp_web")?
         let target = vamp_web.version()
         let version = if installed == target { target.clone() } else { "$installed → $target" }

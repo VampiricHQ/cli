@@ -222,7 +222,7 @@ priv fn compile_client(app: Project, cache: Option<ExporterCache> = .None) -> st
             } else if bindings.is_empty() {
                 "Run vamp doctor --browser and check client/main.blood and journal_rules/title.blood."
             } else {
-                "Run vamp check. Keep config/behaviors.blood and its registered rules portable and capability-free."
+                "Run vamp check. Keep config/interactions.blood and its registered rules portable and capability-free."
             }
             fail Diagnostic { code: "VAMP_WASM_BUILD", message: "Blood could not compile the isolated client.",
                 hint: .Some(hint) }

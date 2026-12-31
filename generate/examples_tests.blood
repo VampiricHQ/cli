@@ -23,8 +23,9 @@ test "pinned example previews are deterministic offline and reject mixed modes o
             assert source.revision.len() == 40 && source.sha256.len() == 64
             assert first.body.data.summary.contains(source.revision) && first.body.data.summary.contains(source.sha256)
             let encoded = std.json.encode(first.body)
+            assert encoded.contains("vamp_hemocortex@$EXAMPLE_ADAPTER")
             for part in ["package.lock", "workspace.blood", "Clock, Fs and Net", "config/database.blood",
-                         "config/example_database.json", "tmp/development.hcx", "tmp/test.hcx"] {
+                         "config/example_database.json", "storage/databases/development.hcx", "tmp/test.hcx"] {
                 assert encoded.contains(part)
             }
         }
@@ -97,7 +98,7 @@ test "example config drives db and server together without changing ordinary app
     provide { std.sys.MemFs, std.sys.Env.Test } {
         component_root()?
         let defaults = DatabaseOptions { environment: "development", database: .None }
-        assert database_target(locate_project("/project")?, defaults)? == "/project/tmp/development.sqlite3"
+        assert database_target(locate_project("/project")?, defaults)? == "/project/storage/databases/development.sqlite3"
         std.sys.Fs.make_dir_all("/project/.vamp")?
         std.sys.write_text("/project/$EXAMPLE_RECEIPT", "{}")?
         assert (try locate_project("/project")) is .Err
@@ -117,7 +118,7 @@ test "example config drives db and server together without changing ordinary app
         assert database_target(remote, defaults)? == endpoint
         let options = cli.parse<ServerOptions>(["--port", "0"])?
         assert server_command(remote, options)?.args == ["server", "--port", "0", "--database", endpoint.clone()]
-        for bad in ["hc://localhost:123", "hc://127.0.0.1:0", "/tmp/other.hcx", "tmp/development.sqlite3", "tmp/../bad.hcx", "tmp/test.hcx"] {
+        for bad in ["hc://localhost:123", "hc://127.0.0.1:0", "/tmp/other.hcx", "storage/databases/development.sqlite3", "tmp/../bad.hcx", "tmp/test.hcx"] {
             targets.development = bad.clone()
             std.sys.write_text("/project/$EXAMPLE_DATABASE", std.json.encode(targets))?
             assert (try locate_project("/project")) is .Err

@@ -52,12 +52,12 @@ test "one route declaration and its handler land in their own blocks only" {
 }
 
 priv fn component_root() needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all("/project/test/fixtures")?
-    std.sys.write_text("/project/test/fixtures/registry_tests.blood", "namespace blog\n    // vamp:begin fixtures\n    // vamp:end fixtures\n    // vamp:begin fixture_loaders\n    // vamp:end fixture_loaders\n")?
-    std.sys.Fs.make_dir_all("/project/db")?
+    std.sys.Fs.make_dir_all("/project/test/sample_data")?
+    std.sys.write_text("/project/test/sample_data/registry_tests.blood", "namespace blog\n    // vamp:begin fixtures\n    // vamp:end fixtures\n    // vamp:begin fixture_loaders\n    // vamp:end fixture_loaders\n")?
+    std.sys.Fs.make_dir_all("/project/database")?
     std.sys.Fs.make_dir_all("/project/config")?
     std.sys.write_text("/project/package.blood", "Package {\n name: \"blog\"\n entry: \"blog.main\"\n toolchain: \"0.0.24\"\n}")?
-    std.sys.write_text("/project/db/migrations.blood", "namespace blog\n    // vamp:begin migrations\n    // vamp:end migrations\n")?
+    std.sys.write_text("/project/database/migrations.blood", "namespace blog\n    // vamp:begin migrations\n    // vamp:end migrations\n")?
     std.sys.write_text("/project/config/routes.blood", "namespace blog\n    // vamp:begin routes\n    // vamp:end routes\n        // vamp:begin handlers\n        // vamp:end handlers\n")?
 }
 
@@ -73,17 +73,17 @@ test "migration and model creation stop on edits and keep migration numbers acro
     provide { std.sys.MemFs } {
         component_root()?
         assert generate_component("migration", "CreatePosts", true).body.ok
-        assert !std.sys.Fs.exists("/project/db/migrate")?
+        assert !std.sys.Fs.exists("/project/database/changes")?
         for name in ["CreatePosts", "CreatePages"] {
             assert generate_component("migration", name, false).body.ok
         }
         let repeat = generate_component("migration", "CreatePosts", false)
         assert repeat.body.ok && repeat.body.data.changes.len() == 3
         for change in repeat.body.data.changes { assert change.operation == "unchanged" }
-        assert std.sys.Fs.list("/project/db/migrate")?.len() == 2
-        let path = "/project/db/migrate/001_create_posts.blood"
+        assert std.sys.Fs.list("/project/database/changes")?.len() == 2
+        let path = "/project/database/changes/001_create_posts.blood"
         assert std.sys.Fs.read_text(path)?.contains("CREATE TABLE")
-        assert std.sys.Fs.read_text("/project/db/migrations.blood")?.count("create_posts_001(),") == 1
+        assert std.sys.Fs.read_text("/project/database/migrations.blood")?.count("create_posts_001(),") == 1
         assert generate_component("model", "Post", false).body.ok
         let model = "/project/app/data/post.blood"
         assert std.sys.Fs.read_text(model)?.contains("visible_posts")
@@ -129,7 +129,7 @@ test "a component can inherit field types and defaults from an existing model re
         assert execute_generation("/project", generators(), model).body.ok
         let policy = GenerationRequest { name: "generate policy", args: ["Post"], dry_run: false }
         assert execute_generation("/project", generators(), policy).body.ok
-        let test_text = std.sys.Fs.read_text("/project/test/policies/post_tests.blood")?
+        let test_text = std.sys.Fs.read_text("/project/test/permissions/post_tests.blood")?
         assert test_text.contains("O'Brien $$$$6") && test_text.contains("published: false")
         assert !generate_component("view", "Post", true).body.ok
     }

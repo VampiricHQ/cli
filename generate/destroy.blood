@@ -100,7 +100,7 @@ priv fn inverse_batch(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } 
     }
     reject_overlap(work.state, work.receipt, expected)?
     if expected.migration is .Some(n) {
-        let registry = original(work.state, "db/migrations.blood")? ?? fail plan_problem(work.receipt, "Missing migration registry")
+        let registry = original(work.state, "database/migrations.blood")? ?? fail plan_problem(work.receipt, "Missing migration registry")
         let next = migration_number(work.state.migrations, registry, .None)?
         if n == 0 || n != next - 1 {
             fail plan_problem(work.receipt, "Only the newest pending migration can be removed")
@@ -120,7 +120,7 @@ priv fn inverse_batch(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } 
                 whole_file = true
             }
         }
-        let reason = if path.starts_with("db/migrate/") {
+        let reason = if path.starts_with("database/changes/") {
             "verify pending migration in development before removal"
         } else if whole_file { "unchanged generated file" } else { "remove only the matching registrations" }
         plan.edits.push(Edit {
@@ -301,7 +301,7 @@ priv fn check_inverse(app: Project, mut work: Prepared)
         let current = original(complete, file.path)?
         if file.content != current { fail plan_problem(file.path, "Source changed since preview") }
     }
-    if complete.migrations != work.state.migrations { fail plan_problem("db/migrate", "Migration list changed since preview") }
+    if complete.migrations != work.state.migrations { fail plan_problem("database/changes", "Migration list changed since preview") }
     // Stage the enclosing workspace for member apps: their toolchain and
     // sibling dependencies live outside the app root, so staging the app
     // alone cannot even be located, let alone typechecked.

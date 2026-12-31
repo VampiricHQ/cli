@@ -33,8 +33,8 @@ priv fn component_info(kind: str, description: str) -> CommandInfo {
 priv fn migration_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
     let name = "create_${spec.names.plural}"
     [
-        Proposal { path: "db/migrate/${ctx.number}_$name.blood", content: migration_source(ctx.app, spec, ctx.number) },
-        Proposal { path: "db/migrations.blood", registration: .Some("migration ${ctx.number}"),
+        Proposal { path: "database/changes/${ctx.number}_$name.blood", content: migration_source(ctx.app, spec, ctx.number) },
+        Proposal { path: "database/migrations.blood", registration: .Some("migration ${ctx.number}"),
                    content: "        ${name}_${ctx.number}()," },
     ]
 }
@@ -142,8 +142,8 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
         }
     }
     if name == "generate route" || name == "generate test" || spec.json_output {
-        let state = snapshot(root, ["db/migrations.blood"])?
-        let source = original(state, "db/migrations.blood")? ?? fail plan_problem("db/migrations.blood", "Missing migration registry")
+        let state = snapshot(root, ["database/migrations.blood"])?
+        let source = original(state, "database/migrations.blood")? ?? fail plan_problem("database/migrations.blood", "Missing migration registry")
         let _ = migration_number(state.migrations, source, .None)?
         for file in state.migrations {
             if file.ends_with("_create_${spec.names.plural}.blood") {
@@ -151,18 +151,18 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
             }
         }
         if ctx.number.is_empty() && name == "generate test" {
-            fail plan_problem("db/migrate", "Run vamp generate migration ${spec.names.record} with matching fields first")
+            fail plan_problem("database/changes", "Run vamp generate migration ${spec.names.record} with matching fields first")
         }
     }
     if needs_migration(name) {
         let receipt = receipt_path(name, spec)?
-        let files: Vec<str> = [receipt.clone(), "db/migrations.blood"]
+        let files: Vec<str> = [receipt.clone(), "database/migrations.blood"]
         if name == "generate scaffold" { files.push(BEHAVIOR_CONFIG.clone()) }
         let state = snapshot(root, files)?
         if name == "generate scaffold" {
             ctx.behavior_forms = (original(state, BEHAVIOR_CONFIG)? ?? "").contains("fn editor_behavior(")
         }
-        let source = original(state, "db/migrations.blood")? ?? fail plan_problem("db/migrations.blood", "Missing migration registry")
+        let source = original(state, "database/migrations.blood")? ?? fail plan_problem("database/migrations.blood", "Missing migration registry")
         let number: Option<u64> = .None
         if original(state, receipt)? is .Some(bytes) {
             let previous = std.json.decode<Receipt>(bytes) ?? fail plan_problem(receipt, "Cannot read migration receipt")
@@ -172,7 +172,7 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
         }
         let next = migration_number(state.migrations, source, number)?
         if name == "generate storage" && number is .None && queue_number(state.migrations, QUEUE_MIGRATION)? is .None {
-            if next >= 9223372036854775806 { fail plan_problem("db/migrate", "Two migration numbers are needed") }
+            if next >= 9223372036854775806 { fail plan_problem("database/changes", "Two migration numbers are needed") }
             ctx.install_queue = true
             next += 1
         }
@@ -213,13 +213,13 @@ priv fn test_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
 
 priv fn fixture_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
     let files = fixture_registration(spec)
-    files.push(Proposal { path: "test/fixtures/${spec.names.plural}_tests.blood", content: fixture_source(ctx.app, spec) })
+    files.push(Proposal { path: "test/sample_data/${spec.names.plural}_tests.blood", content: fixture_source(ctx.app, spec) })
     files
 }
 
 priv fn policy_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
-    [Proposal { path: "app/policies/${spec.names.singular}.blood", content: policy_source(ctx.app, spec) },
-     Proposal { path: "test/policies/${spec.names.singular}_tests.blood", content: policy_test_source(ctx.app, spec) }]
+    [Proposal { path: "app/permissions/${spec.names.singular}.blood", content: policy_source(ctx.app, spec) },
+     Proposal { path: "test/permissions/${spec.names.singular}_tests.blood", content: policy_test_source(ctx.app, spec) }]
 }
 
 priv fn existing_spec(record: Receipt, path: str) -> ResourceSpec fails { Diagnostic } {

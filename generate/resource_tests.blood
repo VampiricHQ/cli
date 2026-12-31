@@ -16,13 +16,13 @@ test "resource creates one private receipt per model and names the policy and te
             assert std.sys.Fs.exists("/project/${info.model}")?
             assert std.sys.Fs.exists("/project/${info.controller}")?
             assert std.sys.Fs.exists("/project/${info.request_test}")?
-            assert std.sys.Fs.exists("/project/test/fixtures/${info.plural}_tests.blood")?
+            assert std.sys.Fs.exists("/project/test/sample_data/${info.plural}_tests.blood")?
             assert !std.sys.Fs.exists("/project/${info.view}")?
             assert !std.sys.Fs.read_text("/project/config/routes.blood")?.contains(info.plural)
             assert generate_component("resource", record, false).body.ok
         }
         assert std.sys.Fs.list("/project/.vamp/generators")?.len() == 2
-        assert std.sys.Fs.exists("/project/db/migrate/002_create_blog_pages.blood")?
+        assert std.sys.Fs.exists("/project/database/changes/002_create_blog_pages.blood")?
     }
 }
 
@@ -47,7 +47,7 @@ test "a conflicted resource never leaves a pending migration" {
         std.sys.Fs.make_dir_all("/project/app/data")?
         std.sys.write_text("/project/app/data/post.blood", "custom")?
         assert !generate_component("resource", "Post", false).body.ok
-        assert !std.sys.Fs.exists("/project/db/migrate")?
+        assert !std.sys.Fs.exists("/project/database/changes")?
         assert std.sys.Fs.read_text("/project/app/data/post.blood")? == "custom"
     }
 }

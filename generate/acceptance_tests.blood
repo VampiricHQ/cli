@@ -16,18 +16,18 @@ priv fn run_acceptance(bin: str, root: str, args: [str], expected: u8 = 0) -> st
 
 priv fn repair_title(root: str) needs { std.sys.Fs, std.r#test.Asserts }
     fails { std.sys.IoError, std.Malformed } {
-    for path in ["app/pages/posts.blood", "app/actions/posts.blood", "test/posts_tests.blood", "test/fixtures/posts_tests.blood"] {
+    for path in ["app/pages/posts.blood", "app/actions/posts.blood", "test/posts_tests.blood", "test/sample_data/posts_tests.blood"] {
         let file = "$root/$path"
         let before = std.sys.Fs.read_text(file)?
         let after = before.replace("title", "headline").replace("<headline>", "<title>").replace("</headline>", "</title>")
         assert after != before
         std.sys.write_text(file, after)?
     }
-    let registry = "$root/db/migrations.blood"
+    let registry = "$root/database/migrations.blood"
     let before = std.sys.Fs.read_text(registry)?
     let marker = "        // vamp:end migrations"
     assert before.count(marker) == 1
-    std.sys.write_text("$root/db/migrate/002_rename_post_title.blood", acceptance_file("rename.blood.in")?)?
+    std.sys.write_text("$root/database/changes/002_rename_post_title.blood", acceptance_file("rename.blood.in")?)?
     std.sys.write_text(registry, before.replace(marker, "        rename_post_title_002(),\n$marker"))?
 }
 
@@ -76,7 +76,7 @@ test "two isolated apps survive a compiler-guided rename and a forward migration
                 assert std.sys.Fs.exists("$app/${row.path}")?
             }
             assert actual == paths
-            let original = "$app/db/migrate/001_create_posts.blood"
+            let original = "$app/database/changes/001_create_posts.blood"
             let ddl = std.sys.Fs.read_text(original)?
             let _ = run_acceptance(bin, app, ["db", "migrate"])?
             let routes = run_acceptance(bin, app, ["routes"])?

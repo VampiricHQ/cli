@@ -78,7 +78,7 @@ priv fn release_copy(root: str, target: str, path: str) needs { std.sys.Fs } fai
 priv fn stage_sources(root: str, target: str, dir: str, api: bool)
     needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
     let source = if dir.is_empty() { root.clone() } else { "$root/$dir" }
-    let allowed: Vec<str> = ["app", "config", "db", "vendor", "lib", "shared", "clients"]
+    let allowed: Vec<str> = ["app", "config", "database", "framework", "vendor", "lib", "shared", "clients"]
     for item in std.sys.Fs.list(source)? {
         if item.name.starts_with(".") { continue }
         let path = if dir.is_empty() { item.name.clone() } else { "$dir/${item.name}" }
@@ -170,10 +170,10 @@ priv fn release_schema(payload: str, binary: str, hemocortex: bool = false) -> i
 priv fn release_framework(root: str) -> str needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let expected = vamp_web.version()
     for package in ["vamp_web", "vamp_server"] {
-        let path = "vendor/$package/package.blood"
+        let path = "framework/$package/package.blood"
         let manifest = manifest_text("$root/$path")?
         if string_field(manifest, path, "name")? != package || string_field(manifest, path, "version")? != expected {
-            fail release_error("Match the vendored web and server packages to the installed vamp version.")
+            fail release_error("Match the Web and Server packages in framework/ to the installed vamp version.")
         }
     }
     expected

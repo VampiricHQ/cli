@@ -46,8 +46,8 @@ priv fn queue_migration_source(app: str, number: str, migration: str) -> str {
 priv fn queue_installer(app: str, number: str, migration: str = QUEUE_MIGRATION) -> Vec<Proposal> {
     if number.is_empty() { return [] }
     [
-        Proposal { path: "db/migrate/${number}_$migration.blood", content: queue_migration_source(app, number, migration) },
-        Proposal { path: "db/migrations.blood", registration: .Some("migration $number"),
+        Proposal { path: "database/changes/${number}_$migration.blood", content: queue_migration_source(app, number, migration) },
+        Proposal { path: "database/migrations.blood", registration: .Some("migration $number"),
                    content: "        ${migration}_$number()," },
     ]
 }
@@ -56,7 +56,7 @@ priv fn queue_number(files: [str], migration: str) -> Option<str> fails { Diagno
     let number: Option<str> = .None
     for file in files {
         if !file.ends_with("_$migration.blood") { continue }
-        if number is .Some { fail plan_problem("db/migrate", "Keep one $migration migration") }
+        if number is .Some { fail plan_problem("database/changes", "Keep one $migration migration") }
         number = .Some((file.split_once("_") ?? fail plan_problem(file, "Invalid queue migration name")).before)
     }
     number
@@ -65,10 +65,10 @@ priv fn queue_number(files: [str], migration: str) -> Option<str> fails { Diagno
 /// Later jobs observe the shared migration and its registration without claiming ownership.
 priv fn shared_queue(root: str, migration: str) -> Vec<Proposal> needs { std.sys.Fs } fails { Diagnostic } {
     let app = locate_project(root)?
-    let state = snapshot(root, ["db/migrations.blood"])?
-    let source = original(state, "db/migrations.blood")? ?? fail plan_problem("db/migrations.blood", "Missing migration registry")
+    let state = snapshot(root, ["database/migrations.blood"])?
+    let source = original(state, "database/migrations.blood")? ?? fail plan_problem("database/migrations.blood", "Missing migration registry")
     let _ = migration_number(state.migrations, source, .None)?
-    let number = queue_number(state.migrations, migration)? ?? fail plan_problem("db/migrate", "Restore the shared $migration migration")
+    let number = queue_number(state.migrations, migration)? ?? fail plan_problem("database/changes", "Restore the shared $migration migration")
     queue_installer(app.name, number, migration)
 }
 

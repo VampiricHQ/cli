@@ -9,19 +9,19 @@ test "field plans refuse absent targets, unsafe defaults, duplicates and ambiguo
         component_root()?
         assert !add_column(["Post", "summary:str=Pending"]).body.ok
         assert generate_component("scaffold", "Post", false).body.ok
-        let registry = std.sys.Fs.read_text("/project/db/migrations.blood")?
+        let registry = std.sys.Fs.read_text("/project/database/migrations.blood")?
         for field in ["title:str=Duplicate", "summary:str", "rank:i64=1", "value:float=0", "kind:references", "published:bool=true"] {
             assert !add_column(["Post", field.clone()]).body.ok
         }
         assert !add_column(["Post"]).body.ok
         assert !add_column(["Post", "first:str=A", "second:str=B"]).body.ok
-        assert std.sys.Fs.list("/project/db/migrate")?.len() == 1
+        assert std.sys.Fs.list("/project/database/changes")?.len() == 1
         assert std.sys.Fs.list("/project/.vamp/generators")?.len() == 1
-        assert std.sys.Fs.read_text("/project/db/migrations.blood")? == registry
+        assert std.sys.Fs.read_text("/project/database/migrations.blood")? == registry
         let long_field = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:str=Pending"
         assert add_column(["Post", long_field.clone()]).body.ok
         assert add_column(["Post", long_field.clone()]).body.ok
-        assert std.sys.Fs.list("/project/db/migrate")?.len() == 2
+        assert std.sys.Fs.list("/project/database/changes")?.len() == 2
     }
 }
 
@@ -32,7 +32,7 @@ test "field plans refuse a column already mapped by a handwritten row declaratio
         let model = std.sys.Fs.read_text("/project/app/data/post.blood")?
         std.sys.write_text("/project/app/data/post.blood", "$model\n@sql.Row(column: \"summary\") blurb: str,\n")?
         assert !add_column(["Post", "summary:str=Pending"]).body.ok
-        assert std.sys.Fs.list("/project/db/migrate")?.len() == 1
+        assert std.sys.Fs.list("/project/database/changes")?.len() == 1
     }
 }
 
@@ -41,7 +41,7 @@ test "an untouched field generation can be destroyed by field name" {
         component_root()?
         assert generate_component("scaffold", "Post", false).body.ok
         assert add_column(["Post", "summary:str=Pending"]).body.ok
-        assert std.sys.Fs.exists("/project/db/migrate/002_add_summary_to_posts.blood")?
+        assert std.sys.Fs.exists("/project/database/changes/002_add_summary_to_posts.blood")?
         assert std.sys.Fs.exists("/project/.vamp/generators/field-post-summary.json")?
         assert dispatch(["destroy", "field", "Post", "summary", "--dry-run", "--json"]).action is .Destroy(_)
         assert exit_code(immediate(["destroy", "field", "Post"]).status) == 2
@@ -50,10 +50,10 @@ test "an untouched field generation can be destroyed by field name" {
         let batch = registered_batch("/project", "blog", req)?
         let work = inverse_batch("/project", batch)?
         apply_plan("/project", work)?
-        assert !std.sys.Fs.exists("/project/db/migrate/002_add_summary_to_posts.blood")?
+        assert !std.sys.Fs.exists("/project/database/changes/002_add_summary_to_posts.blood")?
         assert !std.sys.Fs.exists("/project/.vamp/generators/field-post-summary.json")?
-        assert !std.sys.Fs.read_text("/project/db/migrations.blood")?.contains("add_summary_to_posts")
-        assert std.sys.Fs.exists("/project/db/migrate/001_create_posts.blood")?
+        assert !std.sys.Fs.read_text("/project/database/migrations.blood")?.contains("add_summary_to_posts")
+        assert std.sys.Fs.exists("/project/database/changes/001_create_posts.blood")?
     }
 }
 
@@ -68,15 +68,15 @@ test "field changes reuse the registered plural and publish only storage with an
         let plan = add_column(args, true)
         std.r#test.assert_eq(render(plan), plan.body.ok, true)
         assert plan.body == add_column(args, true).body
-        assert std.sys.Fs.list("/project/db/migrate")?.len() == 1
+        assert std.sys.Fs.list("/project/database/changes")?.len() == 1
         assert plan.body.data.changes.len() == 3
         assert render(plan).contains("validate_person") && render(plan).contains("app/pages/people.blood")
         assert add_column(args).body == plan.body
-        let ddl = std.sys.Fs.read_text("/project/db/migrate/002_add_summary_to_people.blood")?
+        let ddl = std.sys.Fs.read_text("/project/database/changes/002_add_summary_to_people.blood")?
         assert ddl.contains("ALTER TABLE") && ddl.contains("DEFAULT 'O''Brien'")
         assert ddl.contains("add_summary_to_people_002()") && ddl.contains("add_pg_summary_to_people_002()")
         assert add_column(["Person", "active:bool=false"]).body.ok
-        let second = std.sys.Fs.read_text("/project/db/migrate/003_add_active_to_people.blood")?
+        let second = std.sys.Fs.read_text("/project/database/changes/003_add_active_to_people.blood")?
         assert second.contains("CHECK") && second.contains("BOOLEAN NOT NULL DEFAULT FALSE")
         assert !add_column(["Person", "summary:str=Different"]).body.ok
         let again = add_column(args)

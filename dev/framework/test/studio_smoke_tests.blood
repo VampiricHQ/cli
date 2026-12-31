@@ -63,11 +63,11 @@ test "db studio supervises isolated projects and can detach from a shared server
         let cli = stage_studio(temp.path(), binary ?? fail std.NotFound {})?
         let first = temp.join("first project")?
         let second = temp.join("second")?
-        std.sys.Fs.make_dir_all("$first/tmp")?
+        std.sys.Fs.make_dir_all("$first/storage/databases")?
         std.sys.Fs.create_dir(second)?
         std.sys.write_text("$first/package.blood", "Package {}")?
         std.sys.write_text("$second/package.blood", "Package {}")?
-        std.sys.write_text("$first/tmp/development.sqlite3", "unrelated")?
+        std.sys.write_text("$first/storage/databases/development.sqlite3", "unrelated")?
         let a = studio_launch(cli, first)?
         defer a.abort()
         let primary = studio_ready(mut a)?
@@ -83,7 +83,7 @@ test "db studio supervises isolated projects and can detach from a shared server
         stop(mut shared)?
         let _ = studio_api(primary, "catalog", "{}")?
         stop(mut a)?
-        let file = "$first/tmp/development.hcx"
+        let file = "$first/storage/databases/development.hcx"
         let id = std.sys.Fs.stat(file)?.file_id()
         let restarted = studio_launch(cli, first)?
         defer restarted.abort()
@@ -93,8 +93,8 @@ test "db studio supervises isolated projects and can detach from a shared server
         stop(mut restarted)?
         let _ = studio_api(other, "catalog", "{}")?
         stop(mut b)?
-        assert (std.sys.Fs.stat("$second/tmp")?.mode & 63) == 0
-        assert std.sys.Fs.read_text("$first/tmp/development.sqlite3")? == "unrelated"
+        assert (std.sys.Fs.stat("$second/storage/databases")?.mode & 63) == 0
+        assert std.sys.Fs.read_text("$first/storage/databases/development.sqlite3")? == "unrelated"
     }
 }
 
@@ -117,9 +117,9 @@ test "the installed CLI publishes a Studio blog with just its public articles an
         let create = installed_command(source, temp.path(), ["new", "myblog", "--static", "--hemocortex", "--no-wasm"])?
         std.r#test.assert_eq(create.stderr, create.status, .Code(0))
         let root = temp.join("myblog")?
-        assert std.sys.Fs.exists("$root/tmp/development.hcx")? && !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+        assert std.sys.Fs.exists("$root/storage/databases/development.hcx")? && !std.sys.Fs.exists("$root/storage/databases/development.sqlite3")?
         for path in ["static_media.blood", "static_site.blood"] {
-            assert std.sys.Fs.read_text("$root/vendor/vamp_web/$path")? == std.sys.Fs.read_text("$source/web/$path")?
+            assert std.sys.Fs.read_text("$root/framework/vamp_web/$path")? == std.sys.Fs.read_text("$source/web/$path")?
         }
         let studio = studio_launch("$source/bin/vamp", root)?
         defer studio.abort()

@@ -1,6 +1,6 @@
 # Build a static site with Vampiric
 
-Use the [Vamp CLI 0.0.7](README.md#install-for-your-user) and Blood
+Use the [Vamp CLI 0.0.8](README.md#install-for-your-user) and Blood
 0.0.24. Run `vamp new journal` and press Enter four times for the
 [Studio blog](#build-from-hemocortex) with Blood WebAssembly and daisyUI.
 Use `vamp new journal --yes` for the same result in a script. For fixed
@@ -20,7 +20,7 @@ site with a frozen lockfile after its checks and tests.
 
 ## Preview the exported files
 
-With Vamp CLI 0.0.7, run `vamp preview` from the project
+With Vamp CLI 0.0.8, run `vamp preview` from the project
 folder after a build. Open <http://127.0.0.1:8000/> and follow a link to a
 nested page. Vamp serves only `dist/` on loopback, including exported blog
 articles and assets. It starts no application or database.
@@ -33,14 +33,14 @@ and refresh to see changes. Press Ctrl+C to stop.
 The CLI includes a renderer built from the same Blood templates as the Studio
 starter. On a fresh checkout, `vamp build --release` can use it immediately for
 the original HTML or WASM starter with daisyUI. It checks the project name,
-source paths and bytes, migrations, vendored runtime, manifests and lockfile
+source paths and bytes, migrations, framework runtime, manifests and lockfile
 against the release. You can change the database, local JSON, media and compiled
 CSS without changing that code. A new project still locks dependencies, checks
 the application and runs its boot tests during `vamp new`.
 
 For a custom standalone site, `vamp build --release` compiles the Blood exporter
 once per set of inputs. A fresh checkout can reuse it from the same private
-cache when the relative Blood filenames and contents, vendored code, manifests,
+cache when the relative Blood filenames and contents, framework code, manifests,
 lockfile, entry point and toolchain match. Changing a view or dependency selects
 a different executable. Plain `vamp build` keeps using the development compiler.
 
@@ -210,7 +210,7 @@ leaves `dist/` untouched.
 ## Build from Hemocortex
 
 With access to the pinned Hemocortex Git packages, generate the
-database-backed starter. It includes a private `tmp/development.hcx` with
+database-backed starter. It includes a private `storage/databases/development.hcx` with
 one published story and one draft. New clones can recreate the data with
 `vamp db prepare` and `vamp db seed`.
 
@@ -258,8 +258,8 @@ withdraw those files from the public site.
 
 To add galleries to an existing cover-only starter, generate a new sibling
 blog as a reference. Add the forward migration from
-`db/migrate/003_create_post_images.blood` and register it after the first
-two entries in `db/migrations.blood`. Use the next free migration number
+`database/changes/003_create_post_images.blood` and register it after the first
+two entries in `database/migrations.blood`. Use the next free migration number
 if 003 is taken. Merge the publication model, view and tests into your app,
 keeping its namespace and local edits. Run `vamp db prepare` against your
 existing database, then `vamp test` and `vamp build --release`.

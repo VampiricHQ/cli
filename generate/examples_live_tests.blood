@@ -27,12 +27,12 @@ test "the local CLI installs each pinned application outside a source tree and p
             assert std.json.decode<Envelope>(run_acceptance(cli, temp.path(), args)?)?.data.changes.is_empty()
             for expected in [4u64, 0u64] {
                 let db = std.json.decode<Envelope>(run_acceptance(cli, dir, ["db", "prepare"])?)?
-                assert db.data.database_path == "$dir/tmp/development.hcx"
+                assert db.data.database_path == "$dir/storage/databases/development.hcx"
                 assert db.data.database is .Some(report) && report.applied == expected
             }
-            let data = std.sys.Fs.read_regular_bounded_nofollow("$dir/tmp/development.hcx", 16_777_216)?
+            let data = std.sys.Fs.read_regular_bounded_nofollow("$dir/storage/databases/development.hcx", 16_777_216)?
             assert data.len() >= 11 && data.view_of()[0..11] == b"HEMOCORTEX\0"
-            assert !std.sys.Fs.exists("$dir/tmp/development.sqlite3")?
+            assert !std.sys.Fs.exists("$dir/storage/databases/development.sqlite3")?
             let routes = run_acceptance(cli, dir, ["routes"])?
             assert routes.contains("\"pattern\":\"/ready\"") && routes.contains("\"pattern\":\"/\"")
             let changed = "$dir/main.blood"

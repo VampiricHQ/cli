@@ -17,19 +17,19 @@ test "job names, dry runs and reruns use one registry and freeze just one migrat
         assert !generate_component("job", "PublishPost", true).body.ok
         let preview = generate_job("PublishPost", true)
         std.r#test.assert_eq(render(preview), preview.body.ok, true)
-        assert !std.sys.Fs.exists("/project/db/migrate")?
+        assert !std.sys.Fs.exists("/project/database/changes")?
         let first = generate_job("PublishPost", false)
         assert first.body.ok && first.body.data == preview.body.data
         let source = std.sys.Fs.read_text("/project/app/jobs/publish_post.blood")?
         assert source.contains("fn enqueue_publish_post(") && source.contains("fn perform_publish_post(")
         assert std.sys.Fs.exists("/project/test/publish_post_job_tests.blood")?
-        let migration = "/project/db/migrate/001_create_vamp_jobs.blood"
+        let migration = "/project/database/changes/001_create_vamp_jobs.blood"
         let ddl = std.sys.Fs.read_text(migration)?
         assert ddl.contains("CREATE TABLE vamp_jobs") && ddl.contains("CREATE INDEX") && ddl.contains("IDENTITY")
         assert generate_job("ArchivePost", false).body.ok
         let registry = std.sys.Fs.read_text("/project/config/jobs.blood")?
         assert registry.count("perform_publish_post(") == 1 && registry.count("perform_archive_post(") == 1
-        assert std.sys.Fs.read_text("/project/db/migrations.blood")?.count("create_vamp_jobs") == 1
+        assert std.sys.Fs.read_text("/project/database/migrations.blood")?.count("create_vamp_jobs") == 1
         for name in ["PublishPost", "ArchivePost"] {
             let repeat = generate_job(name, false)
             std.r#test.assert_eq(render(repeat), repeat.body.ok, true)
@@ -51,10 +51,10 @@ test "a shared queue cannot be removed while a later job depends on it" {
         let second = registered_batch("/project", "blog", .{ kind: "job", record: "CleanUp" })?
         let remove = inverse_batch("/project", second)?
         apply_plan("/project", remove)?
-        assert std.sys.Fs.exists("/project/db/migrate/001_create_vamp_jobs.blood")?
+        assert std.sys.Fs.exists("/project/database/changes/001_create_vamp_jobs.blood")?
         let last = inverse_batch("/project", owner)?
         apply_plan("/project", last)?
-        assert !std.sys.Fs.exists("/project/db/migrate/001_create_vamp_jobs.blood")?
+        assert !std.sys.Fs.exists("/project/database/changes/001_create_vamp_jobs.blood")?
     }
 }
 

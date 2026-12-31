@@ -4,10 +4,10 @@ priv fn schema_path(snapshot: vamp_web.SchemaSnapshot, difference: str) -> str {
     for row in snapshot.migrations {
         if (difference == "migration ${row.version} ${row.name}" || difference == "table ${row.name.strip_prefix("create_") ?? ""}") &&
             row.version > 0 && valid_identifier(row.name) {
-            return "db/migrate/${migration_digits(row.version.to_u64())}_${row.name}.blood"
+            return "database/changes/${migration_digits(row.version.to_u64())}_${row.name}.blood"
         }
     }
-    "db/migrations.blood"
+    "database/migrations.blood"
 }
 
 priv fn schema_storage(path: str, replay: bool) -> vamp_web.SchemaSnapshot
@@ -27,9 +27,9 @@ priv fn schema_storage(path: str, replay: bool) -> vamp_web.SchemaSnapshot
             catalog
         }
     } catch {
-        sql.Error.Usage => fail schema_error("Unsupported schema or SQL construct", "db/migrate"),
+        sql.Error.Usage => fail schema_error("Unsupported schema or SQL construct", "database/changes"),
         Diagnostic { code, message, path: location, hint, .. } => fail Diagnostic { code, message, path: location, hint },
-        _ => fail schema_error("Unable to read the complete SQLite catalog", "db/migrate"),
+        _ => fail schema_error("Unable to read the complete SQLite catalog", "database/changes"),
     }
 }
 
@@ -75,19 +75,19 @@ priv fn run_schema(app: Project, exe: str, path: str, request: DatabaseRequest, 
     defer work.close_quiet()
     let scratch = work.join("replay.sqlite3")?
     let replay = ToolRunner.run(tool_command(app.root, exe, database_args("migrate", scratch, group)))?
-    if replay.status != 0 { fail schema_error("Clean migration replay failed", "db/migrations.blood") }
+    if replay.status != 0 { fail schema_error("Clean migration replay failed", "database/migrations.blood") }
     let expected = schema_storage(scratch, true)?
     if name == "db schema load" {
         publish_schema(path, scratch, snapshot, expected)?
     } else {
         verify_schema(expected, path)?
         let status = ToolRunner.run(tool_command(app.root, exe, database_args("status", path, group)))?
-        let report = std.json.decode<vamp_web.DatabaseReport>(status.stdout) ?? fail schema_error("Could not read migration status", "db/migrations.blood")
+        let report = std.json.decode<vamp_web.DatabaseReport>(status.stdout) ?? fail schema_error("Could not read migration status", "database/migrations.blood")
         if status.status != 0 || !report.error.is_empty() || report.migrations.len() != expected.migrations.len() {
-            fail schema_error("The current migration registry does not match the database", "db/migrations.blood")
+            fail schema_error("The current migration registry does not match the database", "database/migrations.blood")
         }
         for entry in report.migrations {
-            if entry.state != "applied" { fail schema_error("Pending migration ${entry.id} ${entry.name}", "db/migrations.blood") }
+            if entry.state != "applied" { fail schema_error("Pending migration ${entry.id} ${entry.name}", "database/migrations.blood") }
         }
         if name == "db schema dump" {
             let content = vamp_web.schema_text(expected)

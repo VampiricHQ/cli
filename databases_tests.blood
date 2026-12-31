@@ -1,25 +1,27 @@
 namespace vamp
 
 test "database names are distinct from path overrides and the default primary file stays compatible" {
-    let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
-    let primary = DatabaseOptions { environment: "development", database: .None, db: .Some("primary") }
-    let archive = DatabaseOptions { environment: "test", database: .None, db: .Some("archive") }
-    assert database_target(app, primary)? == "/repo/news/tmp/development.sqlite3"
-    assert database_target(app, archive)? == "/repo/news/tmp/archive_test.sqlite3"
-    let actions: Vec<Vec<str>> = [["db", "prepare"], ["db", "verify"], ["db", "schema", "dump"], ["db", "schema", "load"]]
-    for words in actions {
-        let argv = words.clone()
-        argv.push("--db")
-        argv.push("archive")
-        let plan = dispatch(argv)
-        assert plan.action is .Database(req) && req.options.db == .Some("archive")
-        argv.push("--database")
-        argv.push("other.sqlite3")
-        assert exit_code(immediate(argv).status) == 2
-    }
-    for name in ["../archive", "a/b", "a b", "a.json", ""] {
-        let plan = immediate(["db", "status", "--db", name.clone()])
-        assert exit_code(plan.status) == 2
+    provide { std.sys.MemFs } {
+        let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
+        let primary = DatabaseOptions { environment: "development", database: .None, db: .Some("primary") }
+        let archive = DatabaseOptions { environment: "test", database: .None, db: .Some("archive") }
+        assert database_target(app, primary)? == "/repo/news/storage/databases/development.sqlite3"
+        assert database_target(app, archive)? == "/repo/news/tmp/archive_test.sqlite3"
+        let actions: Vec<Vec<str>> = [["db", "prepare"], ["db", "verify"], ["db", "schema", "dump"], ["db", "schema", "load"]]
+        for words in actions {
+            let argv = words.clone()
+            argv.push("--db")
+            argv.push("archive")
+            let plan = dispatch(argv)
+            assert plan.action is .Database(req) && req.options.db == .Some("archive")
+            argv.push("--database")
+            argv.push("other.sqlite3")
+            assert exit_code(immediate(argv).status) == 2
+        }
+        for name in ["../archive", "a/b", "a b", "a.json", ""] {
+            let plan = immediate(["db", "status", "--db", name.clone()])
+            assert exit_code(plan.status) == 2
+        }
     }
 }
 
@@ -37,7 +39,7 @@ test "database operations reject replica and unknown names before dispatch and u
     provide { std.sys.Env.Test, std.sys.MemFs, ToolRunner.Databases } {
         let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
         let group = database_group_for(app, "/repo/news/bin", "archive")?
-        assert group.name == "archive" && group.snapshot == "db/archive_schema.json"
+        assert group.name == "archive" && group.snapshot == "database/archive_schema.json"
         let replica: Option<vamp_web.DatabaseGroup> = try database_group_for(app, "/repo/news/bin", "reader")
         let missing: Option<vamp_web.DatabaseGroup> = try database_group_for(app, "/repo/news/bin", "scratch")
         assert replica is .None && missing is .None
@@ -50,9 +52,9 @@ test "database operations reject replica and unknown names before dispatch and u
 test "writer results include a name and point back to the selected snapshot and registry" {
     let receipt = database_result("archive", success("db status", Data { summary: "Pending" }))
     assert receipt.body.data.db == "archive" && render(receipt).contains("archive")
-    for path in ["db/migrations.blood", "db/migrate/001_create_posts.blood", "db/schema.json"] {
+    for path in ["database/migrations.blood", "database/changes/001_create_posts.blood", "database/schema.json"] {
         let issue = database_result("archive", failure("db verify", schema_error("Drift", path)))
-        let expected = path.replace("db/", "db/archive_")
+        let expected = path.replace("database/", "database/archive_")
         assert issue.body.data.db == "archive"
         assert issue.body.errors[0].path == .Some(expected.clone()) && render(issue).contains(expected)
     }

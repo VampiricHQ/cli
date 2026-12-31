@@ -71,8 +71,8 @@ priv fn field_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
         source.push("    sql.Migration {\n        version: $version, name: \"$name\",\n        up: $ddl,\n    }\n}\n")
     }
     [
-        Proposal { path: "db/migrate/${number}_$name.blood", content: source },
-        Proposal { path: "db/migrations.blood", registration: .Some("migration $number"), content: "        ${name}_${number}()," },
+        Proposal { path: "database/changes/${number}_$name.blood", content: source },
+        Proposal { path: "database/migrations.blood", registration: .Some("migration $number"), content: "        ${name}_${number}()," },
     ]
 }
 
@@ -87,7 +87,7 @@ priv fn field_guide(spec: ResourceSpec) -> Vec<AppEdit> {
         AppEdit { path: n.model.clone(), symbol: "validate_${n.singular}", reason: "Choose validation for $key and exercise rejected input before a write." },
         AppEdit { path: n.controller.clone(), symbol: "${n.plural}_editor", reason: "Allow $key in the editor. Preserve submitted and stored values in form order." },
         AppEdit { path: n.view.clone(), symbol: "${n.plural}_form", reason: "Add a labeled $key control. Render its escaped value on reader pages only when public." },
-        AppEdit { path: "test/fixtures/${n.plural}_tests.blood", symbol: "${n.singular}_input", reason: "Supply a distinct $key value in the typed fixture." },
+        AppEdit { path: "test/sample_data/${n.plural}_tests.blood", symbol: "${n.singular}_input", reason: "Supply a distinct $key value in the typed fixture." },
         AppEdit { path: n.request_test.clone(), symbol: "${n.record} editor", reason: "Update inline ${n.record}Input values or reuse ${n.singular}_input(). Test defaults, saved $key, rejection and both reader URLs." },
     ]
 }

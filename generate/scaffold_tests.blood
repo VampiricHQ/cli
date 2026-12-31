@@ -26,7 +26,7 @@ test "owned scaffolds depend on explicit authentication and share one policy for
         let model = std.sys.Fs.read_text("/project/app/data/note.blood")?
         assert model.contains("lock_version = lock_version + 1") && model.contains("owner_id = $$owner")
         assert !model.contains("save_note(") && !model.contains("SET published")
-        let ddl = std.sys.Fs.read_text("/project/db/migrate/002_create_notes.blood")?
+        let ddl = std.sys.Fs.read_text("/project/database/changes/002_create_notes.blood")?
         assert ddl.count("REFERENCES") == 2 && ddl.contains("owner_id")
         assert std.sys.Fs.read_text("/project/.vamp/generators/scaffold-note.json")?.contains("--owned")
         let api = execute_generation("/project", generators(), .{ name: "generate api", args: ["Note"], dry_run: false })
@@ -73,7 +73,7 @@ test "a missing handler registration block refuses the entire scaffold" {
         let result = generate_component("scaffold", "Post", false)
         assert exit_code(result.status) == 3
         assert std.sys.Fs.read_text(route)? == bad
-        assert !std.sys.Fs.exists("/project/db/migrate")?
+        assert !std.sys.Fs.exists("/project/database/changes")?
         assert !std.sys.Fs.exists("/project/app")?
     }
 }

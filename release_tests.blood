@@ -75,13 +75,13 @@ test "packaging refuses a missing guard and a modified staged file" {
 
 test "release identity comes from matching vendored manifests" {
     provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/app/vendor/vamp_web")?
-        std.sys.Fs.make_dir_all("/app/vendor/vamp_server")?
+        std.sys.Fs.make_dir_all("/app/framework/vamp_web")?
+        std.sys.Fs.make_dir_all("/app/framework/vamp_server")?
         for package in ["vamp_web", "vamp_server"] {
-            std.sys.write_text("/app/vendor/$package/package.blood", "Package {\n    name: \"$package\"\n    version: \"${vamp_web.version()}\"\n}\n")?
+            std.sys.write_text("/app/framework/$package/package.blood", "Package {\n    name: \"$package\"\n    version: \"${vamp_web.version()}\"\n}\n")?
         }
         assert release_framework("/app")? == vamp_web.version()
-        std.sys.write_text("/app/vendor/vamp_server/package.blood", "Package {\n    name: \"vamp_server\"\n    version: \"2.0.0\"\n}\n")?
+        std.sys.write_text("/app/framework/vamp_server/package.blood", "Package {\n    name: \"vamp_server\"\n    version: \"2.0.0\"\n}\n")?
         let mismatch: Option<str> = try release_framework("/app")
         assert mismatch is .None
     }

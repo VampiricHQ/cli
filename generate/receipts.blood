@@ -169,7 +169,7 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     if batch.reader_template is .Some { observed.push(READER_OVERRIDE.clone()) }
     let shared: Vec<Proposal> = []
     if batch.name == "generate variants" {
-        shared = shared_queue(root, STORAGE_MIGRATION) ?? fail plan_problem("db/migrate", "Run vamp generate storage first")
+        shared = shared_queue(root, STORAGE_MIGRATION) ?? fail plan_problem("database/changes", "Run vamp generate storage first")
         for item in move shared_queue(root, QUEUE_MIGRATION)? { shared.push(item) }
         observed.push("config/storage.blood")
         observed.push("config/routes/attachments.blood")
@@ -242,12 +242,12 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     if batch.resource.json_output {
         observed.push(batch.resource.names.model.clone())
         observed.push("config/api_only.blood")
-        observed.push("db/migrations.blood")
+        observed.push("database/migrations.blood")
     }
     if batch.resource.tuple is .Some(parent) {
         observed.push(parent.names.model.clone())
         observed.push(parent.migration.clone())
-        observed.push("test/fixtures/${parent.names.plural}_tests.blood")
+        observed.push("test/sample_data/${parent.names.plural}_tests.blood")
     }
     for field in batch.resource.fields {
         if field.reference is .Some(link) && link.parent is .Some(parent) {

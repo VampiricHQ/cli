@@ -11,20 +11,20 @@ test "checkpoint migrations are additive, shared and independently removable whi
             "namespace blog\n    // vamp:begin workflows\n    // vamp:end workflows\n    // vamp:begin workflow_steps\n    // vamp:end workflow_steps\n")?
         assert !generate_workflow("PublishPost", false).body.ok
         assert generate_job("PublishPost", false).body.ok
-        let queue = std.sys.Fs.read_text("/project/db/migrate/001_create_vamp_jobs.blood")?
+        let queue = std.sys.Fs.read_text("/project/database/changes/001_create_vamp_jobs.blood")?
         let planned = generate_workflow("PublishPost", true)
         std.r#test.assert_eq(render(planned), planned.body.ok, true)
-        let migration = "/project/db/migrate/002_create_vamp_checkpoints.blood"
+        let migration = "/project/database/changes/002_create_vamp_checkpoints.blood"
         assert !std.sys.Fs.exists(migration)?
         assert generate_workflow("PublishPost", false).body.data == planned.body.data
         assert std.sys.Fs.read_text(migration)?.contains("workflow_version")
-        assert queue == std.sys.Fs.read_text("/project/db/migrate/001_create_vamp_jobs.blood")?
+        assert queue == std.sys.Fs.read_text("/project/database/changes/001_create_vamp_jobs.blood")?
         assert generate_job("ExportRows", false).body.ok
         assert generate_workflow("ExportRows", false).body.ok
         let again = generate_workflow("PublishPost", false)
         assert again.body.ok
         for row in again.body.data.changes { assert row.operation == "unchanged" }
-        let registry = std.sys.Fs.read_text("/project/db/migrations.blood")?
+        let registry = std.sys.Fs.read_text("/project/database/migrations.blood")?
         assert registry.count("create_vamp_checkpoints") == 1 && registry.count("create_vamp_jobs") == 1
         let first = registered_batch("/project", "blog", .{ kind: "workflow", record: "PublishPost" })?
         assert (try inverse_batch("/project", first)) is .Err(_)

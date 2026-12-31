@@ -125,13 +125,13 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
     }
     let starter = extension_starter(item.name, app.name)
     let paths: Vec<str> = ["workspace.blood", "package.blood", "package.lock", "config/api_only.blood",
-                 "vendor/vamp_web/package.blood", starter.path.clone()]
+                 "framework/vamp_web/package.blood", starter.path.clone()]
     let css = "app/assets/vamp.css"
     if item.name == "image" { paths.push("config/image_worker.blood") }
     if item.name == "daisyui" { paths.push(css.clone()) }
     let state = snapshot(app.root, paths)?
-    if original(state, "vendor/vamp_web/package.blood")? is .None {
-        fail plan_problem("vendor/vamp_web", "Use a generated Vampiric app")
+    if original(state, "framework/vamp_web/package.blood")? is .None {
+        fail plan_problem("framework/vamp_web", "Use a generated Vampiric app")
     }
     if (original(state, "config/api_only.blood")? ?? "").contains("priv const API_ONLY: bool = true") &&
         (item.name == "admin" || item.name == "markdown" || item.name == "daisyui" || item.name == "image" || item.name == "seo") {

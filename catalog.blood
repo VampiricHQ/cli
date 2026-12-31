@@ -45,7 +45,7 @@ priv struct IndexedColumn {
 @derive(sql.Row)
 priv struct LedgerEntry { version: i64, name: str, checksum: str }
 
-priv fn schema_error(message: str, path: str = "db/schema.json") -> Diagnostic {
+priv fn schema_error(message: str, path: str = "database/schema.json") -> Diagnostic {
     Diagnostic { code: "VAMP_SCHEMA", message: message.clone(), path: .Some(path.clone()), hint: .Some("Review $path") }
 }
 
@@ -54,15 +54,15 @@ priv fn schema_indexes(table: str) -> Vec<vamp_web.SchemaIndex> needs { sql.Db }
     let entries = sql"PRAGMA index_list(${sql.ident(table)})".query_as<IndexInfo>()?
     entries.sort_by { a, b => a.name.cmp(b.name) }
     for index in entries {
-        if index.partial { fail schema_error("Unsupported partial index ${index.name}", "db/migrate") }
+        if index.partial { fail schema_error("Unsupported partial index ${index.name}", "database/changes") }
         let cols = sql"PRAGMA index_xinfo(${sql.ident(index.name)})".query_as<IndexedColumn>()?
         let keys: Vec<vamp_web.IndexColumn> = []
         for col in cols {
             if !col.key_column { continue }
-            let name = col.name ?? fail schema_error("Unsupported expression index ${index.name}", "db/migrate")
+            let name = col.name ?? fail schema_error("Unsupported expression index ${index.name}", "database/changes")
             keys.push(vamp_web.IndexColumn { name: name.clone(), descending: col.descending, collation: col.collation.clone() })
         }
-        if keys.is_empty() { fail schema_error("Index ${index.name} has no visible key", "db/migrate") }
+        if keys.is_empty() { fail schema_error("Index ${index.name} has no visible key", "database/changes") }
         indexes.push(vamp_web.SchemaIndex { name: index.name.clone(), origin: index.origin.clone(),
             unique: index.is_unique, columns: keys })
     }
@@ -70,17 +70,17 @@ priv fn schema_indexes(table: str) -> Vec<vamp_web.SchemaIndex> needs { sql.Db }
 }
 
 priv fn schema_table(table: str, ddl: str) -> vamp_web.SchemaTable needs { sql.Db } fails { sql.Error, Diagnostic } {
-    if !ddl.starts_with("CREATE TABLE ") { fail schema_error("Unsupported table $table", "db/migrate") }
+    if !ddl.starts_with("CREATE TABLE ") { fail schema_error("Unsupported table $table", "database/changes") }
     let columns: Vec<vamp_web.SchemaColumn> = []
     let fields = sql"PRAGMA table_xinfo(${sql.ident(table)})".query_as<ColumnInfo>()?
     for item in fields {
-        if item.hidden != 0 { fail schema_error("Unsupported hidden or generated field $table.${item.name}", "db/migrate") }
+        if item.hidden != 0 { fail schema_error("Unsupported hidden or generated field $table.${item.name}", "database/changes") }
         columns.push(vamp_web.SchemaColumn {
             name: item.name.clone(), storage: item.storage.clone(), required: item.required,
             default_sql: item.initial.clone(), primary_key: item.primary_key,
         })
     }
-    if columns.is_empty() { fail schema_error("Table $table has no visible columns", "db/migrate") }
+    if columns.is_empty() { fail schema_error("Table $table has no visible columns", "database/changes") }
     let keys: Vec<vamp_web.ForeignKey> = []
     let links = sql"PRAGMA foreign_key_list(${sql.ident(table)})".query_as<RelationInfo>()?
     for key in links {
@@ -105,19 +105,19 @@ priv fn sqlite_catalog(replay: bool) -> vamp_web.SchemaSnapshot needs { sql.Db }
     for item in entries {
         let name = item.name
         if name.starts_with("sqlite_") { continue }
-        if item.kind != "table" { fail schema_error("Unsupported ${item.kind} $name", "db/migrate") }
-        let ddl = item.definition ?? fail schema_error("Missing table definition for $name", "db/migrate")
+        if item.kind != "table" { fail schema_error("Unsupported ${item.kind} $name", "database/changes") }
+        let ddl = item.definition ?? fail schema_error("Missing table definition for $name", "database/changes")
         let table = schema_table(name, ddl)?
         if name == "schema_migrations" { ledger = .Some(table); continue }
         if replay {
             let ident = sql.ident(name)
             if sql"SELECT COUNT(*) FROM $ident".scalar<i64>()? != 0 {
-                fail schema_error("Migration inserts rows into $name. Move sample data to seeds", "db/migrate")
+                fail schema_error("Migration inserts rows into $name. Move sample data to seeds", "database/changes")
             }
         }
         tables.push(table)
     }
-    if ledger is .None { fail schema_error("Missing migration history", "db/migrations.blood") }
+    if ledger is .None { fail schema_error("Missing migration history", "database/migrations.blood") }
     let history = sql"SELECT version, name, checksum FROM schema_migrations ORDER BY version".query_as<LedgerEntry>()?
     let migrations: Vec<vamp_web.SchemaMigration> = []
     for entry in history {

@@ -8,7 +8,7 @@ Use `vamp routes` to see the registered endpoints.
 ## Choose a database
 
 This app uses the experimental Hemocortex adapter. Development opens
-`tmp/development.hcx` and test commands use `tmp/test.hcx`. After generating
+`storage/databases/development.hcx` and test commands use `tmp/test.hcx`. After generating
 a resource, prepare and run the app with the default embedded database.
 
 ```sh
@@ -18,7 +18,7 @@ vamp db seed
 vamp server --workers 2
 ```
 
-Only `db seed` runs the queries you add to `db/seeds.blood`. Stop the app
+Only `db seed` runs the queries you add to `database/starting_data.blood`. Stop the app
 before another process opens the embedded file. For concurrent clients,
 run `vamp db studio` and pass its loopback address to each command, for
 example `vamp server --database hc://127.0.0.1:4949 --workers 2`. Keep the
@@ -61,8 +61,10 @@ the first time you need it.
 | What happens on a request and which inputs are allowed | `app/actions/posts.blood` |
 | What a post stores and who can see it | `app/data/post.blood`, especially `visible_posts_scope` |
 | What the list, detail and form pages look like | `app/pages/posts.blood` |
-| Migrations and seeds | `db/migrate/`, `db/migrations.blood`, `db/seeds.blood` |
-| Fixture and request tests | `test/fixtures/posts_tests.blood`, `test/posts_tests.blood` |
+| Add or change a table | `database/changes/` holds the ordered steps listed in `database/migrations.blood` |
+| Add starting records with `vamp db seed` | `database/starting_data.blood` |
+| Example records for tests | `test/sample_data/posts_tests.blood` |
+| How a post should behave | `test/posts_tests.blood` |
 | Application settings | `config/app.blood`, `config/environments/runtime.blood` |
 | Dependencies | `package.blood`, `workspace.blood`, `package.lock` |
 
@@ -79,3 +81,12 @@ publishing a row. Run `vamp test test/posts_tests.blood --watch` while editing,
 See `vamp docs rails` for navigation, `vamp docs extensions` for packages
 and local plugins, `vamp docs credentials` for secret configuration and
 `vamp docs testing` for test selection and debugging.
+
+## What should I keep?
+
+- Edit your own code in `app/`. Commit the copies of Vampiric Web and Server
+  in `framework/` and update them with `vamp web update`.
+- Commit the instructions in `database/`. For SQLite, `vamp db schema dump`
+  saves the table structure in `database/schema.json` without the records.
+- Back up the local database in `storage/databases/` separately. It contains
+  your development records and stays out of Git. Tests use a separate database.

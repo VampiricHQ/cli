@@ -129,8 +129,8 @@ test "the bootstrap receipt owns the initial registry but no newly inserted frag
 
 test "a later migration blocks deletion of its predecessor even if both remain pending" {
     provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/root/db")?
-        std.sys.write_text("/root/db/migrations.blood", "    [\n        // vamp:begin migrations\n        // vamp:end migrations\n    ]\n")?
+        std.sys.Fs.make_dir_all("/root/database")?
+        std.sys.write_text("/root/database/migrations.blood", "    [\n        // vamp:begin migrations\n        // vamp:end migrations\n    ]\n")?
         let post = parse_resource(["Post", "title:str"])?
         let page = parse_resource(["Page", "title:str"])?
         let first = Batch { name: "generate migration", resource: post.clone(), migration: .Some(1),
@@ -141,6 +141,6 @@ test "a later migration blocks deletion of its predecessor even if both remain p
         apply_plan("/root", prepare("/root", second)?)?
         assert (try inverse_batch("/root", first)) is .Err(_)
         assert inverse_batch("/root", second)?.plan.edits.len() == 3
-        assert std.sys.Fs.exists("/root/db/migrate/001_create_posts.blood")?
+        assert std.sys.Fs.exists("/root/database/changes/001_create_posts.blood")?
     }
 }
