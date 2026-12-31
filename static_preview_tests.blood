@@ -1,0 +1,14 @@
+namespace vamp
+
+test "static preview defaults to localhost port 8000 and accepts a custom port" {
+    let defaults = dispatch(["preview"])
+    if defaults.action is .StaticPreview(options) { assert options.port == 8000 }
+    else { assert false }
+    let custom = dispatch(["preview", "--port", "8080", "--json"])
+    assert custom.json
+    if custom.action is .StaticPreview(options) { assert options.port == 8080 }
+    else { assert false }
+    assert !immediate(["preview", "--port", "65536"]).body.ok
+    assert !immediate(["preview", "--directory", "."]).body.ok
+    assert immediate(["help", "preview"]).body.ok
+}

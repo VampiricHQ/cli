@@ -1,0 +1,50 @@
+namespace vamp
+
+@derive(cli.Command, Copy)
+priv struct PreviewOptions {
+    @cli.Command(default: "8000")
+    port: u16
+}
+
+priv fn static_preview_command() -> Command {
+    Command { handler: .StaticPreview, info: CommandInfo {
+        path: "preview", usage: "vamp preview [--port PORT]",
+        description: "Serve the last build in dist/ on 127.0.0.1 (default port 8000).",
+        arguments: ["--port PORT"], examples: ["vamp preview", "vamp preview --port 8080"],
+    } }
+}
+
+priv layer ExportedPages: http.Exchange needs { std.sys.Fs } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/", 1, .Discard)?
+        router.add_with_plan(.Get, "/*path", 2, .Discard)?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let path = std.text.from_utf8_slice(req.path()) ?? return .Reply(http.Response.status(400))
+        .Reply(http.serve_file(std.path.OsPath.from_str("dist"), path, req, .{ cache_control: .Some("no-store") }))
+    }
+}
+
+priv fn run_preview(options: PreviewOptions, json: bool) -> Reply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Fs, std.sys.Stdio } {
+    try {
+        if !std.sys.Fs.exists("dist")? || std.sys.Fs.lstat("dist")?.kind != .Dir {
+            return failure("preview", Diagnostic { code: "VAMP_PREVIEW_DIST", message: "Run vamp build in the project folder to create dist/." })
+        }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close()?
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: options.port })?
+        defer handle.release()
+        let port = handle.port()
+        if json { std.sys.Stdio.eprintln(std.json.encode(vamp_web.server_ready(port, .None))) }
+        else { std.sys.Stdio.eprintln("Serving dist/ at http://127.0.0.1:$port/ (Ctrl+C to stop)") }
+        provide { ExportedPages, http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None } {
+            server.run_on_signals(signals)?
+        }
+        success("preview", Data { summary: "Preview stopped." })
+    } catch {
+        std.sys.IoError { path, .. } => failure("preview", Diagnostic { code: "VAMP_PREVIEW_IO", message: "Cannot serve dist/ at $path. Check the directory or try another --port." }),
+        conflict => failure("preview", Diagnostic { code: "VAMP_PREVIEW_ROUTE", message: "Cannot register preview routes ($conflict)." }),
+    }
+}

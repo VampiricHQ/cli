@@ -18,6 +18,16 @@ and an asset manifest. The exported pages work without a database or app process
 Use `vamp build --release` to require a frozen lockfile. `vamp ci` also builds the
 site with a frozen lockfile after its checks and tests.
 
+## Preview the exported files
+
+With the development CLI after 0.0.3, run `vamp preview` from the project
+folder after a build. Open <http://127.0.0.1:8000/> and follow a link to a
+nested page. Vamp serves only `dist/` on loopback, including exported blog
+articles and assets. It starts no application or database.
+
+Use `vamp preview --port 8080` to change ports. Rebuild in another terminal
+and refresh to see changes. Press Ctrl+C to stop.
+
 ## Edit pages and reuse them on the server
 
 In `app/views/pages.blood`, add a `SitePage` to `site_pages`, then customize

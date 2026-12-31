@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Preview, Explain, Add, Install, Update, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Studio, Inspect, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials }
+priv enum Handler { Preview, Explain, Add, Install, Update, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview, Server, Database, Studio, Inspect, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials }
 
 priv struct Command {
     info: CommandInfo
@@ -41,6 +41,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     for command in move preview_commands() { entries.push(command) }
     for command in move tool_commands() { entries.push(command) }
     entries.push(system_command())
+    entries.push(static_preview_command())
     for command in move server_commands() { entries.push(command) }
     for command in move asset_commands() { entries.push(command) }
     for command in move credential_commands() { entries.push(command) }
@@ -116,7 +117,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Add(AddOptions), Install, Update(UpdateRequest), Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Studio(StudioOptions), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(AssetRequest), Credentials(str) }
+priv enum Action { Add(AddOptions), Install, Update(UpdateRequest), Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), StaticPreview(PreviewOptions), Server(ServerRequest), Database(DatabaseRequest), Studio(StudioOptions), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(AssetRequest), Credentials(str) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -159,6 +160,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 }
                 .Credentials(name.clone())
             },
+            .StaticPreview => .StaticPreview(cli.parse<PreviewOptions>(args)?),
             .Server => parse_server(name, cli.parse<ServerOptions>(args)?),
             .Studio => parse_studio(cli.parse<StudioOptions>(args)?),
             .Database => if name == "cache clear" {

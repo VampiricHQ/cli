@@ -67,6 +67,7 @@ Use `/` for the home page and paths like `/about` or `/guide/start` for more pag
 The starter includes Tailwind CSS and daisyUI. Keep custom rules in
 `app/assets/vamp.css` and rebuild `public/assets/vamp.css` with your Tailwind
 workflow. Run `vamp test test/boot_tests.blood` and `vamp build`.
+Run `vamp preview` and open http://127.0.0.1:8000/ to check the exported files.
 Publish only `dist/` to a static host such as Cloudflare Pages.
 Rebuild after each edit. Keep hand-written files outside `dist/`.
 

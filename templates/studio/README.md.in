@@ -69,6 +69,6 @@ prepare, seed, Studio and build. Repeating the seed preserves edited rows.
 | Schema and sample content | `db/migrate/`, `db/migrations.blood`, `db/seeds.blood` |
 | Publication checks | `test/publication_tests.blood` |
 
-These pages render at build time. Serve the contents of `dist/` at the site
-root to preview them. The generated server is available for additional
-request-time routes. It does not automatically serve the exported pages.
+After a build, run `vamp preview` and open http://127.0.0.1:8000/ to check
+the pages in `dist/`. Rebuild and refresh after edits. Press Ctrl+C to stop.
+Use `vamp server` for additional request-time routes.

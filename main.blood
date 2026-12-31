@@ -19,6 +19,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
                           std.sys.Dns.Live, std.sys.TlsRoots.Live } { execute_system(tool) }
             } else { provide { std.tasks.PoolTasks, Progress(width, tool.name) } { execute_tool(tool) } }
         },
+        .StaticPreview(options) => provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Signals.Live } {
+            run_preview(options, plan.json)
+        },
         .Server(request) => provide { std.sys.Signals.Live } { run_server(request, plan.json) },
         .Studio(options) => provide { std.sys.Signals.Live } { run_studio(options, plan.json) },
         .Database(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_database(request) },

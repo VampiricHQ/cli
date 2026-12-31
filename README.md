@@ -101,6 +101,10 @@ tar -xf tmp/releases/vamp-0.0.3-linux-x64.tar -C tmp/extracted
 tmp/extracted/bin/vamp install
 ```
 
+To verify the installed development build, run `vamp help preview`. From a
+static project folder, run `vamp build` and then `vamp preview`. Open
+<http://127.0.0.1:8000/> and press Ctrl+C in the terminal when finished.
+
 The installed launcher works from any directory, including after you remove
 the build workspace.
 
@@ -808,6 +812,7 @@ Use `--yes` on its own or write out the choices for a script.
 | --- | --- | --- |
 | Wizard defaults | `vamp new journal --yes` | Same as `--static --hemocortex --wasm --style daisyui` |
 | [Static site](STATIC.md) | `vamp new coast --static` | Fixed pages in Blood, HTML and CSS in `dist/` |
+| [Preview the export](STATIC.md#preview-the-exported-files) | `vamp preview [--port PORT]` | Serve `dist/` locally after a build (development CLI after 0.0.3) |
 | [Studio blog](STATIC.md#build-from-hemocortex) | `vamp new myblog --static --hemocortex` | HTML, CSS and published posts with covers and galleries |
 | Full stack | `vamp new garden --full-stack` | Server, SQLite and a Blood WebAssembly package |
 | Full stack with Hemocortex | `vamp new garden --full-stack --hemocortex` | The same server backed by the Studio database |
