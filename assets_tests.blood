@@ -258,3 +258,52 @@ test "animated WebP assets preserve every frame, respect EXIF and reject damaged
         assert vamp_image.orientation(portrait[0].data) == 1
     }
 }
+
+priv layer ToolRunner.AvifFixture(width: u64): ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let invalid = asset_problem(cmd.program, "Unexpected AVIF conversion")
+        if cmd.program == "avifdec" && cmd.args.contains("--size-limit") && cmd.args.contains("input.avif") {
+            std.sys.write_text("${cmd.cwd}/input.png", "decoded") ?? fail invalid
+        } else if cmd.program == "magick" && cmd.args.contains("png:input.png[0]") && cmd.args.contains("-strip") {
+            std.sys.write_text("${cmd.cwd}/variant.png", "resized") ?? fail invalid
+            return ChildReport { status: 0, stdout: "$width 8" }
+        } else if cmd.program == "avifenc" && cmd.args.contains("--ignore-exif") && cmd.args.contains("variant.png") {
+            let original = std.sys.Fs.read("${cmd.cwd}/input.avif") ?? fail invalid
+            std.sys.Fs.write("${cmd.cwd}/variant.avif", original) ?? fail invalid
+        } else { fail invalid }
+        ChildReport { status: 0, stdout: "" }
+    }
+}
+
+test "AVIF sources retain their format in server bundles, directory exports and published media" {
+    provide { std.sys.MemFs, ToolRunner.AvifFixture(16) } {
+        // A 16 by 8 blue AVIF still, small enough to need only one candidate.
+        let bytes = std.enc.hex_decode_vec("00000020667479706176696600000000617669666d6966316d6961664d413141000000eb6d657461000000000000002168646c72000000000000000070696374000000000000000000000000000000000e7069746d0000000000010000001e696c6f63000000004400000100010000000100000113000000290000002869696e660000000000010000001a696e6665020000000001000061763031436f6c6f72000000006a697072700000004b6970636f0000001469737065000000000000001000000008000000107069786900000000030808080000000c617631438120000000000013636f6c726e636c780001000d0006800000001769706d61000000000000000100010401028304000000316d64617412000a08380cbfb480868348321b17826304c2492493208000e022bcdb863aa72c5ad8645184c63810")?
+        asset_fixture()?
+        std.sys.write_text("/app/package.blood", "Dep { name: \"vamp_image\", caps: [] }")?
+        std.sys.Fs.make_dir_all("/app/app/images/art")?
+        std.sys.Fs.write("/app/app/images/art/sea.avif", bytes)?
+        let manifest = update_assets("/app", false)?
+        let logical = "vamp-image/art/sea.avif/16-8.avif"
+        let url = manifest.url(logical) ?? fail std.NotFound {}
+        assert url.ends_with(".avif") && std.sys.Fs.read("/app/public$url")? == bytes
+        std.sys.Fs.create_dir("/site")?
+        let site = stage_directory_images("/app", "/site")?
+        assert site.url(logical) == .Some(url.clone()) && std.sys.Fs.list("/site/assets")?.len() == 2
+        std.sys.Fs.make_dir_all("/app/stage/site/media")?
+        std.sys.Fs.make_dir_all("/app/stage/site/posts/story")?
+        let id = std.enc.hex_str(std.crypto.sha256(bytes))
+        std.sys.Fs.write("/app/stage/site/media/$id.avif", bytes)?
+        let page = "/app/stage/site/posts/story/index.html"
+        std.sys.write_text(page, "<img src=\"/media/$id.avif\" alt=\"Sea\">")?
+        responsive_publication("/app", "/app/stage")?
+        let html = std.sys.Fs.read_text(page)?
+        assert html.contains("width=\"16\" height=\"8\"") && html.contains("srcset=\"/media/vamp-$id.avif 16w\"")
+        assert std.sys.Fs.read("/app/stage/site/media/vamp-$id.avif")? == bytes
+        // An encoder returning a different size must not replace the active manifest.
+        provide { ToolRunner.AvifFixture(15) } { assert assets_refused(false) }
+        std.sys.write_text("/app/app/images/art/sea.avif", "damaged")?
+        assert assets_refused(false)
+        assert vamp_web.read_asset_manifest(std.sys.Fs.read_text("/app/public/assets/manifest.json")?)? == manifest
+    }
+}

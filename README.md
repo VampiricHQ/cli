@@ -31,16 +31,16 @@ The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.s
 
 ### Manual installation
 
-Download [Vamp CLI 0.0.9 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.9/vamp-0.0.9-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.9/SHA256SUMS)
+Download [Vamp CLI 0.0.10 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.10/vamp-0.0.10-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.10/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.9 &&
-  tar -xf vamp-0.0.9-linux-x64.tar -C vamp-0.0.9 &&
-  ./vamp-0.0.9/bin/vamp install
+  mkdir vamp-0.0.10 &&
+  tar -xf vamp-0.0.10-linux-x64.tar -C vamp-0.0.10 &&
+  ./vamp-0.0.10/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Vampiric Studio and the matching
@@ -101,7 +101,7 @@ Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.co
 ```sh
 work=$(mktemp -d)
 git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
-git -C "$work/web-src" archive 6587ea1aaf4eacdd0ce0b1914c7499616409ac7a framework | tar -x -C "$work"
+git -C "$work/web-src" archive 413b9cd202ada571fe5d36111d7380c5251d1b1e framework | tar -x -C "$work"
 git archive HEAD:dev | tar -x -C "$work"
 cp LICENSE "$work/"
 mkdir "$work/framework/vamp"
@@ -118,7 +118,7 @@ export VAMP_CLI="$PWD/tmp/bin/vamp"
 The build uses the current CLI sources and the committed files in `dev/`. Repeat the copy step after editing CLI sources. Run the tests below in the same temporary workspace. The integration tests use `VAMP_CLI` to select your build.
 
 To install the source build permanently, first build Studio in a
-matching [Hemocortex](https://github.com/VampiricHQ/hemocortex/tree/ff159f3dbb23fe454cbdaf05317352423e473c51) checkout.
+matching [Hemocortex](https://github.com/VampiricHQ/hemocortex/tree/8bfe930621975baa1c2a93278653dba3f0d6ded5) checkout.
 Keep the `work` variable from the commands above. Return to the prepared
 workspace to package and install the complete distribution.
 
@@ -128,7 +128,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.9-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.10-linux-x64.tar -C tmp/extracted
 tmp/extracted/bin/vamp install
 ```
 
@@ -348,7 +348,7 @@ both processes. All data lives in disposable directories.
 
 #### Generate one of the three database examples
 
-Use Vamp CLI 0.0.9 with Blood 0.0.24, GitHub access,
+Use Vamp CLI 0.0.10 with Blood 0.0.24, GitHub access,
 `curl` and `tar`. Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
 it. The first argument is the destination. The application keeps its original
@@ -390,7 +390,7 @@ and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
 #### Install a starter into an existing app
 
 The experimental [Hemocortex adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
-uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.9.
+uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.10.
 
 ```sh
 vamp docs hemocortex
@@ -1041,16 +1041,20 @@ Run `vamp expand PostInput --json` inside an app to see the declaration and deri
 
 ## Build responsive images
 
-Run `vamp add image` in the app. Put public JPEG, PNG and WebP originals in
-`app/images/` and install ImageMagick 7 on the build host for stills. Run
+Run `vamp add image` in the app. Put public JPEG, PNG, WebP and still AVIF
+originals in `app/images/`. Install ImageMagick 7 on the build host for
+stills. For AVIF, also install `avifdec` and `avifenc` from libavif. Run
 `vamp assets build` or `vamp build`. The generated `extension_image` helper
 renders the active manifest's width candidates. Studio cover and gallery
 records get responsive markup automatically during export.
 
 Private uploads use `save_image` and a separate Blood worker. Both build and
-server variants apply EXIF orientation and preserve animated WebP frames.
+server variants apply orientation and preserve animated WebP frames. AVIF
+inputs produce AVIF variants. The private AVIF worker needs the libavif
+tools in `/usr/bin`. The CLI grants `vamp_image` filesystem and process
+access for the worker.
 Use `attachment_image` to render ready variants. See the
-[image guide](https://github.com/VampiricHQ/vamp_image/tree/v0.0.5)
+[image guide](https://github.com/VampiricHQ/vamp_image/tree/v0.0.7)
 for worker setup, limits, S3 and upgrades.
 
 ## Publish a local asset bundle

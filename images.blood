@@ -27,7 +27,7 @@ priv fn image_sources(root: str) -> Vec<str> needs { std.sys.Fs } fails { Diagno
                 continue
             }
             if entry.kind != .File || !(name.ends_with(".jpg") || name.ends_with(".jpeg") ||
-                name.ends_with(".png") || name.ends_with(".webp")) { continue }
+                name.ends_with(".png") || name.ends_with(".webp") || name.ends_with(".avif")) { continue }
             if (try vamp_web.asset_source(name)) is .Err(_) || name.len() > 200 {
                 fail asset_problem(name, "Expected an ordinary relative image name")
             }
@@ -49,7 +49,7 @@ priv fn stage_images(root: str, stage: str, old: Option<vamp_web.AssetManifest>,
         for item in convert_image(stage, source, bytes.view_of())? {
             total += item.data.len()
             if total > vamp_web.MAX_BUNDLE_BYTES || entries.len() >= 256 { fail vamp_web.AssetError.Limit }
-            let logical = "vamp-image/$name/${item.width}-${item.height}.webp"
+            let logical = "vamp-image/$name/${item.width}-${item.height}.${item.extension}"
             entries.push(stage_asset(root, stage, old, mut publish, logical, item.data)?)
         }
     }
@@ -75,9 +75,10 @@ priv fn stage_directory_images(root: str, site: str) -> vamp_web.AssetManifest
     }
 }
 
-priv struct ImageSize { width: u64, height: u64, data: Vec<u8> }
+priv struct ImageSize { width: u64, height: u64, data: Vec<u8>, extension: str = "webp" }
 
 priv const IMAGE_WIDTHS: [u64; 5] = [320, 640, 960, 1280, 1920]
+priv const AVIF_PIXELS: u64 = 33_554_432
 
 // Process complete canvases so millisecond delays and partial frames survive export.
 priv fn animation_sizes(source: str, bytes: [u8]) -> Vec<ImageSize> fails { Diagnostic } {
@@ -101,23 +102,53 @@ priv fn animation_sizes(source: str, bytes: [u8]) -> Vec<ImageSize> fails { Diag
     sizes
 }
 
+// Keep the AV1 codec optional and independent of ImageMagick's installed delegates.
+priv fn avif_tool(stage: str, source: str, program: str, move args: Vec<str>) needs { ToolRunner } fails { Diagnostic } {
+    let cmd = std.sys.command(program)
+    cmd.cwd = stage.clone()
+    cmd.timeout_ns = 30_000_000_000
+    cmd.args = args
+    let result = try {
+        ToolRunner.run(cmd)?
+    } catch {
+        Diagnostic { code: "VAMP_TOOL_MISSING", .. } =>
+            fail asset_problem(source, "Cannot run $program. Install the libavif command-line tools"),
+        _ => ?,
+    }
+    if result.status != 0 { fail asset_problem(source, "AVIF conversion failed in $program") }
+}
+
 priv fn convert_image(stage: str, source: str, bytes: [u8]) -> Vec<ImageSize>
     needs { std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     if source.ends_with(".webp") && vamp_image.animated_webp(bytes) { return animation_sizes(source, bytes)? }
     let sizes: Vec<ImageSize> = []
-    let codec = if source.ends_with(".png") { "png" } else if source.ends_with(".webp") { "webp" } else { "jpeg" }
+    let avif = source.ends_with(".avif")
+    let extension = if avif { "avif" } else { "webp" }
     // Fixed filenames inside the private stage keep user paths out of ImageMagick syntax.
-    std.sys.Fs.write("$stage/input", bytes.to_vec())?
+    let input = if avif {
+        let (w, h) = vamp_web.avif_dimensions(bytes) ?? fail asset_problem(source, "Expected a valid still AVIF image")
+        if w * h > AVIF_PIXELS { fail asset_problem(source, "AVIF exceeds $AVIF_PIXELS pixels") }
+        std.sys.Fs.write("$stage/input.avif", bytes.to_vec())?
+        avif_tool(stage, source, "avifdec", ["-j", "1", "-d", "8", "--size-limit", "$AVIF_PIXELS",
+            "--png-compress", "1", "input.avif", "input.png"])?
+        "png:input.png[0]"
+    } else {
+        let codec = if source.ends_with(".png") { "png" } else if source.ends_with(".webp") { "webp" } else { "jpeg" }
+        std.sys.Fs.write("$stage/input", bytes.to_vec())?
+        "$codec:input[0]"
+    }
+    let output = if avif { "png:variant.png" } else { "webp:variant.webp" }
     let previous = 0u64
     for width in IMAGE_WIDTHS {
         let cmd = std.sys.command("magick")
         cmd.cwd = stage.clone()
         cmd.timeout_ns = 30_000_000_000
+        // PNG uses lossless compression level 1 for the temporary file.
         cmd.args = ["-limit", "memory", "256MiB", "-limit", "map", "512MiB", "-limit", "disk", "0",
-            "$codec:input[0]", "-auto-orient", "-colorspace", "sRGB", "-strip", "-resize", "${width}x>",
-            "-quality", "80", "-write", "webp:variant.webp", "-format", "%w %h", "info:"]
+            input.clone(), "-auto-orient", "-colorspace", "sRGB", "-strip", "-resize", "${width}x>",
+            "-quality", if avif { "10" } else { "80" }, "-write", output.clone(), "-format", "%w %h", "info:"]
         let report = ToolRunner.run(cmd)?
-        let invalid = asset_problem(source, "Cannot resize image with ImageMagick 7 and WebP")
+        let invalid = asset_problem(source, "Cannot resize image with ImageMagick 7")
         let dimensions = report.stdout.trim().split(" ")
         if report.status != 0 || dimensions.len() != 2 { fail invalid }
         let w = std.text.parse_u64(dimensions[0]) ?? fail invalid
@@ -125,12 +156,23 @@ priv fn convert_image(stage: str, source: str, bytes: [u8]) -> Vec<ImageSize>
         if w == 0 || h == 0 || w > width { fail invalid }
         if w == previous { break }
         previous = w
-        let data = std.sys.Fs.read_regular_bounded_nofollow("$stage/variant.webp", vamp_web.MAX_ASSET_BYTES)?
-        sizes.push(ImageSize { width: w, height: h, data: data.view_of().to_vec() })
+        if avif {
+            avif_tool(stage, source, "avifenc", ["-j", "1", "-q", "60", "--qalpha", "100", "-s", "8",
+                "--ignore-exif", "--ignore-xmp", "--ignore-icc", "variant.png", "variant.avif"])?
+        }
+        let data = std.sys.Fs.read_regular_bounded_nofollow("$stage/variant.$extension", vamp_web.MAX_ASSET_BYTES)?
+        if avif && vamp_web.avif_dimensions(data.view_of()) != .Some((w, h)) {
+            fail asset_problem(source, "Invalid AVIF encoder output")
+        }
+        sizes.push(ImageSize { width: w, height: h, data: data.view_of().to_vec(), extension: extension.clone() })
         if w < width { break }
     }
-    std.sys.Fs.remove("$stage/input")?
-    std.sys.Fs.remove("$stage/variant.webp")?
+    if avif {
+        std.sys.Fs.remove("$stage/input.avif")?
+        std.sys.Fs.remove("$stage/input.png")?
+        std.sys.Fs.remove("$stage/variant.png")?
+    } else { std.sys.Fs.remove("$stage/input")? }
+    std.sys.Fs.remove("$stage/variant.$extension")?
     sizes
 }
 
@@ -150,14 +192,14 @@ priv fn responsive_publication(root: str, stage: str)
     for entry in inventory.entries {
         let path = entry.path
         if !path.starts_with("media/") || path.ends_with("/") { continue }
-        let mime = if path.ends_with(".png") { "image/png" } else if path.ends_with(".jpg") { "image/jpeg" } else { "image/webp" }
+        let mime = vamp_web.asset_type(path) ?? continue
         if (vamp_web.static_image_path(entry.sha256, mime) ?? "") != path { continue }
         let bytes = std.sys.Fs.read_regular_bounded_nofollow("$site/$path", 524_288)?
         let candidates = ""
         let dimensions = ""
         for item in convert_image(scratch, path, bytes.view_of())? {
             let digest = std.enc.hex_str(std.crypto.sha256(item.data))
-            let file = "media/vamp-$digest.webp"
+            let file = "media/vamp-$digest.${item.extension}"
             if written.insert(file.clone()) {
                 total += item.data.len()
                 if total > 209_715_200 { fail asset_problem(path, "Static output exceeds 200 MiB") }

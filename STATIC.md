@@ -1,6 +1,6 @@
 # Build a static site with Vampiric
 
-Use the [Vamp CLI 0.0.9](README.md#install-for-your-user) and Blood
+Use the [Vamp CLI 0.0.10](README.md#install-for-your-user) and Blood
 0.0.24. Run `vamp new journal` and press Enter four times for the
 [Studio blog](#build-from-hemocortex) with Blood WebAssembly and daisyUI.
 Use `vamp new journal --yes` for the same result in a script. For fixed
@@ -20,7 +20,7 @@ site with a frozen lockfile after its checks and tests.
 
 ## Preview the exported files
 
-With Vamp CLI 0.0.9, run `vamp preview` from the project
+With Vamp CLI 0.0.10, run `vamp preview` from the project
 folder after a build. Open <http://127.0.0.1:8000/> and follow a link to a
 nested page. Vamp serves only `dist/` on loopback, including exported blog
 articles and assets. It starts no application or database.
@@ -94,9 +94,9 @@ The feed is a project-relative file of up to 32 MiB. Keep it outside
 The feed reader never opens or modifies your database.
 
 For a cover, set `cover` to the lowercase SHA-256 digest of the image,
-`alt` to its description and `mime` to `image/png` (default), `image/jpeg`
-or `image/webp`. Place the file in `public/media/` with its digest as the
-filename and the corresponding `.png`, `.jpg` or `.webp` extension. An optional
+`alt` to its description and `mime` to `image/png` (default), `image/jpeg`,
+`image/webp` or `image/avif`. Place the file in `public/media/` with its digest as the
+filename and the corresponding `.png`, `.jpg`, `.webp` or `.avif` extension. An optional
 `gallery` array uses objects with `id`, `alt` and optional `mime` fields.
 The same 512 KiB limit and content checks apply to each image as in Studio.
 The export contains only the referenced public files.
@@ -222,7 +222,7 @@ vamp db studio
 ```
 
 Edit the **posts** table. Keep a unique lowercase slug such as `first-frost`
-and check **published**. Upload a PNG, JPEG or WebP up to 512 KiB in
+and check **published**. Upload a PNG, JPEG, WebP or still AVIF up to 512 KiB in
 **Assets**, choose it in **cover_id**, then set **cover_alt**.
 For an ordered gallery after the
 article, add one **post_images** row per picture. Set **post_id** to the
@@ -232,11 +232,12 @@ The cover takes precedence, then the first link supplies the alt text.
 Upload filenames stay private. The original bytes of each shared
 image are published once, so review embedded metadata before publishing.
 
-Run `vamp add image` before building to generate responsive WebP candidates
-for published covers and gallery images. Stills require ImageMagick 7 on the
-build host. The Blood processor preserves animated WebP timing, loop count
-and transparency. Both paths apply EXIF orientation before reporting the
-display dimensions. See the [image limits](https://github.com/VampiricHQ/vamp_image/tree/v0.0.5#build-contract).
+Run `vamp add image` before building to generate responsive candidates for
+published covers and gallery images. Stills require ImageMagick 7. Still AVIF
+sources keep their format and need `avifdec` and `avifenc` on the build host.
+Other sources produce WebP. The Blood processor preserves animated WebP timing,
+loop count and transparency. Display dimensions account for orientation.
+See the [image limits](https://github.com/VampiricHQ/vamp_image/tree/v0.0.7#build-contract).
 
 In another terminal, pass the
 printed database address to your exporter. For example, if it reported
