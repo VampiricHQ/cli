@@ -102,8 +102,8 @@ priv fn save_image(field: vamp_image.Field, owner: i64, file: vamp_web.Upload, n
     needs { sql.Db, std.sys.Random, vamp_server.BlobStorage, vamp_server.VariantAccess, vamp_web.Events }
     fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
     if owner <= 0 || !vamp_web.job_name(field.slot) { fail vamp_web.StorageIssue.Slot }
-    if file.content_type != "image/png" { fail vamp_web.StorageIssue.Media }
     vamp_web.validate_upload(file, vamp_web.VARIANT_INPUT_BYTES)?
+    if !vamp_web.variant_source(file.content_type, file.bytes.len().to_i64()) { fail vamp_web.StorageIssue.Media }
     if !vamp_server.VariantAccess.available() { fail vamp_web.StorageIssue.Unavailable }
     let blob = vamp_server.stage_blob(file, now)?
     let pending = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
@@ -282,7 +282,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() != 2 { return 2 }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(args[1], vamp_web.VARIANT_INPUT_BYTES) ?? return 2
-    let output = vamp_image.resize_png(bytes.view_of(), args[0]) ?? return 3
+    let output = vamp_image.resize(bytes.view_of(), args[0]) ?? return 3
     if (try std.sys.Stdio.write_out_no_sigpipe(output)) is .Err(_) { return 1 }
     0
 }

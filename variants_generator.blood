@@ -5,7 +5,7 @@ priv const VARIANT_MIGRATION: str = "create_vamp_variants"
 priv fn variants_generator() -> Generator {
     Generator { info: CommandInfo {
         path: "generate variants", usage: "vamp generate variants [--dry-run]",
-        description: "Add bounded PNG thumbnails and previews to private attachments.",
+        description: "Add bounded JPEG, PNG and WebP thumbnails and previews to private attachments.",
         requires_app: true, mutating: true, arguments: ["[--dry-run]"],
         examples: ["vamp generate variants --dry-run --json"],
     }, plan: variant_files }
@@ -78,7 +78,10 @@ priv fn private_variant(req: http.Request) -> http.Response
 
 priv fn render_variant(move answer: vamp_server.VariantResponse) -> http.Response {
     let response = match move answer {
-        .Ready(bytes) => http.Response.bytes(200, move bytes).with_header("Content-Type", "image/png"),
+        .Ready(bytes) => {
+            let mime = vamp_web.image_type(bytes) ?? return missing_blob()
+            http.Response.bytes(200, move bytes).with_header("Content-Type", mime)
+        },
         .Pending => http.Response.html(202, vamp_web.variant_placeholder() ?? return missing_blob()).with_header("Retry-After", "2"),
         .Unavailable => http.Response.text(503, "VAMP_VARIANT_UNAVAILABLE. Use the original attachment."),
         .Unsupported => http.Response.text(415, "Use the original attachment."),
@@ -95,6 +98,12 @@ test "variant delivery exposes no public storage key and keeps the original fall
         let _ = sql.migrate(migrations())?
         assert sql"SELECT COUNT(*) FROM vamp_blob_variants".scalar<i64>()? == 0
         assert render_variant(.Hidden).status == 404
+        assert render_variant(.Ready([1, 2, 3])).status == 404
+        let still = std.enc.hex_decode_vec("524946461a000000574542505650384c0d0000002f0fc00110071011118888fe0700")?
+        let ready = render_variant(.Ready(move still))
+        assert ready.status == 200 && ready.header("Content-Type") == .Some("image/webp")
+        assert ready.header("X-Content-Type-Options") == .Some("nosniff")
+        assert ready.header("Cache-Control") == .Some("private, no-store")
         assert render_variant(.Unsupported).status == 415
         let pending = render_variant(.Pending)
         assert pending.status == 202 && pending.header("Retry-After") == .Some("2")

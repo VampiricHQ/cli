@@ -31,16 +31,16 @@ The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.s
 
 ### Manual installation
 
-Download [Vamp CLI 0.0.6 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.6/vamp-0.0.6-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.6/SHA256SUMS)
+Download [Vamp CLI 0.0.7 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.7/vamp-0.0.7-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.7/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.6 &&
-  tar -xf vamp-0.0.6-linux-x64.tar -C vamp-0.0.6 &&
-  ./vamp-0.0.6/bin/vamp install
+  mkdir vamp-0.0.7 &&
+  tar -xf vamp-0.0.7-linux-x64.tar -C vamp-0.0.7 &&
+  ./vamp-0.0.7/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Vampiric Studio and the matching
@@ -101,7 +101,7 @@ Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.co
 ```sh
 work=$(mktemp -d)
 git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
-git -C "$work/web-src" archive c83b24a2dc55a497dd009b4ba55c968f2f73c2f9 framework | tar -x -C "$work"
+git -C "$work/web-src" archive 7f77140e2ac5df74794b7a66163e5a839bfa5212 framework | tar -x -C "$work"
 git archive HEAD:dev | tar -x -C "$work"
 cp LICENSE "$work/"
 mkdir "$work/framework/vamp"
@@ -128,7 +128,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.6-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.7-linux-x64.tar -C tmp/extracted
 tmp/extracted/bin/vamp install
 ```
 
