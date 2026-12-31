@@ -49,6 +49,16 @@ every page and checks the output before replacing it. Deleting a post or
 returning it to draft takes effect on the next build. A manually edited
 `dist/` still stops publication.
 
+In the 0.0.18 development starter, the feed and database exporters build the
+shared navigation and layout once per export. Each page still gets its own
+escaped title, metadata and body. They create new article files exclusively
+in the build directory and check each write and close before promotion.
+The stage is disposable. It skips a separate disk sync for each new page.
+When an existing page is replaced in place, the exporter keeps the atomic
+write and the previous file mode. See the
+[full export measurements](https://github.com/VampiricHQ/web/tree/main/bench/blood_web)
+for the fixture and verification steps.
+
 The unchanged WASM version of the static blog includes its precompiled browser module.
 The CLI runs `wasm-validate` and checks the module's imports and exports
 before publication. Editing the browser code or choosing a custom compiler

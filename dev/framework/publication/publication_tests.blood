@@ -1,5 +1,33 @@
 namespace vamp_publication
 
+test "each publication uses its own escaped layout and can replace existing pages" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/public/assets")?
+        std.sys.write_text("/app/public/assets/vamp.css", "body {}")?
+        let site = Publication { root: "/app", out: "/out", name: "Lake & <ice>", browser: true }
+        let feed = "/app/posts.json"
+        std.sys.write_text(feed, r#"[{"slug":"lake","title":"Before","body":"Snow & <ice>\r\n \n\nLake","published":true}]"#)?
+        publish_feed(site, feed)?
+        let story = "/out/posts/lake/index.html"
+        let page = std.sys.Fs.read_text(story)?
+        assert page.contains("<p>Snow &amp; &lt;ice&gt;</p><p>Lake</p>")
+        for path in ["/out/index.html", "/out/posts/index.html", story.clone()] {
+            let text = std.sys.Fs.read_text(path)?
+            assert text.contains("Lake &amp; &lt;ice&gt;") && !text.contains("<ice>")
+            assert text.count("/assets/vamp-browser.js") == 1 && text.contains("Before")
+        }
+        site.name = "New season"
+        site.browser = false
+        std.sys.write_text(feed, r#"[{"slug":"lake","title":"After","body":"Thaw","published":true}]"#)?
+        publish_feed(site, feed)?
+        for path in ["/out/index.html", "/out/posts/index.html", story] {
+            let text = std.sys.Fs.read_text(path)?
+            assert text.contains("New season") && text.contains("After") && !text.contains("Before")
+            assert !text.contains("vamp-browser.js") && !text.contains("Lake &amp;")
+        }
+    }
+}
+
 test "published summaries reach both lists and the matching description without replacing article text" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/public/assets")?

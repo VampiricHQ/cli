@@ -109,8 +109,8 @@ pub fn publish_feed(site: Publication, path: str)
     let input = std.sys.Fs.read_regular_bounded_nofollow(path, 33_554_432)?
     let rows = published_feed(input.view_of())?
     let routes: Vec<vamp_web.NamedRoute> = [publication_route(1, "home", "/"), publication_route(2, "posts", "/posts")]
-    let posts = Vec.new<PublicPost>()
-    let notes = Vec.new<PublicationNote>()
+    let posts = Vec.with_capacity<PublicPost>(rows.len())
+    let notes = Vec.with_capacity<PublicationNote>(rows.len())
     for i in 0..rows.len() {
         let id = rows.len() - i
         let row = rows[id - 1]
@@ -126,8 +126,9 @@ pub fn publish_feed(site: Publication, path: str)
     let theme = std.sys.Fs.read_text("${site.root}/public/assets/vamp.css") ?? fail std.sys.io(.Invalid, "check stylesheet")
     std.sys.Fs.make_dir_all("$out/assets")?
     std.sys.write_text("$out/assets/vamp.css", "$theme\n$PUBLICATION_STYLE")?
-    write_page(out, pages[0], public_index(posts, true, site.name, site.browser, notes)?)?
-    write_page(out, pages[1], public_index(posts, false, site.name, site.browser, notes)?)?
+    let layout = public_layout(site.name, site.browser)
+    write_page(out, pages[0], public_index(posts, true, layout, notes)?)?
+    write_page(out, pages[1], public_index(posts, false, layout, notes)?)?
     let copied = Map.new<str, str>()
     for i in 0..posts.len() {
         let post = posts[i]
@@ -145,7 +146,7 @@ pub fn publish_feed(site: Publication, path: str)
             }
         }
         let content = PostContent { id: post.id, body: row.body.clone(), cover_id: cover, cover_alt: row.alt.clone() }
-        let article = public_article(post, content, links, copied, site.name, site.browser, notes[i])?
+        let article = public_article(post, content, links, copied, layout, notes[i])?
         write_page(out, pages[i + 2], article)?
     }
 }
