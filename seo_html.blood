@@ -62,7 +62,7 @@ priv fn seo_tag(source: str, mut i: u64) -> Option<SeoElement> {
         }
         // Discard unrelated content such as inline styles and image data.
         match key {
-            "alt" | "aria-hidden" | "aria-label" | "aria-labelledby" | "aria-level" | "content" |
+            "alt" | "aria-current" | "aria-hidden" | "aria-label" | "aria-labelledby" | "aria-level" | "content" |
             "for" | "hidden" | "href" | "id" | "lang" | "name" | "rel" | "role" | "title" |
             "type" | "value" => if !tag.attrs.contains(key) { tag.attrs.insert(move key, move value) },
             _ => {},
@@ -224,6 +224,7 @@ priv fn seo_html_findings(source: str, path: str, mut titles_by_text: Map<str, s
     let control = false
     let link = false
     let button = false
+    let other_page = false
     for tag in tags {
         if tag.hidden { continue }
         let role = tag.attr("role").ascii_lower_str()
@@ -231,6 +232,13 @@ priv fn seo_html_findings(source: str, path: str, mut titles_by_text: Map<str, s
         if (tag.name == "h1" || (role == "heading" && tag.attr("aria-level") == "1")) &&
             (tag.text || seo_has_name(tag, named)) { heading = true }
         if tag.name == "img" && !tag.attrs.contains("alt") { alt = true }
+        if tag.name == "a" && tag.attr("aria-current").eq_ignore_ascii_case("page") {
+            let href = tag.attr("href")
+            if href.starts_with("/") && !href.contains("?") && !href.contains("#") &&
+                seo_local_path(path, href) is .Some(target) {
+                if (target.strip_suffix("/") ?? target) != (path.strip_suffix("/") ?? path) { other_page = true }
+            }
+        }
         if ((tag.name == "a" && tag.attrs.contains("href")) || role == "link") && !tag.text && !seo_has_name(tag, named) { link = true }
         if (tag.name == "button" || role == "button") && !tag.text && !seo_has_name(tag, named) { button = true }
         if tag.name == "input" || tag.name == "textarea" || tag.name == "select" {
@@ -264,6 +272,9 @@ priv fn seo_html_findings(source: str, path: str, mut titles_by_text: Map<str, s
         findings.push(.{ code: "seo.canonical", message: "Configure the public HTTPS origin in app/pages/vamp_seo.blood or your renderer and emit one absolute canonical link in <head>." })
     }
     if !language { findings.push(.{ code: "a11y.lang", message: "Set lang on <html> to the page's language." }) }
+    if other_page {
+        findings.push(.{ code: "a11y.current-page", message: "Check links marked aria-current=\"page\". One points to another path. Use page for the current URL and true for a parent section." })
+    }
     if !viewport { findings.push(.{ code: "a11y.viewport", message: "Add a viewport meta tag with width=device-width and allow zoom." }) }
     if !main { findings.push(.{ code: "a11y.main", message: "Wrap the primary content in <main> or use role=\"main\"." }) }
     if !heading { findings.push(.{ code: "a11y.h1", message: "Give this page a visible, descriptive <h1>." }) }

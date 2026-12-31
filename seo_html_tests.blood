@@ -19,6 +19,17 @@ priv fn seo_document(body: str) -> str {
     "$opening$body</main></body></html>"
 }
 
+test "current page links distinguish a parent section from the current URL" {
+    let titles = Map.new<str, str>()
+    let wrong = seo_document(r#"<a href="/docs/" aria-current="page">Docs</a>"#)
+    let issues = seo_html_findings(wrong, "/docs/modes/", mut titles)
+    assert issues.len() == 1 && issues[0].code == "a11y.current-page"
+    let valid = seo_document(r#"<a href="/" aria-current="page">Home</a>
+        <a href="/docs" aria-current="true">Docs</a><a href='#part' aria-current="page">Part</a>
+        <a href="https://other.test" aria-current="page">Other site</a>"#)
+    assert seo_codes(valid).is_empty()
+}
+
 test "SEO checks the document head and ignores scripts, comments and inert markup" {
     let codes = seo_codes(r#"<html><head>
         <!-- <title>Comment</title><meta name=description content=yes> -->

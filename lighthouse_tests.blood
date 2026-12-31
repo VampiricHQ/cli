@@ -12,10 +12,10 @@ test "lighthouse accepts selected local paths or an explicit running site and va
     assert local.max_fcp_ms == .Some(1200) && local.max_lcp_ms == .Some(3000)
     let .Lighthouse(live) = dispatch(["lighthouse", "--origin", "https://LAKE.test/"]).action else { fail std.NotFound {} }
     assert live.origin == .Some("https://lake.test") && live.paths == ["/"]
-    assert lighthouse_origin("http://127.0.0.1:8000") == .Some("http://127.0.0.1:8000")
+    assert audit_origin("http://127.0.0.1:8000") == .Some("http://127.0.0.1:8000")
     for url in ["file:///page", "http://a@site.test", "https://site.test/x", "https://a/?secret",
                 "https://a/#mark", "https://x:0", "https://a\\x", "https://", "http://A B"] {
-        assert lighthouse_origin(url) is .None
+        assert audit_origin(url) is .None
     }
     let invalid: Vec<Vec<str>> = [
         ["lighthouse", "--device", "tablet"], ["lighthouse", "--runs", "2"],
@@ -34,6 +34,8 @@ test "lighthouse selects unique explicit paths or reports all discovered pages a
     assert all.len() == 2 && all[0].path == "/" && all[0].markup.is_empty() && !all[1].issue.is_empty()
     assert (try lighthouse_targets(options, [])) is .Err(_)
     for i in 0..51 { options.paths.push("/$i") }
+    assert lighthouse_targets(options, documents)?.len() == 51
+    for i in 51..251 { options.paths.push("/$i") }
     assert (try lighthouse_targets(options, documents)) is .Err(_)
     options.paths = ["/posts/42"]
     let selected = lighthouse_targets(options, documents)?

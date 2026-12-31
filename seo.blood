@@ -5,6 +5,8 @@ priv struct SeoDocument { path: str, markup: str = "", issue: str = "", source: 
 
 @derive(cli.Command)
 priv struct SeoOptions {
+    origin: Option<str>
+    from_dist: bool
     database: Option<str>
     feed: Option<str>
     @cli.Command(positional: true)
@@ -13,22 +15,37 @@ priv struct SeoOptions {
 
 priv fn seo_command() -> Command {
     Command { handler: .SeoAudit, info: CommandInfo {
-        path: "seo audit", usage: "vamp seo audit [PATH ...] [--database SOURCE | --feed FILE] [--json]",
-        description: "Check rendered public HTML for SEO and accessibility. Follow linked GET routes and supply extra paths for dynamic records. Static sites use a fresh export without publishing. Findings exit 1.",
-        arguments: ["[PATH ...]", "[--database SOURCE | --feed FILE]"], requires_app: true,
-        examples: ["vamp seo audit", "vamp seo audit /posts/42 --json", "vamp seo audit --feed posts.json"],
+        path: "seo audit", usage: "vamp seo audit [PATH ...] [--origin URL [--from-dist] | --database SOURCE | --feed FILE] [--json]",
+        description: "Check rendered public HTML for SEO and accessibility. Discover local pages or GET pages on a live origin. With --from-dist use the HTML paths in ./dist/. Findings exit 1.",
+        arguments: ["[PATH ...]", "[--origin URL [--from-dist] | --database SOURCE | --feed FILE]"],
+        examples: ["vamp seo audit", "vamp seo audit /posts/42 --json", "vamp seo audit --feed posts.json",
+                   "vamp seo audit --origin https://journal.test / /posts/", "vamp seo audit --origin https://journal.test --from-dist"],
     } }
 }
 
 priv fn parse_seo(move options: SeoOptions) -> Action {
+    if options.from_dist && (options.origin is .None || !options.paths.is_empty()) {
+        return .Print(spec_error("seo audit", "--from-dist", "Use --from-dist with --origin and no explicit paths"))
+    }
+    if options.origin is .Some(value) {
+        if options.database is .Some || options.feed is .Some {
+            return .Print(spec_error("seo audit", "--origin", "Choose a live origin or a local data source"))
+        }
+        let origin = audit_origin(value) ?? return .Print(spec_error("seo audit", "--origin", "Pass a bare HTTP or HTTPS origin without credentials, path, query or fragment"))
+        options.origin = .Some(origin)
+        if options.paths.is_empty() && !options.from_dist { options.paths.push("/") }
+    }
     if options.database is .Some && options.feed is .Some {
         return .Print(spec_error("seo audit", "--feed", "Choose one static data source"))
     }
+    let paths = Vec.new<str>()
     for path in options.paths {
         if !path.starts_with("/") || seo_local_path("/", path) != .Some(path.clone()) {
             return .Print(spec_error("seo audit", "PATH", "Pass concrete local paths such as /posts/42 without a query or fragment"))
         }
+        if !paths.contains(path) { paths.push(path.clone()) }
     }
+    options.paths = move paths
     .SeoAudit(options)
 }
 
@@ -48,22 +65,28 @@ priv struct SeoAudit {
     pages: Vec<SeoPage> = []
 }
 
+priv fn seo_record(mut audit: SeoAudit, mut titles: Map<str, str>, document: SeoDocument) {
+    let checked = document.issue.is_empty()
+    let findings: Vec<SeoFinding> = if checked {
+        audit.checked += 1
+        seo_html_findings(document.markup, document.path, mut titles)
+    } else {
+        audit.unchecked += 1
+        [SeoFinding { code: "route.unchecked", message: document.issue.clone() }]
+    }
+    audit.findings += findings.len()
+    audit.pages.push(.{ path: document.path.clone(), source: document.source.clone(), checked, findings })
+}
+
 priv fn seo_report(move documents: Vec<SeoDocument>) -> Reply {
     let audit = SeoAudit {}
     let titles = Map.new<str, str>()
     documents.sort_by { a, b => a.path.cmp(b.path) }
-    for document in documents {
-        let checked = document.issue.is_empty()
-        let findings: Vec<SeoFinding> = if checked {
-            audit.checked += 1
-            seo_html_findings(document.markup, document.path, mut titles)
-        } else {
-            audit.unchecked += 1
-            [SeoFinding { code: "route.unchecked", message: document.issue.clone() }]
-        }
-        audit.findings += findings.len()
-        audit.pages.push(.{ path: document.path.clone(), source: document.source.clone(), checked, findings })
-    }
+    for document in documents { seo_record(mut audit, mut titles, document) }
+    seo_reply(move audit)
+}
+
+priv fn seo_reply(move audit: SeoAudit) -> Reply {
     let summary = if audit.pages.is_empty() { "No public HTML pages found." }
         else { "SEO and accessibility    ${audit.checked} checked    ${audit.unchecked} unchecked    ${audit.findings} findings" }
     let clean = audit.findings == 0
@@ -132,9 +155,24 @@ priv fn seo_static(app: Project, site: str, options: SeoOptions) -> Reply
     seo_report(move documents)
 }
 
+priv fn seo_live(origin: str, paths: [str]) -> Reply needs { http.Client } {
+    let audit = SeoAudit {}
+    let titles = Map.new<str, str>()
+    // Release each response before requesting the next page.
+    for path in paths { seo_record(mut audit, mut titles, seo_fetch(origin, path)) }
+    seo_reply(move audit)
+}
+
 priv fn execute_seo(options: SeoOptions) -> Reply
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner,
+            std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
     try {
+        if options.origin is .Some(origin) {
+            let paths = audit_live_paths(options.paths, options.from_dist)?
+            provide { http.DnsLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+                return seo_live(origin, paths)
+            }
+        }
         let app = locate_project(std.sys.Fs.resolve(".")?)?
         if inspect_path(app.root, STATIC_EXPORTER, false)? {
             let result = build_site(app, .{}, true, options.database, options.feed, .Some(options.clone()))?

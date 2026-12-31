@@ -1,0 +1,36 @@
+namespace vamp
+
+// The CLI validates the origin and local path before making this single,
+// anonymous GET. Redirects are findings, never another request.
+priv fn seo_fetch(origin: str, path: str) -> SeoDocument needs { http.Client } {
+    let document = SeoDocument { path: path.clone(), issue: "Could not fetch the page. Check the origin and network connection." }
+    let request = http.ClientRequest.get("$origin$path").with_max_response_bytes(8_388_608)
+        .with_timeout(.{ total_ms: 15_000, connect_ms: 5_000, headers_ms: 10_000, idle_ms: 5_000 })
+    request.headers.append("Accept", "text/html") ?? return document
+    request.headers.append("Accept-Encoding", "identity") ?? return document
+    let response = match try http.Client.execute(request) {
+        .Ok(value) => value,
+        .Err(.Request { kind: .Timeout { .. }, .. }) => return .{ path: path.clone(), issue: "Page request timed out." },
+        .Err(.Request { .. }) => return document,
+        .Err(.Response { status, kind: .BodyTooLarge { .. }, .. }) =>
+            return .{ path: path.clone(), issue: "HTTP $status response exceeds the 8 MiB audit limit." },
+        .Err(.Response { status, .. }) => return .{ path: path.clone(), issue: "Could not read the HTTP $status response." },
+    }
+    if response.status >= 300 && response.status < 400 {
+        return .{ path: path.clone(), issue: "HTTP ${response.status} redirect. Audit the final URL directly." }
+    }
+    if response.status != 200 {
+        return .{ path: path.clone(), issue: "HTTP ${response.status}. Expected HTTP 200." }
+    }
+    let content = response.headers.get("Content-Type") ?? ""
+    let media = if (try content.split_once(";")) is .Ok(pair) { pair.before.trim() } else { content.trim() }
+    if !media.eq_ignore_ascii_case("text/html") {
+        return .{ path: path.clone(), issue: "Expected a text/html response." }
+    }
+    let encoding = response.headers.get("Content-Encoding") ?? "identity"
+    if !encoding.trim().eq_ignore_ascii_case("identity") {
+        return .{ path: path.clone(), issue: "Expected an uncompressed HTML response." }
+    }
+    let markup = response.text() ?? return .{ path: path.clone(), issue: "Expected UTF-8 HTML." }
+    SeoDocument { path: path.clone(), markup }
+}

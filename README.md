@@ -31,16 +31,16 @@ The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.s
 
 ### Manual installation
 
-Download [Vamp CLI 0.0.15 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.15/vamp-0.0.15-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.15/SHA256SUMS)
+Download [Vamp CLI 0.0.16 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.16/vamp-0.0.16-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.16/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.15 &&
-  tar -xf vamp-0.0.15-linux-x64.tar -C vamp-0.0.15 &&
-  ./vamp-0.0.15/bin/vamp install
+  mkdir vamp-0.0.16 &&
+  tar -xf vamp-0.0.16-linux-x64.tar -C vamp-0.0.16 &&
+  ./vamp-0.0.16/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Vampiric Studio and the matching
@@ -103,7 +103,7 @@ Use Blood 0.0.24 and Git. Start in a clone of [VampiricHQ/cli](https://github.co
 ```sh
 work=$(mktemp -d)
 git clone --no-checkout https://github.com/VampiricHQ/web.git "$work/web-src"
-git -C "$work/web-src" archive e7d8f6047e71dbd4c6412db81e60b2c276c94898 framework | tar -x -C "$work"
+git -C "$work/web-src" archive a38fc4d983c1bea382d011c0a973cd85c398bcd2 framework | tar -x -C "$work"
 git archive HEAD:dev | tar -x -C "$work"
 cp LICENSE "$work/"
 mkdir "$work/framework/vamp"
@@ -130,7 +130,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.15-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.16-linux-x64.tar -C tmp/extracted
 tmp/extracted/bin/vamp install
 ```
 
@@ -175,9 +175,25 @@ From `framework/journal/`, run the binary built above. These commands also work 
 vamp seo audit
 vamp seo audit /posts/42 /projects/spring --json
 vamp seo audit --feed content/posts.json
+vamp seo audit --origin https://journal.example / /posts/ --json
+vamp seo audit --origin https://journal.example --from-dist
 ```
 
-The audit runs trusted local application code. Static projects render a
+Use `--origin` to check the actual HTML responses from a running site.
+With no paths the command checks `/`. Pass explicit paths from anywhere
+or run beside a built `dist/` with `--from-dist` to request each exported
+HTML path on the origin. For example, `dist/posts/index.html` selects
+`/posts/`. Vamp sends only the URL paths. It does not upload your files,
+rebuild your app or crawl links on the remote site. Include up to 250 paths
+per live run. Use a bare HTTP or HTTPS origin without credentials, path,
+query or fragment.
+
+The live SEO audit makes one anonymous GET per path and checks the server
+HTML before scripts run. It expects HTTP 200 and uncompressed UTF-8
+`text/html` within 15 seconds and 8 MiB. Redirects, missing pages and
+unreadable responses appear as unchecked. Review the final URL directly.
+
+Without `--origin` the audit runs trusted local application code. Static projects render a
 fresh export without replacing `dist/`. Use the same `--feed` or `--database`
 as your static build. Server projects use the app router with a temporary
 copy of local development storage, or a migrated in-memory database when
@@ -194,7 +210,9 @@ The Web workspace's Journal example uses this hook.
 
 Results include recommendations for missing and repeated titles, descriptions,
 canonical links, language, viewport, headings, landmarks, image alternatives
-and control names. Use `data.audit.pages` for per-page JSON results. Findings
+and control names. It also flags root-relative links marked
+`aria-current="page"` that point to another path. Check these against your
+navigation and URL aliases. Use `data.audit.pages` for per-page JSON results. Findings
 and unchecked routes exit 1, as do execution failures reported in `errors`.
 Check keyboard navigation, contrast and browser-script changes separately.
 
@@ -228,16 +246,18 @@ vamp lighthouse
 vamp lighthouse / /posts/ --device mobile --runs 3
 vamp lighthouse --device desktop --feed content/posts.json
 vamp lighthouse --origin https://journal.example / /about/ --json
+vamp lighthouse --origin https://journal.example --from-dist
 vamp lighthouse / --max-fcp-ms 1800 --max-lcp-ms 2500 --json
 ```
 
 In an app, omit paths to measure all exported HTML pages or public GET
 routes and their linked records. Select specific pages by passing their
-paths. Use up to 50 paths per invocation. Static projects build a private
+paths. Use up to 250 paths per invocation. Static projects build a private
 preview, leaving `dist/` and its receipt untouched. Server projects start
 the app on loopback with an isolated development database and no editor.
 The app and its scripts run, so use a trusted checkout. To measure a
-running site, pass `--origin` and explicit paths. With just an origin the
+running site, pass `--origin` with explicit paths or use `--from-dist`
+to select the same HTML paths as the live SEO audit. With just an origin the
 command measures `/`. Use a bare HTTP or HTTPS origin with no credentials,
 query or fragment. Only public pages returning HTML are supported.
 
@@ -472,7 +492,7 @@ both processes. All data lives in disposable directories.
 
 #### Generate one of the three database examples
 
-Use Vamp CLI 0.0.15 with Blood 0.0.24, GitHub access,
+Use Vamp CLI 0.0.16 with Blood 0.0.24, GitHub access,
 `curl` and `tar`. Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
 it. The first argument is the destination. The application keeps its original
@@ -514,7 +534,7 @@ and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
 #### Install a starter into an existing app
 
 The experimental [Hemocortex adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
-uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.15.
+uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.16.
 
 ```sh
 vamp docs hemocortex

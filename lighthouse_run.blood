@@ -36,8 +36,8 @@ priv fn lighthouse_targets(options: LighthouseOptions, discovered: [SeoDocument]
     if targets.is_empty() {
         fail Diagnostic { code: "VAMP_LIGHTHOUSE_PAGES", message: "No public HTML pages found. Pass a path such as /posts/42 or check vamp routes." }
     }
-    if targets.len() > 50 {
-        fail Diagnostic { code: "VAMP_LIGHTHOUSE_LIMIT", message: "Choose up to 50 paths per run. Pass them after vamp lighthouse." }
+    if targets.len() > AUDIT_MAX_PATHS {
+        fail Diagnostic { code: "VAMP_LIGHTHOUSE_LIMIT", message: "Choose up to $AUDIT_MAX_PATHS paths per run. Pass them after vamp lighthouse." }
     }
     targets
 }
@@ -108,7 +108,9 @@ priv fn lighthouse_project(options: LighthouseOptions) -> Reply
         driver: std.sys.which("chromedriver", .BinaryOnly) ?? fail lighthouse_tools_error(),
     }
     if options.origin is .Some(origin) {
-        return lighthouse_run(options, tools, origin, lighthouse_targets(options, [])?)
+        let targets = Vec.new<SeoDocument>()
+        for path in audit_live_paths(options.paths, options.from_dist)? { targets.push(.{ path: path.clone() }) }
+        return lighthouse_run(options, tools, origin, targets)
     }
     let app = locate_project(std.sys.Fs.resolve(".")?)?
     if inspect_path(app.root, STATIC_EXPORTER, false)? {

@@ -9,6 +9,7 @@ priv struct LighthouseOptions {
     max_fcp_ms: Option<u64>
     max_lcp_ms: Option<u64>
     origin: Option<str>
+    from_dist: bool
     database: Option<str>
     feed: Option<str>
     @cli.Command(positional: true)
@@ -18,14 +19,14 @@ priv struct LighthouseOptions {
 priv fn lighthouse_command() -> Command {
     Command { handler: .Lighthouse, info: CommandInfo {
         path: "lighthouse",
-        usage: "vamp lighthouse [PATH ...] [--device both|desktop|mobile] [--runs 1|3|5] [--origin URL | --database SOURCE | --feed FILE] [--max-fcp-ms N] [--max-lcp-ms N] [--json]",
+        usage: "vamp lighthouse [PATH ...] [--device both|desktop|mobile] [--runs 1|3|5] [--origin URL [--from-dist] | --database SOURCE | --feed FILE] [--max-fcp-ms N] [--max-lcp-ms N] [--json]",
         description: "Measure cold page loads and paints in Chromium with ChromeDriver. By default check local public pages on desktop and emulated mobile. Pass paths to select pages, or --origin to measure a running site. Multiple runs report medians. Failed loads and exceeded budgets exit 1.",
-        arguments: ["[PATH ...]", "[--device both|desktop|mobile]", "[--runs 1|3|5]", "[--origin URL | --database SOURCE | --feed FILE]", "[--max-fcp-ms N]", "[--max-lcp-ms N]"],
+        arguments: ["[PATH ...]", "[--device both|desktop|mobile]", "[--runs 1|3|5]", "[--origin URL [--from-dist] | --database SOURCE | --feed FILE]", "[--max-fcp-ms N]", "[--max-lcp-ms N]"],
         examples: ["vamp lighthouse", "vamp lighthouse / /posts/ --device mobile --runs 3", "vamp lighthouse --origin http://127.0.0.1:8000 / /about --max-fcp-ms 1800 --json"],
     } }
 }
 
-priv fn lighthouse_origin(value: str) -> Option<str> {
+priv fn audit_origin(value: str) -> Option<str> {
     if !value.starts_with("http://") && !value.starts_with("https://") { return .None }
     let origin = value.strip_suffix("/") ?? value.clone()
     let parts = origin.split_once("://") ?? return .None
@@ -47,13 +48,16 @@ priv fn parse_lighthouse(move options: LighthouseOptions) -> Action {
     if options.max_fcp_ms == .Some(0) || options.max_lcp_ms == .Some(0) {
         return .Print(spec_error("lighthouse", "budget", "Pass a positive time in milliseconds"))
     }
+    if options.from_dist && (options.origin is .None || !options.paths.is_empty()) {
+        return .Print(spec_error("lighthouse", "--from-dist", "Use --from-dist with --origin and no explicit paths"))
+    }
     if options.origin is .Some(value) {
         if options.database is .Some || options.feed is .Some {
             return .Print(spec_error("lighthouse", "--origin", "Use a running site or a local export, not both"))
         }
-        let origin = lighthouse_origin(value) ?? return .Print(spec_error("lighthouse", "--origin", "Pass an HTTP or HTTPS origin without credentials, path, query or fragment"))
+        let origin = audit_origin(value) ?? return .Print(spec_error("lighthouse", "--origin", "Pass an HTTP or HTTPS origin without credentials, path, query or fragment"))
         options.origin = .Some(origin)
-        if options.paths.is_empty() { options.paths.push("/") }
+        if options.paths.is_empty() && !options.from_dist { options.paths.push("/") }
     } else if options.feed is .Some && options.database is .Some {
         return .Print(spec_error("lighthouse", "--feed", "Choose one static data source"))
     }

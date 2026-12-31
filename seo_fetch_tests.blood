@@ -1,0 +1,51 @@
+namespace vamp
+
+test "live SEO reads UTF-8 HTML with one bounded anonymous GET" {
+    provide { http.Client.Stub(.{}) } {
+        let headers = http.ClientHeaders.new()
+        headers.append("Content-Type", "Text/HTML ; charset=utf-8")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, 200, headers, [60, 112, 62, 72, 105]))
+        let page = seo_fetch("https://journal.test", "/posts/1")
+        assert page.path == "/posts/1" && page.issue.is_empty() && page.markup == "<p>Hi"
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 1 && calls[0].method == .Get && calls[0].body is .Empty
+        assert calls[0].url == "https://journal.test/posts/1"
+        assert calls[0].headers.get("Cookie") is .None && calls[0].headers.get("Authorization") is .None
+        assert calls[0].headers.get("Accept-Encoding") == .Some("identity")
+        assert calls[0].max_response_bytes == 8_388_608 && calls[0].timeout.total_ms == 15_000
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "live SEO never follows redirects or includes response details in errors" {
+    provide { http.Client.Stub(.{}) } {
+        let headers = http.ClientHeaders.new()
+        headers.append("Location", "https://other.test/private")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, 302, headers, [120]))
+        let redirect = seo_fetch("http://journal.test", "/posts")
+        assert redirect.issue.contains("HTTP 302") && !redirect.issue.contains("private") && redirect.markup.is_empty()
+        assert http.ClientStubCtrl.request_count() == 1
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/missing", 404, "private error")
+        let missing = seo_fetch("http://journal.test", "/missing")
+        assert missing.issue.contains("HTTP 404") && !missing.issue.contains("private") && missing.markup.is_empty()
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "live SEO rejects non-HTML and malformed UTF-8 responses" {
+    provide { http.Client.Stub(.{}) } {
+        let headers = http.ClientHeaders.new()
+        headers.append("Content-Type", "text/html-variant")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, 200, headers, [120]))
+        let other = seo_fetch("https://journal.test", "/")
+        assert other.issue.contains("text/html") && other.markup.is_empty()
+        http.ClientStubCtrl.clear_routes()
+        let html = http.ClientHeaders.new()
+        html.append("Content-Type", "text/html")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, 200, html, [255]))
+        let invalid = seo_fetch("https://journal.test", "/")
+        assert invalid.issue.contains("UTF-8") && invalid.markup.is_empty()
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}

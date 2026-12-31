@@ -1,0 +1,34 @@
+namespace vamp
+
+priv const AUDIT_MAX_PATHS: u64 = 250
+
+// Use a local export as an explicit route list. Never upload its contents,
+// follow remote links, or expand requests beyond the selected inventory.
+priv fn audit_live_paths(explicit: [str], from_dist: bool) -> Vec<str>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let paths = if from_dist { audit_dist_paths(std.sys.Fs.resolve(".")?)? } else { explicit.to_vec() }
+    if paths.len() > AUDIT_MAX_PATHS {
+        fail Diagnostic { code: "VAMP_AUDIT_LIMIT", message: "Choose up to $AUDIT_MAX_PATHS paths per run." }
+    }
+    paths
+}
+
+priv fn audit_dist_paths(root: str) -> Vec<str>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let missing = Diagnostic { code: "VAMP_AUDIT_DIST", message: "Run from the directory containing a built dist/ with HTML pages." }
+    if !inspect_path(root, "dist", true)? { fail missing }
+    let inventory = SiteInventory {}
+    site_inventory("$root/dist", "", mut inventory)?
+    let paths = Vec.new<str>()
+    for item in inventory.entries {
+        if !item.path.ends_with(".html") { continue }
+        let path = exported_page_path(item.path)
+        if seo_local_path("/", path) != .Some(path.clone()) {
+            fail Diagnostic { code: "VAMP_AUDIT_PATH", message: "Use explicit paths. An HTML filename is not a valid page URL." }
+        }
+        paths.push(move path)
+    }
+    if paths.is_empty() { fail missing }
+    paths.sort_by { a, b => a.cmp(b) }
+    paths
+}

@@ -2,7 +2,8 @@ namespace vamp
 
 test "seo audit discovers commands offline and accepts only concrete local example paths" {
     let help = immediate(["help", "seo", "audit"])
-    assert help.body.ok && help.body.data.commands[0].requires_app
+    assert help.body.ok && !help.body.data.commands[0].requires_app
+    assert help.body.data.commands[0].usage.contains("--origin")
     assert !help.body.data.commands[0].mutating
     let request = dispatch(["seo", "audit", "/stories/42", "/people/mira/", "--json"])
     let .SeoAudit(options) = request.action else { fail std.NotFound {} }
@@ -12,6 +13,49 @@ test "seo audit discovers commands offline and accepts only concrete local examp
         assert !immediate(["seo", "audit", invalid.clone()]).body.ok
     }
     assert !immediate(["seo", "audit", "--database", "site.hcx", "--feed", "posts.json"]).body.ok
+}
+
+test "live SEO and browser audits use an explicit origin, a dist inventory or selected paths" {
+    let .SeoAudit(home) = dispatch(["seo", "audit", "--origin", "https://COAST.test/"]).action else { fail std.NotFound {} }
+    assert home.origin == .Some("https://coast.test") && home.paths == ["/"]
+    let .SeoAudit(one) = dispatch(["seo", "audit", "/store/", "--origin", "https://coast.test", "/store/"]).action else { fail std.NotFound {} }
+    assert one.paths == ["/store/"]
+    let .SeoAudit(all) = dispatch(["seo", "audit", "--origin", "https://coast.test", "--from-dist"]).action else { fail std.NotFound {} }
+    let .Lighthouse(lab) = dispatch(["lighthouse", "--origin", "https://coast.test", "--from-dist"]).action else { fail std.NotFound {} }
+    assert all.from_dist && lab.from_dist && all.paths.is_empty() && lab.paths.is_empty()
+    let invalid: Vec<Vec<str>> = [
+        ["seo", "audit", "--origin", "https://coast.test/p"], ["seo", "audit", "--origin", "https://user@coast.test"],
+        ["seo", "audit", "--origin", "https://coast.test", "--database", "site.hcx"],
+        ["seo", "audit", "--origin", "https://coast.test", "--feed", "feed.json"],
+        ["seo", "audit", "--from-dist"], ["lighthouse", "--from-dist"],
+        ["seo", "audit", "--origin", "https://coast.test", "--from-dist", "/"],
+        ["lighthouse", "--origin", "https://coast.test", "--from-dist", "/"],
+    ]
+    for args in invalid { assert !immediate(args).body.ok }
+}
+
+test "live route inventory selects HTML only and rejects oversized runs" {
+    provide { std.sys.SystemFs } {
+        let paths = Vec.new<str>()
+        for i in 0..AUDIT_MAX_PATHS { paths.push("/page-$i") }
+        assert audit_live_paths(paths, false)?.len() == AUDIT_MAX_PATHS
+        paths.push("/last")
+        let excessive: Option<Vec<str>> = try audit_live_paths(paths, false)
+        assert excessive is .None
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-inventory")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let missing: Option<Vec<str>> = try audit_dist_paths(root)
+        assert missing is .None
+        std.sys.Fs.make_dir_all("$root/dist/about")?
+        std.sys.write_text("$root/dist/about/style.css", "main {}")?
+        let empty: Option<Vec<str>> = try audit_dist_paths(root)
+        assert empty is .None
+        for name in ["index.html", "about/index.html", "guide.html"] {
+            std.sys.write_text("$root/dist/$name", "page")?
+        }
+        assert audit_dist_paths(root)? == ["/", "/about/", "/guide.html"]
+    }
 }
 
 test "a report lists every path and keeps rendered content out of both output formats" {
