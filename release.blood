@@ -117,7 +117,7 @@ priv fn stage_sources(root: str, target: str, dir: str, api: bool)
 }
 
 priv fn package_assets(root: str, payload: str, mut files: Vec<ReleaseFile>, client: [u8] = []) -> str
-    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
+    needs { std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
     let published = update_assets(root, false, client)?
     let current = vamp_web.AssetManifest { entries: published.entries.clone() }
     std.sys.Fs.make_dir_all("$payload/public/assets")?

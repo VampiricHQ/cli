@@ -331,6 +331,7 @@ priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: O
         }
     }
     std.sys.Fs.create_dir("$stage/site")?
+    let images = if directory { stage_directory_images(app.root, "$stage/site")? } else { vamp_web.AssetManifest {} }
     if stock {
         render_publication(app, "$stage/site", database, feed, browser)?
     } else if directory {
@@ -342,7 +343,7 @@ priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: O
             fail site_error(STATIC_EXPORTER, "The static directory exporter failed. Check the site entry point.")
         }
     } else { render_site_pages(app, executable, stage, database, cache)? }
-    if browser { stage_directory_browser(app, "$stage/site", cache, stock)? }
+    if browser { stage_directory_browser(app, "$stage/site", cache, stock, images)? }
     let _ = stage_frontend(app.root, "$stage/site")?
     success("build", publish_site(app.root, stage)?)
 }
@@ -361,7 +362,7 @@ priv fn stage_browser_loader(root: str, assets: str, manifest: vamp_web.AssetMan
     exclusive("$assets/vamp-browser.js", source.replace(BROWSER_MODULE, module))?
 }
 
-priv fn stage_directory_browser(app: Project, site: str, cache: Option<ExporterCache>, stock: bool)
+priv fn stage_directory_browser(app: Project, site: str, cache: Option<ExporterCache>, stock: bool, images: vamp_web.AssetManifest)
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let assets = "$site/assets"
     if !inspect_path(site, "assets", true)? { std.sys.Fs.create_dir(assets)? }
@@ -376,7 +377,12 @@ priv fn stage_directory_browser(app: Project, site: str, cache: Option<ExporterC
             fail asset_problem(BROWSER_MANIFEST, "Check the compiled browser module"),
         _ => ?,
     }
-    let manifest = vamp_web.AssetManifest { entries: [entry] }
+    let manifest = images.clone()
+    manifest.entries.push(entry)
+    if !images.entries.is_empty() {
+        if manifest_text("$assets/manifest.json")?.trim() != std.json.encode(images) { fail asset_problem(assets, "Exporter changed image manifest") }
+        std.sys.Fs.remove("$assets/manifest.json")?
+    }
     exclusive("$assets/manifest.json", "${std.json.encode(manifest)}\n")?
     stage_browser_loader(app.root, assets, manifest)?
 }

@@ -15,7 +15,7 @@ test "preview is offline, includes native access and produces a typed starter fo
     provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
         let app = previous_app(false)?
         let manifest = std.sys.Fs.read_text("/garden/package.blood")?
-        assert extension_catalog().len() == 20
+        assert extension_catalog().len() == 21
         for item in extension_catalog() {
             let reply = add_to(app, AddOptions { name: item.name.clone(), dry_run: true })
             std.r#test.assert_eq(render(reply), reply.body.ok, true)
@@ -35,7 +35,7 @@ test "preview is offline, includes native access and produces a typed starter fo
                 assert starter.content.contains("vamp_server.BlobStorage") && starter.content.contains("vamp_s3.put_new")
                 assert starter.content.contains("vamp_web.storage_key") && starter.content.contains("vamp_web.MAX_UPLOAD_BYTES")
             }
-            if item.name == "seo" || item.name == "markdown" || item.name == "daisyui" {
+            if item.name == "image" || item.name == "seo" || item.name == "markdown" || item.name == "daisyui" {
                 assert starter.path == "app/pages/vamp_${item.name}.blood"
             }
             if item.name == "seo" {

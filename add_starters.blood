@@ -5,7 +5,7 @@ priv fn extension_starter(name: str, app: str) -> Proposal {
     let place = match name {
         "admin" => "admin",
         "permissions" => "policies",
-        "daisyui" | "markdown" | "seo" => "pages",
+        "daisyui" | "markdown" | "image" | "seo" => "pages",
         _ => "services",
     }
     let body = match name {
@@ -87,6 +87,13 @@ priv fn extension_login_budget() -> vamp_throttle.Policy {
 "#,
         "markdown" => r#"priv fn extension_markdown(source: str) -> html.Html fails { vamp_markdown.RenderError } {
     vamp_markdown.render(source)?
+}
+"#,
+        "image" => r#"// Use priority only for the main visible image. Supply the rendered CSS slot width.
+priv fn extension_image(manifest: vamp_web.AssetManifest, source: str, alt: str, sizes: str = "100vw", priority: bool = false) -> Option<html.Html> {
+    let image = vamp_image.Image.new(source)
+    for item in manifest.entries { image.add(item.logical, item.file) }
+    image.render(alt, sizes, priority)
 }
 "#,
         "seo" => r#"// Replace this origin with the configured public site. Never derive it from request headers.

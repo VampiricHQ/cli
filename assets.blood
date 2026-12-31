@@ -61,7 +61,7 @@ priv fn stage_asset(root: str, stage: str, old: Option<vamp_web.AssetManifest>, 
 
 /// A fresh static export has no previous manifest. Always write its full bundle.
 priv fn stage_assets(root: str, stage: str, old: Option<vamp_web.AssetManifest>, mut publish: Vec<str>, client: [u8]) -> vamp_web.AssetManifest
-    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
+    needs { std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
     let names: Vec<str> = if inspect_path(root, ASSET_DECLARATION, false)? {
         vamp_web.asset_names(asset_text(root, ASSET_DECLARATION)?)?
     } else { ["vamp.css"] }
@@ -75,10 +75,11 @@ priv fn stage_assets(root: str, stage: str, old: Option<vamp_web.AssetManifest>,
         if total > vamp_web.MAX_BUNDLE_BYTES { fail vamp_web.AssetError.Limit }
         entries.push(stage_asset(root, stage, old, mut publish, name, bytes.view_of())?)
     }
+    stage_images(root, stage, old, mut publish, mut entries, total)?
     if !client.is_empty() {
         entries.push(stage_asset(root, stage, old, mut publish, vamp_web.CLIENT_ASSET, client)?)
-        entries.sort_by { a, b => a.logical.cmp(b.logical) }
     }
+    entries.sort_by { a, b => a.logical.cmp(b.logical) }
     let previous = old ?? vamp_web.AssetManifest {}
     previous.advance(move entries)?
 }
@@ -86,7 +87,7 @@ priv fn stage_assets(root: str, stage: str, old: Option<vamp_web.AssetManifest>,
 /// The staging directory is also the build/clean lock. A hard link publishes
 /// a complete file without overwriting a competing file. Switch readers last.
 priv fn update_assets(root: str, clean: bool, client: [u8] = []) -> vamp_web.AssetManifest
-    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
+    needs { std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
     if !inspect_path(root, "public/assets", true)? { fail asset_problem("public/assets", "Missing asset directory") }
     let folder = "$root/public/assets"
     let stage = "$folder/.vamp-stage"
@@ -139,7 +140,7 @@ priv fn execute_assets(request: AssetRequest) -> Reply needs { std.sys.Fs, std.s
     }
 }
 
-priv fn execute_assets_at(name: str, root: str, client: [u8] = []) -> Reply needs { std.sys.Fs } {
+priv fn execute_assets_at(name: str, root: str, client: [u8] = []) -> Reply needs { std.sys.Fs, ToolRunner } {
     try {
         let manifest = update_assets(root, name == "assets clean", client)?
         let paths: Vec<str> = []

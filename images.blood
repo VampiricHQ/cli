@@ -1,0 +1,95 @@
+namespace vamp
+
+priv fn image_sources(root: str) -> Vec<str> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let sources: Vec<str> = []
+    if !inspect_path(root, "package.blood", false)? { return sources }
+    let enabled = false
+    for line in manifest_text("$root/package.blood")?.lines() {
+        if line.trim().starts_with(r#"Dep { name: "vamp_image","#) { enabled = true }
+    }
+    if !enabled || !inspect_path(root, "app/images", true)? { return sources }
+    let folders: Vec<str> = [""]
+    let index = 0u64
+    while index < folders.len() {
+        let prefix = folders[index].clone()
+        index += 1
+        for entry in std.sys.Fs.list("$root/app/images/$prefix")? {
+            if entry.name.starts_with(".") { continue }
+            let name = "$prefix${entry.name}"
+            if entry.kind == .Symlink { fail asset_problem(name, "Image links are not allowed") }
+            if entry.kind == .Dir {
+                if name.len() > 200 { fail asset_problem(name, "Image directory too long") }
+                folders.push("$name/")
+                continue
+            }
+            if entry.kind != .File || !(name.ends_with(".jpg") || name.ends_with(".jpeg") ||
+                name.ends_with(".png") || name.ends_with(".webp")) { continue }
+            if (try vamp_web.asset_source(name)) is .Err(_) || name.len() > 200 {
+                fail asset_problem(name, "Expected an ordinary relative image name")
+            }
+            if sources.len() >= 255 { fail asset_problem(name, "Too many source images") }
+            sources.push(name)
+        }
+    }
+    sources.sort_by { a, b => a.cmp(b) }
+    sources
+}
+
+priv fn stage_images(root: str, stage: str, old: Option<vamp_web.AssetManifest>, mut publish: Vec<str>,
+                     mut entries: Vec<vamp_web.AssetEntry>, used: u64)
+    needs { std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
+    let total = used
+    for name in image_sources(root)? {
+        let source = "app/images/$name"
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$source", 33_554_432)?
+        let codec = if name.ends_with(".png") { "png" } else if name.ends_with(".webp") { "webp" } else { "jpeg" }
+        // Fixed filenames inside the private stage keep user paths out of ImageMagick syntax.
+        std.sys.Fs.write("$stage/input", bytes.view_of().to_vec())?
+        let previous = 0u64
+        for width in [320u64, 640, 960, 1280, 1920] {
+            let cmd = std.sys.command("magick")
+            cmd.cwd = stage.clone()
+            cmd.timeout_ns = 30_000_000_000
+            cmd.args = ["-limit", "memory", "256MiB", "-limit", "map", "512MiB", "-limit", "disk", "0",
+                "$codec:input[0]", "-auto-orient", "-colorspace", "sRGB", "-strip", "-resize", "${width}x>",
+                "-quality", "80", "-write", "webp:variant.webp", "-format", "%w %h", "info:"]
+            let report = ToolRunner.run(cmd)?
+            let invalid = asset_problem(source, "Cannot resize image with ImageMagick 7 and WebP")
+            let dimensions = report.stdout.trim().split(" ")
+            if report.status != 0 || dimensions.len() != 2 { fail invalid }
+            let w = std.text.parse_u64(dimensions[0]) ?? fail invalid
+            let h = std.text.parse_u64(dimensions[1]) ?? fail invalid
+            if w == 0 || h == 0 || w > width { fail invalid }
+            if w == previous { break }
+            previous = w
+            let data = std.sys.Fs.read_regular_bounded_nofollow("$stage/variant.webp", vamp_web.MAX_ASSET_BYTES)?
+            total += data.len()
+            if total > vamp_web.MAX_BUNDLE_BYTES || entries.len() >= 256 { fail vamp_web.AssetError.Limit }
+            let logical = "vamp-image/$name/$w-$h.webp"
+            entries.push(stage_asset(root, stage, old, mut publish, logical, data.view_of())?)
+            if w < width { break }
+        }
+        std.sys.Fs.remove("$stage/input")?
+        std.sys.Fs.remove("$stage/variant.webp")?
+    }
+}
+
+priv fn stage_directory_images(root: str, site: str) -> vamp_web.AssetManifest
+    needs { std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if image_sources(root)?.is_empty() { return vamp_web.AssetManifest {} }
+    let assets = "$site/assets"
+    std.sys.Fs.create_dir(assets)?
+    let emitted: Vec<str> = []
+    let entries: Vec<vamp_web.AssetEntry> = []
+    try {
+        stage_images(root, assets, .None, mut emitted, mut entries, 0)?
+        entries.sort_by { a, b => a.logical.cmp(b.logical) }
+        let manifest = vamp_web.AssetManifest {}.advance(move entries)?
+        exclusive("$assets/manifest.json", "${std.json.encode(manifest)}\n")?
+        manifest
+    } catch {
+        vamp_web.AssetError.Declaration | vamp_web.AssetError.Manifest | vamp_web.AssetError.Limit =>
+            fail asset_problem("app/images", "Check image names and bundle limits"),
+        _ => ?,
+    }
+}

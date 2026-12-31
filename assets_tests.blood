@@ -20,7 +20,7 @@ test "asset commands are discoverable with no arbitrary path argument" {
 }
 
 test "asset commands report success and failure with output and exit status" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
         asset_fixture()?
         let built = execute_assets_at("assets build", "/app")
         assert built.body.ok && exit_code(built.status) == 0
@@ -37,7 +37,7 @@ test "asset commands report success and failure with output and exit status" {
 }
 
 test "build publishes sorted fingerprints, clean retains current and unrelated files" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
         asset_fixture()?
         let first = update_assets("/app", false)?
         assert first.entries[0].logical == "art/cover.png"
@@ -69,7 +69,7 @@ test "build publishes sorted fingerprints, clean retains current and unrelated f
 }
 
 test "the compiled module participates in sorting, ownership, rollback and expiry with CSS" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
         asset_fixture()?
         std.sys.write_text("/app/app/assets/manifest.json", "[\"z.css\",\"vamp.css\"]")?
         std.sys.write_text("/app/app/assets/z.css", ".z{}")?
@@ -101,7 +101,7 @@ test "the compiled module participates in sorting, ownership, rollback and expir
 }
 
 test "a refused declaration or interrupted build cannot replace the published manifest" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
         asset_fixture()?
         let _ = update_assets("/app", false)?
         let path = "/app/public/assets/manifest.json"
@@ -121,7 +121,7 @@ test "a refused declaration or interrupted build cannot replace the published ma
 }
 
 test "clean refuses tampered content and cannot unlink an invented path" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
         asset_fixture()?
         let first = update_assets("/app", false)?
         std.sys.write_text("/app/app/assets/art/cover.png", "revised")?
@@ -137,13 +137,13 @@ test "clean refuses tampered content and cannot unlink an invented path" {
     }
 }
 
-priv fn assets_refused(clean: bool, client: [u8] = []) -> bool needs { std.sys.Fs } {
+priv fn assets_refused(clean: bool, client: [u8] = []) -> bool needs { std.sys.Fs, ToolRunner } {
     let result: Option<vamp_web.AssetManifest> = try update_assets("/app", clean, client)
     result is .None
 }
 
 test "a prior application can build only its stylesheet, with unrelated files ignored" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
         asset_fixture()?
         std.sys.Fs.remove("/app/app/assets/manifest.json")?
         let old = update_assets("/app", false)?
@@ -155,7 +155,7 @@ test "a prior application can build only its stylesheet, with unrelated files ig
 }
 
 test "existing user manifest cannot be replaced by a first build" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
         asset_fixture()?
         std.sys.write_text("/app/public/assets/manifest.json", "{}")?
         assert assets_refused(false)
@@ -164,7 +164,7 @@ test "existing user manifest cannot be replaced by a first build" {
 }
 
 test "packaging a browser starter retains the verified module in public and release manifests" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
         asset_fixture()?
         let client = abi_sample(.{})
         let module = vamp_web.fingerprint(vamp_web.CLIENT_ASSET, client)?
@@ -176,5 +176,43 @@ test "packaging a browser starter retains the verified module in public and rele
             assert manifest.owns(module.file) && manifest.expired.is_empty()
             verify_asset_file(root, module)?
         }
+    }
+}
+
+layer ToolRunner.NoImages: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        fail asset_problem(cmd.program, "Unexpected image conversion")
+    }
+}
+
+priv layer ToolRunner.ImageFixture: ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let invalid = asset_problem(cmd.program, "Unexpected image command")
+        if cmd.program != "magick" || !cmd.args.contains("png:input[0]") || !cmd.args.contains("-strip") { fail invalid }
+        let small = cmd.args.contains("320x>")
+        std.sys.write_text("${cmd.cwd}/variant.webp", if small { "small" } else { "full" }) ?? fail invalid
+        ChildReport { status: 0, stdout: if small { "320 160" } else { "401 201" } }
+    }
+}
+
+test "only installed images produce responsive assets, shared by directory and server builds" {
+    provide { std.sys.MemFs, ToolRunner.ImageFixture } {
+        asset_fixture()?
+        std.sys.Fs.make_dir_all("/app/app/images/art")?
+        std.sys.write_text("/app/app/images/art/sun.png", "original")?
+        assert image_sources("/app")?.is_empty()
+        std.sys.write_text("/app/package.blood", "Dep { name: \"vamp_image\", caps: [] }")?
+        let first = update_assets("/app", false)?
+        assert first.entries.len() == 5
+        let key = "vamp-image/art/sun.png/401-201.webp"
+        assert first.url(key) is .Some
+        assert first == update_assets("/app", false)?
+        std.sys.Fs.create_dir("/site")?
+        let site = stage_directory_images("/app", "/site")?
+        assert site.entries.len() == 2 && site.url(key) == first.url(key)
+        assert !std.sys.Fs.exists("/site/assets/input")?
+        std.sys.Fs.symlink("/secret", "/app/app/images/link.jpg")?
+        assert assets_refused(false)
+        assert vamp_web.read_asset_manifest(std.sys.Fs.read_text("/app/public/assets/manifest.json")?)? == first
     }
 }

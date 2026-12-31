@@ -116,7 +116,7 @@ test "update previews use the specified checkout, then VAMP_WEB, without running
 }
 
 test "upgrade verification carries compiled CSS but leaves public output and secrets outside the candidate" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
         let app = previous_app(false)?
         let path = "public/assets/vamp.css"
         let style = std.sys.Fs.read_text("/garden/$path")?

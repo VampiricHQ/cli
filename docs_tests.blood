@@ -92,12 +92,12 @@ test "Rails navigation and package installation are available offline in text an
 
 test "every runtime extension has an offline, versioned install command with explicit host access" {
     let index = render(doc_result(["docs", "extensions"]))
-    for name in ["stripe", "resend", "s3", "pagination", "filters", "calendar", "archive", "throttle", "markdown", "seo", "llm", "mcp", "auth", "permissions", "admin", "daisyui", "sqlite", "mysql", "mongodb"] {
+    for name in ["stripe", "resend", "s3", "pagination", "filters", "calendar", "archive", "throttle", "markdown", "image", "seo", "llm", "mcp", "auth", "permissions", "admin", "daisyui", "sqlite", "mysql", "mongodb"] {
         assert index.contains(name)
         let reply = doc_result(["docs", name.clone()])
         assert reply.body.ok && reply.body.data.topics.len() == 1
         let text = render(reply)
-        let tag = if name == "auth" || name == "llm" { "v0.0.2" } else { "v0.0.1" }
+        let tag = if name == "image" || name == "auth" || name == "llm" { "v0.0.2" } else { "v0.0.1" }
         assert text.contains("blood pkg add github:VampiricHQ/vamp_$name@$tag")
         assert text.contains("vamp check") && text.contains("vamp test")
         if name == "stripe" || name == "resend" || name == "s3" || name == "llm" {
