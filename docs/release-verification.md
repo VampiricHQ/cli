@@ -70,6 +70,53 @@ the compatibility archive with `3b45b0e0d6c1`. These prefixes identify
 the local test runs. Verify a downloaded release with its published
 full checksum.
 
+After adding the Canvas command and the catalog compatibility check, both
+rebuilt packages verified successfully. Their archive SHA-256 prefixes
+were `ca22f0690d8b` and `dc047bdf561f` respectively. Both passed the
+component and command checks for 271 commands, plus the [Canvas executable
+test](../dev/framework/test/canvas_smoke_tests.blood). Both reproduced the
+same reviewed `static-v1` digest with `vamp cloud canvas`.
+
+The [guide checker](../dev/tools/release_docs/README.md) returned identical
+reports against the checksum-verified 0.0.23 CLI using clean exports of
+`vampiric.dev` at `e28cd96`, `hemocortex.com` at `97cb456` and the public
+`vampiric.cloud` at `e70f6d7`. Of 384 references, 345 matched the release
+and 38 required a development build. The [structure guide](https://github.com/VampiricHQ/vampiric.dev/blob/e28cd96/site/pages/structure.html#L134)
+used `vamp db` alone. Use `vamp db status` to inspect the database.
+Working checkouts can contain more examples for unreleased commands.
+
+## Install the catalog examples
+
+Use the extracted CLI and allow access to GitHub. Run this check from
+the paired `framework/` workspace with Blood 0.0.24.
+
+```sh
+export VAMP_TEST_EXAMPLES_CLI="$VAMP_TEST_DISTRIBUTION/bin/vamp"
+BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native vamp/generate/examples_live_tests.blood
+```
+
+The [installation test](../generate/examples_live_tests.blood) downloads
+the catalog revisions of Nightwire `cf8a771`, Coven `f5ba103` and Fangmates
+`2a2188c`. The CLI verifies each archive before extraction. It keeps the
+vendored Web and Server 0.0.19 pair and the example's original package
+lock. The test runs the app's boot suite, prepares a real Hemocortex
+database twice and reads its routes.
+
+The 0.0.21 development CLI accepts these older libraries only for the
+verified installation, `db prepare`, `db status`, `routes` and local
+`server` or `dev` sessions. It checks the source receipt, both framework
+trees, the manifests, lock and generator receipt against the
+[catalog fingerprints](../generate/example_runtime.blood). Editing an app
+page or changing the local database target keeps that workflow available.
+The ordinary compatibility checks still apply to other commands, including
+`vamp jobs`, and to projects without the catalog installation receipt.
+
+On 2027-01-01 the opt-in case passed with zero skips for all three
+archives on Linux x64 with Blood 0.0.24 and the 0.0.21 development CLI.
+Each database applied four migrations on the first run and zero on the
+second. The CLI refused a modified Server manifest even after the test
+updated its digest in the local receipt.
+
 ## Run the application tutorials
 
 Place [Nightwire](https://github.com/VampiricHQ/nightwire),
@@ -91,8 +138,9 @@ All three cases must pass with **zero skips**. Without the environment
 variable the opt-in checks skip. For one app, run
 `blood test --frozen --engine native test/tutorial_tests.blood` in its
 checkout. The three apps below use vendored Web and Server 0.0.19 and
-Hemocortex 0.0.1. The 0.0.21 development CLI refuses that older Web pair.
-Keep the tutorial on its own compiler and dependency pins.
+Hemocortex 0.0.1. These source checkouts are independent of the catalog
+installations above. Keep each tutorial on its own compiler and dependency
+pins.
 
 ### Nightwire
 

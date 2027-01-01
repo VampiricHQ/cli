@@ -25,7 +25,16 @@ test "the local CLI installs each pinned application outside a source tree and p
             assert !std.sys.Fs.exists("$dir/.git")?
             assert std.sys.Fs.exists("$dir/.vamp/generators/new.json")?
             let version = std.sys.Fs.read_text("$dir/framework/vamp_web/version.blood")?
-            assert version.contains("\"${vamp_web.version()}\"")
+            assert version.contains("\"$EXAMPLE_RUNTIME\"")
+            for member in ["vamp_web", "vamp_server"] {
+                let manifest = "$dir/framework/$member/package.blood"
+                assert string_field(manifest_text(manifest)?, manifest, "version")? == EXAMPLE_RUNTIME
+            }
+            assert local_example_project(dir)?.name == name
+            if vamp_web.version() != EXAMPLE_RUNTIME {
+                assert (try compatible_project(dir)) is .Err(Diagnostic { code: "VAMP_COMPAT_LIBRARY", .. })
+                assert (try compatible_project(dir, true)) is .Err(Diagnostic { code: "VAMP_COMPAT_LIBRARY", .. })
+            }
             assert std.sys.Fs.read_text("$dir/app/assets/encodings.json")?.trim() == "[\"gzip\"]"
             assert std.json.decode<Envelope>(run_acceptance(cli, temp.path(), args)?)?.data.changes.is_empty()
             for expected in [4u64, 0u64] {
@@ -44,6 +53,21 @@ test "the local CLI installs each pinned application outside a source tree and p
             std.sys.write_text(changed, local)?
             let conflict = run_acceptance(cli, temp.path(), args, 3)?
             assert conflict.contains("VAMP_PLAN_CONFLICT") && std.sys.Fs.read_text(changed)? == local
+            assert local_example_project(dir)?.name == name
+            if vamp_web.version() != EXAMPLE_RUNTIME {
+                // Even a same-version edit with a rewritten local receipt
+                // must not grant an arbitrary runtime the tutorial exception.
+                let path = "framework/vamp_server/package.blood"
+                let text = std.sys.Fs.read_text("$dir/$path")?
+                std.sys.write_text("$dir/$path", "$text\n")?
+                let receipt = std.json.decode<ExampleReceipt>(manifest_text("$dir/$EXAMPLE_RECEIPT")?)?
+                for i in 0..receipt.files.len() {
+                    if receipt.files[i].path == path { receipt.files[i] = digest_file(dir, path)? }
+                }
+                std.sys.write_text("$dir/$EXAMPLE_RECEIPT", std.json.encode(receipt))?
+                let refused = run_acceptance(cli, dir, ["routes"], 1)?
+                assert refused.contains("VAMP_COMPAT_LIBRARY")
+            }
         }
     }
 }

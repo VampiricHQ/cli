@@ -10,7 +10,7 @@ Start with a library, command-line tool, database, static site or server. Add Va
 
 **Start here** — Run [`vamp setup --dry-run`](README.md#set-up-a-blood-project) in an unfamiliar checkout. After restoring the project, [test affected packages](docs/workspace.md) or [build a Web feature](docs/features.md).
 
-Checked items are available in the development build. Run `vamp commands --json` to check what's installed. Milestones 1–8 passed their Linux x64 acceptance checks. [Milestone 9](#9-plan-and-operate-vampiric-cloud-deployments) supports offline verification, Canvas export checks and local editor rehearsals. Hosted deployment and publication still depend on Cloud. [Milestone 10](#10-verify-ecosystem-releases) tracks release testing and known incompatibilities.
+Checked items are available in the development build. Run `vamp commands --json` to check what's installed. Milestones 1–8 and [10](#10-verify-ecosystem-releases) passed their Linux x64 acceptance checks. [Milestone 9](#9-plan-and-operate-vampiric-cloud-deployments) supports offline verification, Canvas export checks and local editor rehearsals. Hosted deployment and publication still depend on Cloud.
 
 ### 1. Create, clone and run
 
@@ -128,7 +128,9 @@ The community trial also passed with an author's example package beside the publ
 
 **Passed on Linux x64 · 2027-01-01** — Both the paired development archive and the Web 0.0.19 compatibility build passed the [extracted component test](dev/framework/test/release_matrix_tests.blood), command inventory and publication checks. Both published the same three pages and six files byte for byte, leaving the lockfiles unchanged. A conflicting Server version was refused without changing the app lock. Each build checks its own runtime fingerprint. The older starter disables queue controls that depend on a newer authorization API.
 
-**Open release check · 2027-01-01** — The public `vamp new --example` test found that the reviewed archives pin Web 0.0.19 and the development CLI expects 0.0.21. The local tutorial checks above run directly from Git exports. Verify all three archive installs separately.
+**Public examples · 2027-01-01** — The native suite passed 878 of 879 cases before the [catalog test](generate/examples_live_tests.blood) caught a mismatch between the 0.0.21 CLI and Web 0.0.19. After the [compatibility fix](docs/release-verification.md#install-the-catalog-examples) that test passed for all three downloads. Each applied four migrations, then zero on repeat. Local edits survived. Changing Server and rewriting the receipt still failed verification. Nightwire served the home and readiness routes with two workers and stopped cleanly. The combined selection passed 131 tests with zero lint findings.
+
+**Guide versions · 2027-01-01** — Both rebuilt archives matched Cloud's seven-file Canvas digest. Compared with CLI 0.0.23, they produced identical reports for 384 references from committed site sources. Of those, 345 worked on the release, 38 were marked for development and one bare `vamp db` still needs correction in [the structure guide](https://github.com/VampiricHQ/vampiric.dev/blob/e28cd96/site/pages/structure.html#L134). See [the tested revisions](docs/release-verification.md#linux-x64-results-on-2027-01-01).
 
 ## Architecture checks for existing and new features
 

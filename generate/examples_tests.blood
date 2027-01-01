@@ -126,6 +126,29 @@ test "example config drives db and server together without changing ordinary app
     }
 }
 
+test "a forged example receipt cannot opt a hand-built runtime into tutorial commands" {
+    provide { std.sys.MemFs } {
+        if vamp_web.version() == EXAMPLE_RUNTIME { return }
+        let app = Project { root: "/demo", workspace: "/demo", name: "coven", member: ".", entry: "coven.main",
+            pin: VAMP_BLOOD, example_targets: .Some(.{ development: "storage/databases/development.hcx", testing: "tmp/test.hcx" }) }
+        std.sys.Fs.make_dir_all("/demo/.vamp/generators")?
+        std.sys.write_text("/demo/.vamp/generators/new.json", std.json.encode(AppReceipt { app: "coven", outputs: [] }))?
+        for path in ["package.blood", "workspace.blood", "package.lock"] {
+            std.sys.write_text("/demo/$path", "imitation")?
+        }
+        for member in ["vamp_web", "vamp_server"] {
+            std.sys.Fs.make_dir_all("/demo/framework/$member")?
+            std.sys.write_text("/demo/framework/$member/package.blood",
+                "Package {\n    name: \"$member\"\n    version: \"$EXAMPLE_RUNTIME\"\n}")?
+        }
+        let source = example_source("coven") ?? fail std.NotFound {}
+        let files = example_runtime_files("/demo")?
+        std.sys.write_text("/demo/$EXAMPLE_RECEIPT", std.json.encode(ExampleReceipt { source, files }))?
+        assert !reviewed_example_runtime(app)
+        assert compatibility_issue(app, false, true) is .Some(Diagnostic { code: "VAMP_COMPAT_LIBRARY", .. })
+    }
+}
+
 priv layer ToolRunner.OfflinePreview: ToolRunner {
     fn run(_cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
         fail plan_problem("unexpected", "Preview and repeat must not run tools")

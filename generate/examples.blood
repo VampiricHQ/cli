@@ -135,7 +135,7 @@ priv fn stage_example(root: str, source: ExampleSource, adapter: Extension)
     files.sort_by { a, b => a.path.cmp(b.path) }
     let receipt = ExampleReceipt {source: source.clone(), files}
     exclusive("$root/$EXAMPLE_RECEIPT", "${std.json.encode(receipt)}\n")?
-    let project = compatible_project(root)?
+    let project = local_example_project(root)?
     if project.name != source.name || project.member != "." || project.example_targets is .None {
         fail plan_problem("package.blood", "Unexpected example package, toolchain or provider settings")
     }

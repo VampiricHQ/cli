@@ -29,7 +29,10 @@ priv fn compatibility_summary() -> str {
     let jobs = if prior_jobs_version() is .Some(version) {
         " For vamp jobs only, Web and Server may both use $version."
     } else { "" }
-    "vamp and both libraries ${vamp_web.version()}, Blood $VAMP_BLOOD, plugin $BINDING_VERSION, app template $APP_TEMPLATE, receipt $APP_RECEIPT.$jobs Run vamp doctor in the app before upgrading. Each generator tracks its own template revision."
+    let examples = if supports_catalog_runtime() {
+        " Verified Nightwire, Coven and Fangmates installs keep Web and Server $EXAMPLE_RUNTIME for vamp new --example, db prepare, db status, routes, server and dev."
+    } else { "" }
+    "vamp and both libraries ${vamp_web.version()}, Blood $VAMP_BLOOD, plugin $BINDING_VERSION, app template $APP_TEMPLATE, receipt $APP_RECEIPT.$jobs$examples Run vamp doctor in the app before upgrading. Each generator tracks its own template revision."
 }
 
 priv fn incompatible_component(component: str, path: str, hint: str) -> Option<Diagnostic> {
@@ -38,15 +41,15 @@ priv fn incompatible_component(component: str, path: str, hint: str) -> Option<D
 
 // Check before a command can launch a compiler or publish files. Updaters
 // still use locate_project so that they can repair an older installation.
-priv fn compatible_project(start: str, jobs: bool = false) -> Project needs { std.sys.Fs } fails { Diagnostic } {
+priv fn compatible_project(start: str, jobs: bool = false, allow_example: bool = false) -> Project needs { std.sys.Fs } fails { Diagnostic } {
     let app = locate_project(start)?
-    if compatibility_issue(app, jobs) is .Some(issue) { fail issue }
+    if compatibility_issue(app, jobs, allow_example) is .Some(issue) { fail issue }
     let pin = blood_project_pin(app.root)? ?? fail invalid_manifest("package.blood", "toolchain")
     if pin.version != app.pin { fail pin_conflict(pin.path, "Review the conflicting project pins.") }
     app
 }
 
-priv fn compatibility_issue(app: Project, jobs: bool = false) -> Option<Diagnostic> needs { std.sys.Fs } {
+priv fn compatibility_issue(app: Project, jobs: bool = false, allow_example: bool = false) -> Option<Diagnostic> needs { std.sys.Fs } {
     if app.pin != VAMP_BLOOD {
         let path = if std.sys.Fs.exists("${app.workspace}/workspace.blood") ?? false { "workspace.blood" } else { "package.blood" }
         return incompatible_component("BLOOD", path, "Use the $VAMP_BLOOD toolchain for this release.")
@@ -85,6 +88,10 @@ priv fn compatibility_issue(app: Project, jobs: bool = false) -> Option<Diagnost
         // Web manifest selects the pair and Server must match it exactly.
         if jobs && member == "vamp_web" && prior_jobs_version() == .Some(version.clone()) {
             expected = version.clone()
+        }
+        if allow_example && !jobs && generated && member == "vamp_web" && version == EXAMPLE_RUNTIME &&
+            reviewed_example_runtime(app) {
+            expected = EXAMPLE_RUNTIME
         }
         if version != expected { return issue }
     }

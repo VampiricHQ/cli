@@ -951,6 +951,11 @@ both processes. All data lives in disposable directories.
 
 Vamp CLI 0.0.19 installs the Web 0.0.19 examples with fingerprinted
 stylesheets and optional gzip delivery.
+The development CLI also supports these [three catalog revisions](docs/release-verification.md#install-the-catalog-examples)
+for installation, database preparation and status, routes and local servers.
+It verifies their original framework files and lock. Keep the installation
+receipt and use the examples' pinned compiler for other development tasks.
+
 Use Blood 0.0.24, GitHub access, `curl` and `tar`.
 Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
