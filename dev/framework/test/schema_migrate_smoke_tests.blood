@@ -48,7 +48,7 @@ priv fn verify_cloud_migration(cli: str, root: str, origin: str, cookie: str)
 
 @timeout(ms: 180_000)
 test "schema migration generates additive definitions, invalidates drift and records verified application" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { tls.Disabled, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
@@ -102,7 +102,7 @@ test "schema migration generates additive definitions, invalidates drift and rec
 
 @timeout(ms: 240_000)
 test "a closed Studio backup restores the original notes and schema separately from a migrated database" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { tls.Disabled, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")

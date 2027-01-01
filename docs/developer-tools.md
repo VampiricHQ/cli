@@ -1,6 +1,6 @@
 # Work on a plain Blood project
 
-Use a development build of Vamp with Blood 0.0.24 installed. The
+Use a development build of Vamp with Blood 0.0.30 installed. The
 [executable example](../dev/framework/test/developer_tools_smoke_tests.blood)
 exercises CI, editor selection, offline help and a compiler reproducer.
 No Web app, account or database is required.
@@ -13,7 +13,7 @@ Start in a new directory named `badge`. Save this as `package.blood`.
 Package {
     name: "badge"
     version: "0.1.0"
-    toolchain: "0.0.24"
+    toolchain: "0.0.30"
 }
 ```
 
@@ -26,7 +26,7 @@ test "red flag" { assert false }
 ```
 
 Run `vamp ci --json`. Exit 1 is expected. The first item in `errors`
-identifies package `badge`, member `.`, Blood `0.0.24`, the test file and
+identifies package `badge`, member `.`, Blood `0.0.30`, the test file and
 the declaration at line 3, column 1. Use the `rerun` array as individual
 arguments in the failing package. Preserve spaces and quotes in each
 argument. For a reproducible generated case, Vamp returns the replay token

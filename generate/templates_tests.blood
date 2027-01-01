@@ -101,7 +101,7 @@ test "destroy preserves existing and absent template observations through the st
             defer dir.close_quiet()
             let root = dir.path()
             // TMPDIR may sit inside a checkout with its own membership list.
-            std.sys.write_text("$root/workspace.blood", "Workspace {\n members: [\".\"]\n toolchain: \"0.0.24\"\n}")?
+            std.sys.write_text("$root/workspace.blood", "Workspace {\n members: [\".\"]\n toolchain: \"0.0.30\"\n}")?
             std.sys.write_text("$root/package.blood", "Package {\n name: \"blog\"\n entry: \"blog.main\"\n}")?
             let path = "$root/lib/templates/vamp/reader.index.json"
             std.sys.Fs.make_dir_all("$root/lib/templates/vamp")?

@@ -112,7 +112,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             port = n.to_u16()
         }
     }
-    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live,
+    provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live,
               std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         if check { return verify_reader(port) }

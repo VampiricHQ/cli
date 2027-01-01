@@ -17,7 +17,7 @@ priv fn ship_build(cli: str, root: str, version: str) -> (str, str)
     name: "olive"
     version: "VERSION"
     entry: "olive.main"
-    toolchain: "0.0.24"
+    toolchain: "0.0.30"
     caps: [.Env, .Stdio]
 }
 "#.replace("VERSION", version))?
@@ -36,7 +36,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError
     let dir = "$root/$path"
     assert digest == std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read_text("$dir/tool.json")?))
     let bundle = report.get("bundle")?
-    assert bundle.get("blood")? == .Str("0.0.24") && bundle.get("files")?.len() == 4
+    assert bundle.get("blood")? == .Str("0.0.30") && bundle.get("files")?.len() == 4
     assert bundle.get("runtime")?.get("libraries")?.len() > 0
     for leaf in ["olive.bash", "olive.fish", "_olive"] {
         assert std.sys.Fs.read_text("$dir/completions/$leaf")?.contains("check")
@@ -54,7 +54,7 @@ test "a clean consumer verifies, installs, runs, updates and restores a standalo
         let source = temp.join("source")?
         let app = temp.join("consumer")?
         let ci = temp.join("ci")?
-        let manifest = "Package { name: \"orchard\", version: \"0.1.0\", toolchain: \"0.0.24\" }\n"
+        let manifest = "Package { name: \"orchard\", version: \"0.1.0\", toolchain: \"0.0.30\" }\n"
         let lock = "Lock { deps: [] }\n"
         for dir in [source.clone(), app.clone(), ci.clone()] {
             std.sys.Fs.make_dir_all(dir)?

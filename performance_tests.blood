@@ -41,7 +41,7 @@ priv fn measurement_attempt(app: Project, request: PerformanceRequest) -> Reply
 
 test "format check uses the member pin and explicitly reports a missing compiler capability" {
     provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.FormatUnsupported } {
-        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.24")
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.30")
         let app = context_app()
         app.pin = "0.0.28"
         app.member = "lib"

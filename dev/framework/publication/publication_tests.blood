@@ -149,7 +149,7 @@ test "the in-process renderer uses the specified root, brand and browser with a 
 }
 
 test "feed and database render identical files for the same published story" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.MemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let _ = sql"INSERT INTO posts (id, slug, title, body, published)
             VALUES (1, 'frost', 'Cold & clear', 'Time for <ice>', TRUE)".exec()?

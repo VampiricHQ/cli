@@ -118,7 +118,7 @@ release packages never use this command’s cache.
 After [building Vamp from source](../README.md#build-from-source), stay in
 the staged framework directory with `VAMP_CLI` set. On Linux x64, use a
 local [Blood Highlight checkout](https://github.com/VampiricHQ/blood_highlight/tree/9b8430d40db479d110993a35f609a3b0d4553f42),
-Blood 0.0.24 and 0.0.28, system Clang with wasm32 support, `wasm-ld` and
+Blood 0.0.30 and 0.0.28, system Clang with wasm32 support, `wasm-ld` and
 `wasm-validate`. Point the test at the checkout and the compiler store.
 
 ```sh

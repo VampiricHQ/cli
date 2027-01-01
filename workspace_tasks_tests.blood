@@ -38,7 +38,7 @@ test "workspace task previews compute the shared closure and parallel batches wi
         let opts = WorkspaceTaskOptions { target: .Some("verify"), parallel: .Some(2), dry_run: true }
         let result = execute_workspace_tasks("/repo/apps/cli/sub", opts)?
         let plan = result.body.data.task_plan ?? fail std.NotFound {}
-        assert plan.steps.len() == 4 && plan.toolchain == "0.0.24"
+        assert plan.steps.len() == 4 && plan.toolchain == "0.0.30"
         assert plan.steps[0].id == "renderer:prep" && plan.steps[0].batch == 1
         assert plan.steps[1].id == "cli:local" && plan.steps[1].batch == 2 && plan.steps[1].depends == ["renderer:prep"]
         assert plan.steps[2].id == "preview:verify" && plan.steps[2].batch == 2
@@ -78,8 +78,8 @@ test "task planning rejects malformed, missing, cyclic and escaping declarations
 
 priv layer ToolRunner.TaskScript(remove_peer: bool): ToolRunner needs { std.sys.Fs } {
     fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
-        if !(cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.24") { fail blood_issue("Incorrect pin.") }
-        if cmd.args == ["--json", "--version"] { return ChildReport { status: 0, stdout: r#"{"version":"0.0.24"}"# } }
+        if !(cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.30") { fail blood_issue("Incorrect pin.") }
+        if cmd.args == ["--json", "--version"] { return ChildReport { status: 0, stdout: r#"{"version":"0.0.30"}"# } }
         if cmd.args == ["run", "--frozen", "/repo/prep.blood"] && cmd.cwd == "/repo" {
             if remove_peer {
                 std.sys.Fs.remove("/repo/preview/other.blood") ?? fail blood_issue("Could not remove the test script.")

@@ -15,8 +15,8 @@ vamp profile --compare before --json
 
 Omit both options for a measurement without keeping a baseline. Use a short
 name such as `before` or `release-1`. Each command has its own baseline per
-member and compiler, under `.vamp/performance/`. For example, Blood 0.0.24
-stores the benchmark above in `.vamp/performance/bench-0.0.24-before.json`.
+member and compiler, under `.vamp/performance/`. For example, Blood 0.0.30
+stores the benchmark above in `.vamp/performance/bench-0.0.30-before.json`.
 Vamp refuses existing destinations and symlinks. Comparisons work from a
 private copy, leaving the saved file intact. Keep these local records private.
 They include machine details, function names and result checksums.
@@ -62,6 +62,6 @@ regression retains Blood's exit code in `data.child_status`.
 ## Check formatting
 
 `vamp fmt --check --json` invokes the selected compiler's formatting check.
-Blood 0.0.24 and 0.0.28 both reject `fmt`. Vamp returns
+Blood 0.0.30 and 0.0.28 both reject `fmt`. Vamp returns
 `VAMP_PERFORMANCE_UNSUPPORTED` and exits 1. It never substitutes a formatter
 or rewrites source files.

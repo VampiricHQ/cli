@@ -25,7 +25,7 @@ priv fn project_upgrade_call(cli: str, root: str, web: str, approval: str = "", 
 @timeout(ms: 8_000_000)
 test "upgrade a customized release, reject an extension, survive failed readiness and replay cleanly" {
     provide {
-        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),

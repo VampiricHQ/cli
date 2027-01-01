@@ -115,7 +115,14 @@ priv fn vendor_files(dir: str, target: str, mut files: Vec<Proposal>)
         let leaf = entry.name
         if leaf.starts_with(".") || leaf == "test" || leaf == "tmp" || leaf.ends_with("_tests.blood") { continue }
         let path = std.path.join(dir, leaf)
-        let dest = "$target/$leaf"
+        // Blood 0.0.30 treats a library file named *_test.blood as a test
+        // source. After a production build, a file-targeted check or test
+        // then misses helpers such as vamp_web.assert_status until the
+        // store is reloaded. *_tests.blood files are already skipped above.
+        let published = if leaf.ends_with("_test.blood") {
+            "${leaf.strip_suffix("_test.blood") ?? leaf}_support.blood"
+        } else { leaf.clone() }
+        let dest = "$target/$published"
         if !safe_relative(dest) { fail plan_problem(dest, "Unsupported local library path") }
         if entry.kind == .Dir {
             vendor_files(path, dest, mut files)?
@@ -187,7 +194,7 @@ priv fn stage_boot(root: str, app: str, files: Vec<Proposal>)
     }
     let project = compatible_project(root)?
     let lock_report = ToolRunner.run(tool_command(root, "blood", ["pkg", "lock"]))?
-    if lock_report.status != 0 { fail plan_problem(app, "Cannot lock local dependencies with Blood 0.0.24") }
+    if lock_report.status != 0 { fail plan_problem(app, "Cannot lock local dependencies with Blood 0.0.30") }
     let checks: Vec<Vec<str>> = [["check", "--frozen"], ["test", "--frozen", "test/boot_tests.blood"]]
     for args in checks {
         let result = adapt_report(project, args[0], run_blood(project, args)?)

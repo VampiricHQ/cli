@@ -37,7 +37,7 @@ runs as setup.
 
 Start outside existing packages and workspaces. Use an unused lowercase
 name with underscores between words. Standard CLI extension names are
-reserved. The example uses Blood 0.0.24.
+reserved. The example uses Blood 0.0.30.
 
 ```sh
 vamp extension new payments --dry-run

@@ -90,7 +90,7 @@ test "context declines invalid combinations before looking for an app" {
 
 test "compile failures keep diagnostics and only known, existing paths" {
     provide { std.sys.MemFs } {
-        let app = Project { root: "/news", workspace: "/news", member: ".", name: "news", entry: "news.main", pin: "0.0.24" }
+        let app = Project { root: "/news", workspace: "/news", member: ".", name: "news", entry: "news.main", pin: "0.0.30" }
         std.sys.Fs.make_dir_all("/news/app/data")?
         std.sys.write_text("/news/app/data/post.blood", "private source")?
         let issue = Diagnostic { code: "VAMP_COMPILER", message: "invalid", path: .Some("app/data/post.blood"), line: .Some(3) }
@@ -125,7 +125,7 @@ test "middleware and initializers display ordered hook metadata without triggeri
 }
 
 test "inspection compiles in a separate development slot without replacing the application" {
-    let app = Project { root: "/site", workspace: "/site", member: ".", name: "garden", entry: "garden.main", pin: "0.0.24" }
+    let app = Project { root: "/site", workspace: "/site", member: ".", name: "garden", entry: "garden.main", pin: "0.0.30" }
     assert build_arguments(app, "/stage/garden", false, false) == ["build", "garden.main", "-o", "/stage/garden"]
     assert build_arguments(app, "/stage/garden", true, false) == ["build", "garden.main", "-o", "/stage/garden", "--frozen"]
     let local = build_arguments(app, "/stage/garden", false, false, "", true)

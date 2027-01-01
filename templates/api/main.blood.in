@@ -22,7 +22,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         Usage {} => return report(2, "usage: __APP__ db create|status|migrate|prepare|seed --database PATH | server --database PATH [--port N] [--workers N] [--max-in-flight N] [--drain-ms N] [--realtime off]")?,
     }
     // vamp:hemocortex
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
         if options.action != .Serve { return dispatch_database(options)? }
         let profile = runtime_profile(false) ?? return report(2, "invalid profile or missing credentials. Run vamp credentials check")?
         let path = options.database
@@ -30,7 +30,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
             if !database_present(path)? { return report(1, DATABASE_PENDING)? }
             provide { std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
                 if database_provider(path)? == .Sqlite {
-                    provide { sql.sqlite.Open(path, .{}) } { serve_database(options, profile)? }
+                    provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } { serve_database(options, profile)? }
                 } else {
                     provide { vamp_hemocortex.Open(path), ApplicationDatabase } { serve_database(options, profile)? }
                 }
@@ -49,7 +49,7 @@ priv fn serve_database(options: BootOptions, profile: vamp_web.Profile) -> u8
     fails { sql.Error, std.sys.IoError, http.RouteConflict } {
     if !schema_ready()? { return report(1, DATABASE_PENDING)? }
     // vamp:otherwise
-    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         if options.action != .Serve { return dispatch_database(options)? }
         let profile = runtime_profile(false) ?? return report(2, "invalid profile or missing credentials. Run vamp credentials check")?
         let pending = "database missing or stale, run vamp db prepare with the same database path"
@@ -57,7 +57,7 @@ priv fn serve_database(options: BootOptions, profile: vamp_web.Profile) -> u8
             return report(1, pending)?
         }
         try {
-            provide { sql.sqlite.Open(options.database, .{}) } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(options.database, .{}) } {
                 if !schema_ready()? { return report(1, pending)? }
                 provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Random.Live,
                           std.tasks.PoolTasks } {

@@ -96,7 +96,7 @@ priv fn blood_inventory(root: str) -> BloodSelection needs { std.sys.Env, ToolRu
     if child.status != 0 || !report.ok { fail invalid }
     let state = BloodSelection {}
     if report.output.trim() == "no toolchains installed" { return state }
-    // Both 0.0.24 and 0.0.28 wrap the same text table in the JSON output.
+    // Both 0.0.30 and 0.0.28 wrap the same text table in the JSON output.
     for raw in report.output.lines() {
         let line = raw.trim()
         if line.is_empty() { continue }

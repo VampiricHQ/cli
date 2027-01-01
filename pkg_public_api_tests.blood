@@ -17,7 +17,7 @@ priv layer ToolRunner.LibraryMap(candidate: str, baseline: str): ToolRunner {
     fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
         let env = cmd.env ?? []
         let invalid = blood_issue("Unexpected API inspection")
-        if cmd.program != "blood" || !env.contains("BLOOD_TOOLCHAIN=0.0.24") || env.contains("BLOOD_TOOLCHAIN=0.0.28") ||
+        if cmd.program != "blood" || !env.contains("BLOOD_TOOLCHAIN=0.0.30") || env.contains("BLOOD_TOOLCHAIN=0.0.28") ||
            !env.contains("BLOOD_TOOLCHAIN_AUTO=0") || !env.contains("BLOOD_OFFLINE=1") { fail invalid }
         if cmd.cwd == "/new" && cmd.args == ["--json", "map", "--sig", "--docs", "--frozen", "bud.blood", "src/sow.blood"] {
             return ChildReport { status: 0, stdout: candidate.clone() }
@@ -43,9 +43,9 @@ test "package API maps only library sources and compares public signatures with 
     provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.LibraryMap(PUBLIC_API_CANDIDATE, PUBLIC_API_BASELINE) } {
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.28")
         let files = api_test_sources()?
-        let initial = package_api("/new", files, .None, [], "0.0.24")?
+        let initial = package_api("/new", files, .None, [], "0.0.30")?
         assert !initial.compared && initial.added.is_empty() && initial.removed.is_empty() && initial.changed.is_empty()
-        let api = package_api("/new", files, .Some("/old"), ["old.blood"], "0.0.24")?
+        let api = package_api("/new", files, .Some("/old"), ["old.blood"], "0.0.30")?
         assert api.compared && api.symbols == initial.symbols && api.symbols.len() == 3
         assert api.symbols[0].name == "garden.bud" && api.symbols[2].doc == "Plant seeds."
         assert api.added == ["garden.new"] && api.changed == ["garden.bud"]
@@ -62,12 +62,12 @@ test "package API refuses skipped, ambiguous and foreign declarations on either 
             PUBLIC_API_CANDIDATE.replace("bud.blood", "example/src/main.blood"),
             PUBLIC_API_CANDIDATE.replace("\"pub\"", "\"priv\"")] {
             provide { ToolRunner.LibraryMap(raw, PUBLIC_API_BASELINE) } {
-                let bad = try package_api("/new", files, .None, [], "0.0.24")
+                let bad = try package_api("/new", files, .None, [], "0.0.30")
                 assert bad is .Err(issue) && issue.code == "VAMP_PKG_API" && !issue.message.contains("private")
             }
         }
         provide { ToolRunner.LibraryMap(PUBLIC_API_CANDIDATE, target) } {
-            let bad = try package_api("/new", files, .Some("/old"), ["old.blood"], "0.0.24")
+            let bad = try package_api("/new", files, .Some("/old"), ["old.blood"], "0.0.30")
             assert bad is .Err(issue) && issue.code == "VAMP_PKG_API"
         }
     }
@@ -78,10 +78,10 @@ test "package API rejects absent inputs and oversized documentation instead of r
         let files = api_test_sources()?
         let big = PUBLIC_API_CANDIDATE.replace("Plant seeds.", std.text.repeat("x", 262_145))
         provide { ToolRunner.LibraryMap(big, PUBLIC_API_BASELINE) } {
-            let too_big = try package_api("/new", files, .None, [], "0.0.24")
+            let too_big = try package_api("/new", files, .None, [], "0.0.30")
             assert too_big is .Err(issue) && issue.code == "VAMP_OUTPUT_LIMIT"
             for file in ["absent.blood", "-x.blood", "../bad.blood", "tests.blood"] {
-                let bad = try package_api("/new", [file.clone()], .None, [], "0.0.24")
+                let bad = try package_api("/new", [file.clone()], .None, [], "0.0.30")
                 assert bad is .Err(issue) && issue.code == "VAMP_PKG_API"
             }
         }

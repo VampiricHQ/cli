@@ -189,7 +189,7 @@ priv fn key_test(spec: ResourceSpec, ctx: RenderContext) -> str {
     let source = r#"namespace __APP__
 
 test "__RECORD__ preserves the ordered key and the authorized scope across writes" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let first = __FIRST__
         let second = __SECOND__

@@ -272,7 +272,7 @@ priv fn fixture_note(handle: str, id: i64) -> Option<str>
 
 test "live providers are disabled and all private operations require an explicit policy" {
     assert !local_editor_allowed()
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         assert http.call(.Get, "/session/new", SESSION_HOST).status == 503
     }
     provide { PrivateAccess } {
@@ -284,7 +284,7 @@ test "live providers are disabled and all private operations require an explicit
 }
 
 test "pending identities follow provider activation and deactivation without implicit enrollment" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         assert !pending_identity(0)?
         assert pending_identity(1)? && !pending_identity(1)?
@@ -301,7 +301,7 @@ test "pending identities follow provider activation and deactivation without imp
 }
 
 test "independent owners see only scoped drafts and revoked access cannot deliver" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
               vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000), OwnRecords,
               ConfiguredAuthentication("127.0.0.1:3000", false), SessionRequests } {
         let _ = sql.migrate(migrations())?
@@ -341,7 +341,7 @@ test "independent owners see only scoped drafts and revoked access cannot delive
 }
 
 test "recovery responses are generic and a redeemed ticket cannot replay" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
               vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(10, 60_000),
               ConfiguredAuthentication("127.0.0.1:3000", false), SessionRequests } {
         let _ = sql.migrate(migrations())?

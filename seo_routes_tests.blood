@@ -50,7 +50,7 @@ test "an audit stages a nested app and its workspace packages with a custom HTTP
         for path in ["book/config", "book/tmp", "common/src", "unrelated"] {
             std.sys.Fs.make_dir_all("/source/$path")?
         }
-        std.sys.write_text("/source/workspace.blood", "Workspace {\n    members: [\"book\", \"common\"]\n    toolchain: \"0.0.24\"\n}")?
+        std.sys.write_text("/source/workspace.blood", "Workspace {\n    members: [\"book\", \"common\"]\n    toolchain: \"0.0.30\"\n}")?
         std.sys.write_text("/source/package.lock", "locked")?
         std.sys.write_text("/source/book/package.blood", "Package {\n    name: \"book\"\n    entry: \"book.main\"\n}")?
         std.sys.write_text("/source/book/config/seo_audit.blood", "namespace book")?
@@ -77,7 +77,7 @@ test "SEO stages isolated SQLite and Hemocortex copies or migrates memory withou
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/storage/databases")?
         std.sys.Fs.create_dir("/stage")?
-        let app = Project { root: "/app", workspace: "/app", member: ".", name: "notes", entry: "notes.main", pin: "0.0.24" }
+        let app = Project { root: "/app", workspace: "/app", member: ".", name: "notes", entry: "notes.main", pin: "0.0.30" }
         let empty = seo_probe_source(app, "/stage")?
         assert empty.entry.contains("sql.sqlite.Memory") && empty.entry.contains("notes.audit_pages(args, true)")
         assert std.sys.Fs.list("/app/storage/databases")?.is_empty()

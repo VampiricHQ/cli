@@ -12,7 +12,7 @@ vamp pkg update html --offline
 vamp pkg remove html --offline
 ```
 
-`find` looks for an exact first-party package name in the pinned compiler's bundled guide. It works without a lockfile. Blood 0.0.24 and 0.0.28 have no registry search command. For an installed dependency, [inspect its metadata and paths](pkg-review.md).
+`find` looks for an exact first-party package name in the pinned compiler's bundled guide. It works without a lockfile. Blood 0.0.30 and 0.0.28 have no registry search command. For an installed dependency, [inspect its metadata and paths](pkg-review.md).
 
 `add`, `remove` and `update` preview a single named change by default. Read the affected files, the before and after records for the named package and affected dependencies, revisions, capabilities and native permissions. To accept, repeat the same command with `--apply` and the displayed 64-character digest in place of `DIGEST`. A no-op has an empty digest. Updating asks Blood to resolve the named dependency under its existing manifest constraints. To change an exact Git revision, preview `add` with a new commit.
 
@@ -45,10 +45,10 @@ Use `vamp add` for reviewed Web extensions and `vamp update` for CLI and applica
 
 ## Offline regression
 
-From the staged development framework, select the local CLI with `VAMP_CLI`. Set `VAMP_TEST_BLOOD_STORE` to a store containing `v0.0.24` and `v0.0.28` and `VAMP_TEST_BLOOD_MIRRORS` to Blood's `v1/pkgs/git` cache directory containing both public mirrors. The fixture copies the two compilers and the Blood and vamp_image mirrors into a disposable home.
+From the staged development framework, select the local CLI with `VAMP_CLI`. Set `VAMP_TEST_BLOOD_STORE` to a store containing `v0.0.30` and `v0.0.28` and `VAMP_TEST_BLOOD_MIRRORS` to Blood's `v1/pkgs/git` cache directory containing both public mirrors. The fixture copies the two compilers and the Blood and vamp_image mirrors into a disposable home.
 
 ```console
 blood test --frozen --engine native vamp/pkg_change_tests.blood test/pkg_change_smoke_tests.blood test/pkg_tag_smoke_tests.blood test/command_contract_tests.blood
 ```
 
-The tag test needs the `v0.0.7` tag and its parent in the `vamp_image` mirror. It moves the tag in a private copy to check that the CLI rejects a stale approval. A separate consumer gets just the approved manifest and lockfile, a compiler, bare mirrors and a Blood test. Blood 0.0.24 first needs `blood pkg fetch --offline` to populate package receipts. The fixture checks that the files stay unchanged, then runs a frozen offline fetch and a native test of the installed library.
+The tag test needs the `v0.0.7` tag and its parent in the `vamp_image` mirror. It moves the tag in a private copy to check that the CLI rejects a stale approval. A separate consumer gets just the approved manifest and lockfile, a compiler, bare mirrors and a Blood test. Blood 0.0.30 first needs `blood pkg fetch --offline` to populate package receipts. The fixture checks that the files stay unchanged, then runs a frozen offline fetch and a native test of the installed library.

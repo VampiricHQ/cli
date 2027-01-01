@@ -57,7 +57,7 @@ priv fn automatic_publication(session: str, origin: str, scripts: bool, islands:
 @timeout(ms: 1_500_000)
 test "the default Hemocortex blog sends one small script only on its interactive archive" {
     provide {
-        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
@@ -69,7 +69,7 @@ test "the default Hemocortex blog sends one small script only on its interactive
 @timeout(ms: 1_500_000)
 test "the Hemocortex islands profile runs both archive controls without enhancing articles" {
     provide {
-        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),

@@ -38,7 +38,7 @@ test "preview bypasses Wasm and external locks without creating build or cache d
     provide { std.sys.MemFs, std.sys.Env.Test } {
         graph_fixture()?
         let member = Project { name: "cli", member: "apps/cli", root: "/repo/apps/cli", workspace: "/repo",
-            entry: "cli.main", pin: "0.0.24", plain: true }
+            entry: "cli.main", pin: "0.0.30", plain: true }
         std.sys.Env.Test.set("HOME", "/home")
         std.sys.write_text("/repo/package.lock", "Lock { deps: [LockedDep { name: \"html\" }] }")?
         for wasm in [false, true] {

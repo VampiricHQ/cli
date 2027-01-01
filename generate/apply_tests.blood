@@ -173,7 +173,7 @@ test "oversized proposed output is rejected before anything is published" {
 test "the CLI preview lists its receipt and apply reruns without a second registration" {
     provide { std.sys.MemFs } {
         demo_files()?
-        std.sys.write_text("/root/package.blood", "Package {\n name: \"demo\"\n entry: \"demo.main\"\n toolchain: \"0.0.24\"\n}")?
+        std.sys.write_text("/root/package.blood", "Package {\n name: \"demo\"\n entry: \"demo.main\"\n toolchain: \"0.0.30\"\n}")?
         let request = GenerationRequest { name: "generate sample", args: ["Post", "title:str"], dry_run: true }
         assert execute_generation("/root", sample_generators(), request).body.data.changes.len() == 2
         assert !std.sys.Fs.exists("/root/.vamp")?

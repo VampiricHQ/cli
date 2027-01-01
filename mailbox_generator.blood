@@ -67,7 +67,7 @@ priv fn deliver___NAME___fixture(tx: sql.Tx, data: vamp_web.RecordJob)
 priv const MAILBOX_TESTS: str = r#"namespace __APP__
 
 test "__RECORD__ only routes a verified local fixture once and rejects record writes by default" {
-    provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live,
+    provide { std.sys.Random.Live, sql.sqlite.Memory, std.sys.Clock.Fixed,
               vamp_server.BlobStorage.Memory, vamp_web.Events.Disabled } {
         let _ = sql.migrate(migrations())?
         let fixture = vamp_web.MailFixture { verified: true, delivery: "delivery-1", sender: "reader@example.invalid",

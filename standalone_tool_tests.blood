@@ -4,7 +4,7 @@ priv fn tool_fixture_report(version: str, digest: str) -> StandaloneReport {
     let runtime = BundleRuntime { cpu: "x86_64", abi: "gnu", loader: "/lib64/ld-linux-x86-64.so.2",
         libraries: ["libc.so.6"], glibc: "2.34" }
     let bundle = ToolBundle { format: 1, name: "olive", version: version.clone(), target: "linux-x64",
-        blood: "0.0.24", lock: std.text.repeat("c", 64), runtime, commands: ["check"], files: [] }
+        blood: "0.0.30", lock: std.text.repeat("c", 64), runtime, commands: ["check"], files: [] }
     StandaloneReport { directory: "demo", sha256: digest.clone(), bundle }
 }
 

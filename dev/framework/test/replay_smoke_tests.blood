@@ -9,7 +9,7 @@ test "a real property test fails at seed zero, replays the reduced witness and p
         stage_cli(cli)?
         let root = temp.join("property")?
         std.sys.Fs.create_dir(root)?
-        std.sys.write_text("$root/package.blood", r#"Package { name: "seeded", version: "0.1.0", toolchain: "0.0.24" }"#)?
+        std.sys.write_text("$root/package.blood", r#"Package { name: "seeded", version: "0.1.0", toolchain: "0.0.30" }"#)?
         let source = r#"namespace seeded
 test "page size matches row count" (seed: u64, mut random: std.Tape) {
     let count = random.pick(1000)

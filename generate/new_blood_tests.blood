@@ -79,7 +79,7 @@ test "a package preview inherits a standalone parent pin and refuses conflicting
         let preview = create_plain_project("/work", "second", "lib", true)
         assert preview.body.ok && preview.body.data.summary.contains("0.0.28")
         assert create_plain_project("/work", "workshop", "workspace", false).status is .Conflict
-        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.24")
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.30")
         assert create_plain_project("/work", "second", "lib", false).status is .Conflict
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "private-invalid")
         let invalid = create_plain_project("/work", "second", "bin", false)

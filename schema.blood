@@ -11,12 +11,12 @@ priv fn schema_path(snapshot: vamp_web.SchemaSnapshot, difference: str) -> str {
 }
 
 priv fn schema_storage(path: str, replay: bool) -> vamp_web.SchemaSnapshot
-    needs { std.sys.Clock, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Diagnostic, std.sys.IoError } {
     if !std.sys.Fs.exists(path)? || std.sys.Fs.lstat(path)?.kind != .File {
         fail schema_error("Expected an existing database file", path)
     }
     try {
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             let catalog = sqlite_catalog(replay)?
             // Compact only our private replay before copying its pages to a fresh database.
             if replay {
@@ -34,7 +34,7 @@ priv fn schema_storage(path: str, replay: bool) -> vamp_web.SchemaSnapshot
 }
 
 priv fn verify_schema(expected: vamp_web.SchemaSnapshot, path: str)
-    needs { std.sys.Clock, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Diagnostic, std.sys.IoError } {
     let live = schema_storage(path, false)?
     if vamp_web.schema_difference(expected, live) is .Some(change) {
         fail schema_error("Schema drift at $change", schema_path(expected, change))
@@ -43,7 +43,7 @@ priv fn verify_schema(expected: vamp_web.SchemaSnapshot, path: str)
 
 /// Compare the serialized snapshot with a trusted replay before creating any destination.
 priv fn publish_schema(path: str, temp: str, snapshot: str, expected: vamp_web.SchemaSnapshot)
-    needs { std.sys.Clock, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Diagnostic, std.sys.IoError } {
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(snapshot, 4_194_304) ??
         fail schema_error("Read a regular schema file from a successful dump")
     let text = bytes.to_str() ?? fail schema_error("Expected a UTF-8 schema file")
@@ -65,7 +65,7 @@ priv fn publish_schema(path: str, temp: str, snapshot: str, expected: vamp_web.S
 }
 
 priv fn run_schema(app: Project, exe: str, path: str, request: DatabaseRequest, group: vamp_web.DatabaseGroup) -> Reply
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let name = request.name
     if path.ends_with(".pg.json") { fail schema_error("Schema verification currently supports SQLite only", path) }
     let snapshot = "${app.root}/${group.snapshot}"

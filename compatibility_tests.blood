@@ -67,7 +67,7 @@ test "release checks retain the doctor's specific mismatch before creating stagi
 
 test "compatibility reports the failing component and a local correction" {
     provide { std.sys.MemFs } {
-        let app = Project { root: "/garden", workspace: "/garden", member: ".", name: "garden", entry: "garden.main", pin: "0.0.24" }
+        let app = Project { root: "/garden", workspace: "/garden", member: ".", name: "garden", entry: "garden.main", pin: "0.0.30" }
         for member in ["web", "server"] {
             let path = "/garden/framework/vamp_$member"
             std.sys.Fs.make_dir_all(path)?
@@ -94,7 +94,7 @@ test "compatibility reports the failing component and a local correction" {
         app.pin = "0.0.23"
         assert (compatibility_issue(app) ?? fail invalid_manifest(path, "toolchain")).code == "VAMP_COMPAT_BLOOD"
         let help = render(immediate(["docs", "compatibility"]))
-        assert help.contains("0.0.24") && help.contains("receipt") && help.contains("plugin")
+        assert help.contains("0.0.30") && help.contains("receipt") && help.contains("plugin")
     }
 }
 

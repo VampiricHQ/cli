@@ -2,7 +2,7 @@ namespace vamp_test
 
 @timeout(ms: 120_000)
 test "db query reads only public rows and counts from the registered Studio app" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { tls.Disabled, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")

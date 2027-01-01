@@ -1,6 +1,6 @@
 # Check public guides against two Vamp builds
 
-Use Blood 0.0.24 in this directory. Pass the installed or extracted release
+Use Blood 0.0.30 in this directory. Pass the installed or extracted release
 executable first, the extracted candidate second, then the three **public**
 site roots in the order below. Both binaries must be trusted. Keep the
 private Cloud service checkout out of this check.

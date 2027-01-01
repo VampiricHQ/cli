@@ -53,16 +53,16 @@ priv fn check_install_reply(mut child: std.sys.IoChild)
     let reply = std.json.decode<CliResponse>(text)?
     assert reply.ok && reply.command == "blood install" && reply.errors.is_empty()
     let state = reply.data.get("toolchain")?
-    assert state.get("version")? == .Str("0.0.28") && state.get("default_version")? == .Str("0.0.24")
+    assert state.get("version")? == .Str("0.0.28") && state.get("default_version")? == .Str("0.0.30")
 }
 
 priv fn check_previous_compiler(home: str, cli: str, root: str, stage: str)
     needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
     let launcher = "$home/.blood/bin/blood"
-    assert offline_blood(home, launcher, home, ["--version"])?.contains("0.0.24")
+    assert offline_blood(home, launcher, home, ["--version"])?.contains("0.0.30")
     let active = offline_blood(home, cli, root, ["blood", "current", "--json"])?
     let state = std.json.decode<CliResponse>(active)?.data.get("toolchain")?
-    assert state.get("version")? == .Str("0.0.24") && state.get("default_version")? == .Str("0.0.24")
+    assert state.get("version")? == .Str("0.0.30") && state.get("default_version")? == .Str("0.0.30")
     let output = "$root/probe-$stage"
     let _ = offline_blood(home, launcher, root, ["build", "garden.probe", "--frozen", "--slot", stage.clone(), "-o", output.clone()])?
     let _ = offline_blood(home, output, root, [])?
@@ -86,15 +86,15 @@ test "interrupted and concurrent Blood installs preserve the previous compiler, 
         let tools = "$home/.blood/toolchains"
         let root = "$home/garden"
         for folder in [tools.clone(), root.clone(), "$home/tmp"] { std.sys.Fs.make_dir_all(folder)? }
-        let old = std.sys.Fs.resolve("$store/v0.0.24")?
+        let old = std.sys.Fs.resolve("$store/v0.0.30")?
         let expected = std.sys.Fs.read_text("$store/v0.0.28/.archive-sha256")?
-        let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", old, "$tools/v0.0.24"])?
-        let _ = offline_blood(home, cli, home, ["blood", "default", "0.0.24"])?
-        let pin = "Package {\n name: \"garden\"\n version: \"0.1.0\"\n toolchain: \"0.0.24\"\n}\n"
+        let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", old, "$tools/v0.0.30"])?
+        let _ = offline_blood(home, cli, home, ["blood", "default", "0.0.30"])?
+        let pin = "Package {\n name: \"garden\"\n version: \"0.1.0\"\n toolchain: \"0.0.30\"\n}\n"
         std.sys.write_text("$root/package.blood", pin)?
         std.sys.write_text("$root/lib.blood", "namespace garden\npub fn probe() -> u8 { 0 }\ntest \"probe returns zero\" { assert probe() == 0 }\n")?
         std.sys.write_text("$home/.profile", "# untouched\n")?
-        let previous = std.sys.Fs.stat("$tools/v0.0.24/blood")?
+        let previous = std.sys.Fs.stat("$tools/v0.0.30/blood")?
         interrupt_install(home, "$home/.blood/bin/blood")?
         assert !std.sys.Fs.exists("$tools/v0.0.28")?
         let missing = offline_blood(home, cli, home, ["blood", "install", "0.0.28", "--offline", "--json"], 1)?
@@ -113,7 +113,7 @@ test "interrupted and concurrent Blood installs preserve the previous compiler, 
         let verify = offline_blood(home, cli, home, ["blood", "install", "0.0.28", "--offline"])?
         assert verify.contains("Already installed Blood 0.0.28")
         check_previous_compiler(home, cli, root, "concurrent")?
-        assert std.sys.Fs.stat("$tools/v0.0.24/blood")? == previous
+        assert std.sys.Fs.stat("$tools/v0.0.30/blood")? == previous
         assert std.sys.Fs.read_text("$root/package.blood")? == pin && std.sys.Fs.read_text("$home/.profile")? == "# untouched\n"
     }
 }

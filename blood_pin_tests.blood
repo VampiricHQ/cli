@@ -5,18 +5,18 @@ test "Blood libraries pin independently without an app entry or lock edits" {
         std.sys.Fs.make_dir_all("/one/lib")?
         std.sys.Fs.make_dir_all("/two")?
         assert blood_project_pin("/one/lib")? is .None
-        assert pin_blood("/one", "0.0.24").body.errors[0].code == "VAMP_NO_PROJECT"
+        assert pin_blood("/one", "0.0.30").body.errors[0].code == "VAMP_NO_PROJECT"
         let path = "/one/package.blood"
-        let before = "// library\r\nPackage {\r\n\tname: \"tiny\"\r\n\tversion: \"0.0.24\"\r\n}"
+        let before = "// library\r\nPackage {\r\n\tname: \"tiny\"\r\n\tversion: \"0.0.30\"\r\n}"
         std.sys.write_text(path, before)?
         std.sys.write_text("/one/package.lock", "untouched")?
         std.sys.write_text("/two/package.blood", "Package { name: \"other\" }")?
         assert blood_project_pin("/one")? is .None
-        assert pin_blood("/one/lib", "0.0.24").body.ok
+        assert pin_blood("/one/lib", "0.0.30").body.ok
         assert pin_blood("/two", "0.0.28").body.ok
-        assert std.sys.Fs.read_text(path)? == before.replace("name:", "toolchain: \"0.0.24\"\r\n\tname:")
+        assert std.sys.Fs.read_text(path)? == before.replace("name:", "toolchain: \"0.0.30\"\r\n\tname:")
         assert std.sys.Fs.read_text("/one/package.lock")? == "untouched"
-        assert blood_project_pin("/one/lib")? == .Some(BloodPin { path, version: "0.0.24" })
+        assert blood_project_pin("/one/lib")? == .Some(BloodPin { path, version: "0.0.30" })
         assert blood_project_pin("/two")? == .Some(BloodPin { path: "/two/package.blood", version: "0.0.28" })
     }
 }
@@ -30,23 +30,23 @@ test "Blood workspace edits preserve comments and replace only the existing pin"
         "." // root
         "clients/*",
     ]
-    // old toolchain: "0.0.24"
-    toolchain:  "0.0.24", // keep this
+    // old toolchain: "0.0.30"
+    toolchain:  "0.0.30", // keep this
     grants: [
-        Grant { via: ["toolchain", "other"], caps: [.Fs] },
+        Grant { via: ["toolchain", "other"], source: .Blood, caps: [.Fs] },
     ]
 }
 "#
         let package = r#"Package {
     name: "ui"
-    deps: [Dep { name: "lib", source: .Git { url: "https://example.org/lib.git", tag: "0.0.24" } }]
+    deps: [Dep { name: "lib", source: .Git { url: "https://example.org/lib.git", tag: "0.0.30" } }]
 }"#
         std.sys.write_text(file, manifest)?
         std.sys.write_text("/repo/package.blood", "Package { name: \"app\" }")?
         std.sys.write_text("/repo/clients/ui/package.blood", package)?
         let reply = pin_blood("/repo/clients/ui/src", "0.0.28")
         assert reply.body.ok && reply.body.data.files == [file.clone()]
-        assert std.sys.Fs.read_text(file)? == manifest.replace("\"0.0.24\",", "\"0.0.28\",")
+        assert std.sys.Fs.read_text(file)? == manifest.replace("\"0.0.30\",", "\"0.0.28\",")
         assert std.sys.Fs.read_text("/repo/clients/ui/package.blood")? == package
         let changed = std.sys.Fs.lstat(file)?
         assert pin_blood("/repo", "0.0.28").body.ok && std.sys.Fs.lstat(file)? == changed
@@ -59,9 +59,9 @@ test "unlisted packages and member pins are conflicts before any workspace edit"
         std.sys.Fs.make_dir_all("/repo/a")?
         let file = "/repo/workspace.blood"
         let package = "/repo/a/package.blood"
-        let workspace = "Workspace { members: [\"a\"], toolchain: \"0.0.24\" }"
+        let workspace = "Workspace { members: [\"a\"], toolchain: \"0.0.30\" }"
         std.sys.write_text(file, workspace)?
-        for version in ["0.0.24", "0.0.28"] {
+        for version in ["0.0.30", "0.0.28"] {
             let text = "Package { name: \"a\", toolchain: \"$version\" }"
             std.sys.write_text(package, text)?
             assert pin_blood("/repo/a", "0.0.28").status is .Conflict
@@ -73,13 +73,13 @@ test "unlisted packages and member pins are conflicts before any workspace edit"
         std.sys.write_text(package, "Package { name: \"a\" }")?
         let unrelated = "Workspace { members: [\"b\"] }"
         std.sys.write_text(file, unrelated)?
-        assert pin_blood("/repo/a", "0.0.24").status is .Conflict
+        assert pin_blood("/repo/a", "0.0.30").status is .Conflict
         assert std.sys.Fs.read_text(file)? == unrelated
         std.sys.write_text(file, "Workspace { members: [\"../outside\"] }")?
-        assert pin_blood("/repo", "0.0.24").status is .Conflict
+        assert pin_blood("/repo", "0.0.30").status is .Conflict
         std.sys.write_text(file, unrelated)?
-        assert pin_blood("/repo", "0.0.24").body.ok
-        assert std.sys.Fs.read_text(file)? == "Workspace { toolchain: \"0.0.24\", members: [\"b\"] }"
+        assert pin_blood("/repo", "0.0.30").body.ok
+        assert std.sys.Fs.read_text(file)? == "Workspace { toolchain: \"0.0.30\", members: [\"b\"] }"
     }
 }
 
@@ -90,14 +90,14 @@ test "pinning at the workspace root checks sibling packages and respects wildcar
         let text = "Workspace { members: [\"pkg/*\"] }"
         std.sys.write_text(path, text)?
         std.sys.write_text("/repo/pkg/lib/src/package.blood", "Package { name: \"other\", toolchain: \"0.0.28\" }")?
-        assert pin_blood("/repo", "0.0.24").body.ok
+        assert pin_blood("/repo", "0.0.30").body.ok
         let recursive = text.replace("pkg/*", "pkg/**")
         std.sys.write_text(path, recursive)?
-        assert pin_blood("/repo", "0.0.24").status is .Conflict
+        assert pin_blood("/repo", "0.0.30").status is .Conflict
         assert std.sys.Fs.read_text(path)? == recursive
         std.sys.Fs.symlink("/repo/pkg/lib", "/repo/alias")?
         std.sys.write_text(path, text.replace("pkg/*", "alias"))?
-        assert pin_blood("/repo", "0.0.24").status is .Conflict
+        assert pin_blood("/repo", "0.0.30").status is .Conflict
     }
 }
 
@@ -108,7 +108,7 @@ test "workspace members cannot send the pin scan outside the checkout" {
         for member in ["/external", "/external/*", "/external/**", "../external", "pkg/../../external/*", "../external/**"] {
             let text = "Workspace { members: [\"$member\"] }"
             std.sys.write_text(path, text)?
-            assert pin_blood("/repo", "0.0.24").status is .Conflict
+            assert pin_blood("/repo", "0.0.30").status is .Conflict
             assert std.sys.Fs.read_text(path)? == text
             let unsafe_doc = PinManifest { path: path.clone(), source: text.clone(), members: [member.clone()] }
             let check: Option<()> = try check_workspace_pins(unsafe_doc)
@@ -122,13 +122,13 @@ test "ambiguous and indirect manifests cannot redirect Blood pin edits" {
         std.sys.Fs.make_dir_all("/repo")?
         let file = "/repo/package.blood"
         for text in [
-            "Package { name: \"x\", toolchain: \"0.0.24\", toolchain: \"0.0.24\" }",
+            "Package { name: \"x\", toolchain: \"0.0.30\", toolchain: \"0.0.30\" }",
             "Package { name: \"x\", toolchain: \"next\" }",
             "Package { name: \"x\", toolchain: VERSION }",
             "Package { name: \"x\", deps: [",
             "Package { name: \"x\" } Package { name: \"y\" }",
-            "Package { name: \"x\" toolchain: \"0.0.24\" }",
-            "Package { /* toolchain: \"0.0.24\" */ name: \"x\" }",
+            "Package { name: \"x\" toolchain: \"0.0.30\" }",
+            "Package { /* toolchain: \"0.0.30\" */ name: \"x\" }",
         ] {
             std.sys.write_text(file, text)?
             assert pin_blood("/repo", "0.0.28").status is .Conflict
@@ -164,11 +164,11 @@ test "Blood pin atomically replaces a private manifest and refuses hard links" {
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.set_file_mode(fd, 384)?
         let previous = std.sys.Fs.stat_fd(fd)?
-        let reply = pin_blood(temp.path(), "0.0.24")
+        let reply = pin_blood(temp.path(), "0.0.30")
         assert reply.body.ok
         let changed = std.sys.Fs.lstat(workspace)?
         assert changed.mode == previous.mode && changed.file_id() != previous.file_id()
-        assert std.sys.Fs.read_text(workspace)? == "Workspace { toolchain: \"0.0.24\", members: [\".\"] }"
+        assert std.sys.Fs.read_text(workspace)? == "Workspace { toolchain: \"0.0.30\", members: [\".\"] }"
         let other = temp.join("same.blood")?
         std.sys.Fs.link_os(std.path.OsPath.from_str(workspace), std.path.OsPath.from_str(other))?
         assert pin_blood(temp.path(), "0.0.28").status is .Conflict

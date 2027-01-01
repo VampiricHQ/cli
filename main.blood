@@ -4,7 +4,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
     let plan = startup(std.os.args())
     let color = terminal_enabled(plan.json)
     let width: Option<u64> = if color {
-        provide { std.sys.Tty.Live } { .Some(terminal_columns()) }
+        provide { std.sys.Tty.Live, std.os.Libc } { .Some(terminal_columns()) }
     } else { .None }
     let reply = match plan.action {
         .NativeBlood(args) => match try native_blood(args) {
@@ -13,10 +13,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         },
         .CiReview(options) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live } { execute_ci_review(options) },
-        .Deploy(request) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .Deploy(request) => provide { tls.Unaudited, ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { execute_deploy_plan(request) },
-        .Cloud(request) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .Cloud(request) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_cloud_command(request, plan.json) },
         .DbService(name) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live } { run_db_service(name) },
@@ -24,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .ProjectSetup(options) => provide { ToolRunner.Local } { execute_project_setup(options) },
         .Trial(options) => provide { ToolRunner.Local } { execute_trial(options) },
         .Canvas(options) => execute_canvas(options),
-        .CanvasRelease(request) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .CanvasRelease(request) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_canvas_release(request) },
         .Workspace(options) => provide { ToolRunner.Local } {
@@ -42,10 +42,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .PkgRehearse(options) => provide { ToolRunner.Local } { execute_pkg_rehearse(options) },
         .PkgPublish(options) => provide { ToolRunner.Local } { execute_pkg_publish(options) },
         .StandaloneTool(request) => provide { ToolRunner.Local } { execute_standalone(request, plan.json) },
-        .ReleaseRehearsal(options) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .ReleaseRehearsal(options) => provide { tls.Unaudited, ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { execute_release_rehearsal(options) },
-        .Upgrade(options) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .Upgrade(options) => provide { tls.Unaudited, ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { execute_upgrade(options) },
         .Performance(request) => provide { ToolRunner.Local } { execute_performance(request) },
@@ -67,37 +67,37 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .StaticPreview(options) => provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Signals.Live } {
             run_preview(options, plan.json)
         },
-        .Server(request) => provide { std.sys.Signals.Live, std.sys.Clock.Live, std.sys.Net.Live,
+        .Server(request) => provide { tls.Unaudited, std.sys.Signals.Live, std.sys.Clock.Live, std.sys.Net.Live,
             std.sys.Poll.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_server(request, plan.json) },
-        .SchemaPush(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .SchemaPush(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_schema_push(options) },
         .BackendSchema(name, options) => run_backend_schema(name, options),
         .SchemaDiff(options) => run_schema_diff(options),
-        .SchemaPull(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .SchemaPull(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_schema_pull(options) },
-        .AccessPush(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .AccessPush(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_access_push(options) },
-        .AccessPull(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .AccessPull(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_access_pull(options) },
-        .DbVerify(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .DbVerify(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_db_verify(options) },
-        .SchemaMigrate(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .SchemaMigrate(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_schema_migrate(options) },
-        .DbConnect(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .DbConnect(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_db_connect(options) },
-        .DbQuery(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        .DbQuery(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_db_query(options) },
         .Studio(options) => provide { std.sys.Signals.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } { run_studio(options, plan.json) },
-        .Database(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_database(request) },
+        .Database(request) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Random.Live } { execute_database(request) },
         .DbBackup(name, args) => run_db_backup(name, args),
         .DbRecovery(name, args) => run_db_recovery(name, args),
         .DbPg(name, args) => run_db_pg(name, args),
@@ -131,7 +131,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .Update(request) => provide { ToolRunner.Local, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } { execute_update(request) },
         .New(request) => provide { std.tasks.PoolTasks, Progress(width, "new"),
                                   std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } { execute_new(request) },
-        .Destroy(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_destroy(request) },
+        .Destroy(request) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Random.Live } { execute_destroy(request) },
     }
     if !plan.cloud_alias.is_empty() { reply.body.command = plan.cloud_alias }
     reply.json = plan.json

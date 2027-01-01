@@ -85,7 +85,7 @@ uncommitted local copy of the library.
 - API inspection covers up to 512 library source files, 1,024 public
   declarations and 256 KiB of API data. Test files and nested packages
   are excluded. Incomplete compiler output fails the rehearsal.
-- Restore the locked Git mirrors before testing a consumer. Blood 0.0.24
+- Restore the locked Git mirrors before testing a consumer. Blood 0.0.30
   resolves `.Blood` and HTTPS Git packages from its v1 cache. This check
   supports up to 128 runtime dependencies. If a mirror is missing, run
   `vamp setup` or `blood pkg fetch` with network access and retry.

@@ -4,7 +4,7 @@ namespace vamp_test
 test "offline package review explains an uncached dependency without running code or changing the checkout" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
-        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.24 and v0.0.28") }
+        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.30 and v0.0.28") }
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let home = temp.path()
@@ -12,7 +12,7 @@ test "offline package review explains an uncached dependency without running cod
         stage_cli(cli)?
         let tools = "$home/.blood/toolchains"
         std.sys.Fs.make_dir_all(tools)?
-        for version in ["0.0.24", "0.0.28"] {
+        for version in ["0.0.30", "0.0.28"] {
             let source = std.sys.Fs.resolve("$store/v$version")?
             let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", source, "$tools/v$version"])?
         }
@@ -20,7 +20,7 @@ test "offline package review explains an uncached dependency without running cod
         let start = "$root/app/src"
         std.sys.Fs.make_dir_all(start)?
         std.sys.Fs.make_dir_all("$root/lib")?
-        std.sys.write_text("$root/workspace.blood", "Workspace { members: [\"app\", \"lib\"], toolchain: \"0.0.24\" }\n")?
+        std.sys.write_text("$root/workspace.blood", "Workspace { members: [\"app\", \"lib\"], toolchain: \"0.0.30\" }\n")?
         std.sys.write_text("$root/app/package.blood", "Package { name: \"garden\", version: \"0.2.1-rc.1\", deps: [Dep { name: \"words\" }] }\n")?
         std.sys.write_text("$root/lib/package.blood", "Package { name: \"words\", version: \"0.1.0\", deps: [Dep { name: \"html\", source: .Blood }] }\n")?
         std.sys.write_text("$start/main.blood", "private invalid source")?
@@ -28,12 +28,12 @@ test "offline package review explains an uncached dependency without running cod
         let before = std.sys.Fs.stat("$root/package.lock")?
         let info = offline_blood(home, cli, start, ["pkg", "info", "--json"], 0, "0.0.28")?
         let current = std.json.decode<CliResponse>(info)?.data.get("pkg_review")?
-        assert current.get("name")? == .Str("garden") && current.get("blood")? == .Str("0.0.24")
+        assert current.get("name")? == .Str("garden") && current.get("blood")? == .Str("0.0.30")
         assert std.json.encode(current.get("deps")?) == "[\"words\"]" && current.get("version")? == .Str("0.2.1-rc.1")
         let html = offline_blood(home, cli, root, ["--json", "pkg", "info", "html"])?
         let dep = std.json.decode<CliResponse>(html)?.data.get("pkg_review")?
         assert dep.get("cached")? == .Bool(false) && dep.get("source")?.get("kind")? == .Str("git")
-        assert html.contains("41b020de0f8213cccfbd1d538d937ca0eb4b9c1a") && !html.contains("github.com") && !html.contains(home)
+        assert html.contains("c28f09053cb2fdabfd3bd6ee6aa8222ad3614309") && !html.contains("github.com") && !html.contains(home)
         let why = offline_blood(home, cli, start, ["pkg", "why", "html", "--json"])?
         assert why.contains("garden -> words -> html") && !why.contains("github.com") && !why.contains(home)
         assert offline_blood(home, cli, start, ["pkg", "why", "html"])?.contains("garden -> words -> html")

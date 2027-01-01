@@ -1,7 +1,7 @@
 namespace vamp
 
 // A minimal executable module with the export names and signatures emitted by
-// Blood 0.0.24. Keep the default test suite independent of an installed Wasm SDK.
+// Blood 0.0.30. Keep the default test suite independent of an installed Wasm SDK.
 priv struct AbiSample {
     internal: u8 = 126
     after_types: Vec<u8> = []

@@ -32,7 +32,7 @@ priv fn reuse_smoke_build(home: str, cli: str, preview: bool, decision: str) -> 
 test "workspace reuse previews without writing, restores exact bytes and rebuilds after a library edit" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
-        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.24") }
+        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.30") }
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let home = temp.path()
@@ -40,13 +40,13 @@ test "workspace reuse previews without writing, restores exact bytes and rebuild
         stage_cli(cli)?
         let tools = "$home/.blood/toolchains"
         std.sys.Fs.make_dir_all(tools)?
-        let compiler = std.sys.Fs.resolve("$store/v0.0.24")?
-        let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", compiler, "$tools/v0.0.24"])?
+        let compiler = std.sys.Fs.resolve("$store/v0.0.30")?
+        let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", compiler, "$tools/v0.0.30"])?
         std.sys.Fs.make_dir_all("$home/cache")?
         let root = "$home/work"
         std.sys.Fs.make_dir_all("$root/words")?
         std.sys.Fs.make_dir_all("$root/greet")?
-        let workspace = "Workspace { members: [\"words\", \"greet\"], toolchain: \"0.0.24\" }\n"
+        let workspace = "Workspace { members: [\"words\", \"greet\"], toolchain: \"0.0.30\" }\n"
         let lock = "Lock {\n  deps: []\n}\n"
         std.sys.write_text("$root/workspace.blood", workspace)?
         std.sys.write_text("$root/package.lock", lock)?

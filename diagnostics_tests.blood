@@ -1,7 +1,7 @@
 namespace vamp
 
 priv fn diagnostics_app() -> Project {
-    Project { root: "/repo/journal", workspace: "/repo", member: "journal", name: "journal", entry: "journal.main", pin: "0.0.24" }
+    Project { root: "/repo/journal", workspace: "/repo", member: "journal", name: "journal", entry: "journal.main", pin: "0.0.30" }
 }
 
 test "timeouts retain test names and typed limits without disclosing child output or replay text" {

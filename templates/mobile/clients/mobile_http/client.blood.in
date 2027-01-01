@@ -22,7 +22,7 @@ pub layer ReaderHttp.Loopback(port: u16): ReaderHttp needs {
     std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots
 } {
     fn get(client: vamp_public.Mobile, load: vamp_public.MobileLoad) -> Option<Reply> {
-        provide { http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        provide { tls.Unaudited, http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             fetch(port, client, load)
         }
     }

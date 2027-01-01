@@ -10,7 +10,7 @@ test "CI always runs all checks with bounded workers and no narrowing selectors"
 
 priv layer ToolRunner.CiBindings: ToolRunner {
     fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
-        if cmd.args.contains("--version") { return ChildReport { status: 0, stdout: r#"{"version":"0.0.24"}"# } }
+        if cmd.args.contains("--version") { return ChildReport { status: 0, stdout: r#"{"version":"0.0.30"}"# } }
         if cmd.args == ["--json", "check", ".", "--frozen"] {
             return ChildReport { status: 0, stdout: r#"{"ok":true,"defs":1}"# }
         }
@@ -149,7 +149,7 @@ test "test provider goes only to explicitly requested test children, including i
     provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.MemFs, EngineProject,
               std.sys.Env.Test, ToolRunner.ProviderTest } {
         std.sys.Fs.make_dir_all("/project/test")?
-        std.sys.write_text("/project/package.blood", "Package {\n name: \"garden\"\n entry: \"garden.main\"\n toolchain: \"0.0.24\"\n}")?
+        std.sys.write_text("/project/package.blood", "Package {\n name: \"garden\"\n entry: \"garden.main\"\n toolchain: \"0.0.30\"\n}")?
         let name = "VAMP_TEST_BROWSER_BIN"
         let .Tool(run) = dispatch(["test", "--test-env", name.clone(), "test/"]).action else { fail std.NotFound {} }
         for _ in 0..2 {

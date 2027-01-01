@@ -29,7 +29,7 @@ priv layer ToolRunner.SelectedWorkspace: ToolRunner {
             }
             if cmd.args[0] == "diff" || cmd.args[0] == "ls-files" { return ChildReport { status: 0, stdout: "" } }
         }
-        if cmd.program != "blood" || cmd.cwd != "/repo" || !(cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.24") { fail invalid }
+        if cmd.program != "blood" || cmd.cwd != "/repo" || !(cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.30") { fail invalid }
         if cmd.args == ["--json", "test", "renderer", "--list", "--frozen"] {
             return ChildReport { status: 0, stdout: r#"{"ok":true,"listing":true,"picked":2,"choices":[{"name":"renderer.x","reason":"Direct"},{"name":"cli.y","reason":"TransitiveDef"}]}"# }
         }
@@ -50,7 +50,7 @@ test "a single library member checks without creating an executable and runs onl
         let opts = WorkspaceTool { member: .Some("renderer") }
         let result = execute_workspace_tool("/repo/apps/cli", "test", opts)?
         assert result.body.ok && result.body.data.count == .Some(1)
-        assert result.body.data.workspace is .Some(graph) && graph.selected == ["renderer"] && graph.toolchain == "0.0.24"
+        assert result.body.data.workspace is .Some(graph) && graph.selected == ["renderer"] && graph.toolchain == "0.0.30"
         assert result.body.data.workspace is .Some(plan) && plan.members[1].skip_reason == "only renderer requested"
         let check = execute_workspace_tool("/repo", "check", WorkspaceTool { workspace: true })?
         assert check.body.ok && check.body.data.count == .Some(7)

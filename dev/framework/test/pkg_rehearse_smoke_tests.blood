@@ -11,7 +11,7 @@ pub fn week() -> i64 { 7 }
 
 priv fn rehearsal_checkout(root: str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$root/example")?
-    std.sys.write_text("$root/workspace.blood", "Workspace { members: [\".\", \"example\"], toolchain: \"0.0.24\" }\n")?
+    std.sys.write_text("$root/workspace.blood", "Workspace { members: [\".\", \"example\"], toolchain: \"0.0.30\" }\n")?
     std.sys.write_text("$root/package.blood", r#"Package {
     name: "almanac"
     version: "0.1.0"

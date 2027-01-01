@@ -9,7 +9,7 @@ test "a plain Blood CI failure leads to the same editor and terminal run and off
         stage_cli(cli)?
         let root = temp.join("badge")?
         std.sys.Fs.make_dir_all("$root/test")?
-        let pkg = "Package {\n    name: \"badge\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.24\"\n}\n"
+        let pkg = "Package {\n    name: \"badge\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.30\"\n}\n"
         std.sys.write_text("$root/package.blood", pkg)?
         let file = "test/badge_tests.blood"
         let test_source = "namespace badge\n\ntest \"red flag\" { assert false }\n"
@@ -20,7 +20,7 @@ test "a plain Blood CI failure leads to the same editor and terminal run and off
         let issue = response.errors[0]
         let id = "badge.red flag"
         assert issue.get("test_name")? == .Str(id.clone()) && issue.get("package")? == .Str("badge")
-        assert issue.get("member")? == .Str(".") && issue.get("blood")? == .Str("0.0.24")
+        assert issue.get("member")? == .Str(".") && issue.get("blood")? == .Str("0.0.30")
         assert issue.get("path")? == .Str(file.clone()) && issue.get("line")?.as_u64() == .Some(3)
         assert issue.get("column")?.as_u64() == .Some(1)
         let argv = issue.get("rerun")?
@@ -64,7 +64,7 @@ test "reproduce saves only a verified one-file compiler error to a new directory
         stage_cli(cli)?
         let root = temp.join("signal")?
         std.sys.Fs.create_dir(root)?
-        std.sys.write_text("$root/package.blood", "Package {\n    name: \"signal\"\n    toolchain: \"0.0.24\"\n    caps: []\n}\n")?
+        std.sys.write_text("$root/package.blood", "Package {\n    name: \"signal\"\n    toolchain: \"0.0.30\"\n    caps: []\n}\n")?
         let code = "namespace signal\npub fn number() -> u64 { \"private marker\" }\n"
         std.sys.write_text("$root/cause.blood", code)?
         let save: Vec<str> = ["reproduce", "cause.blood", "--output", "../issue", "--json"]

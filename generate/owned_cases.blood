@@ -47,7 +47,7 @@ priv fn __NAME___headers(visit: vamp_web.SessionVisit, api: bool) -> str {
 
 test "__RECORD__ denies production writes and permits only verified owner forms in the fixture" {
     let path = "/__PLURAL__"
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
               vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000), __RECORD__Owners } {
         let _ = sql.migrate(migrations())?
         let _ = sql"INSERT INTO identities (id, active) VALUES (1, 1), (2, 1)".exec()?
@@ -102,7 +102,7 @@ test "__RECORD__ writer carries the session and keeps stale changes out" {
     let contract = __PLURAL___write_contract()?
     assert contract.operations.len() == 4
     assert !std.json.encode(contract).contains("owner_id")
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
               vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000), __RECORD__Owners,
               __RECORD__Requests(true), http.Call.Loopback } {
         let _ = sql.migrate(migrations())?
@@ -135,7 +135,7 @@ test "__RECORD__ writer carries the session and keeps stale changes out" {
 
 test "__RECORD__ API writes use the same owner and version as HTML" {
     let path = __API__.Http.contract().endpoints[0].path.clone()
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
               vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000), __RECORD__Owners } {
         let _ = sql.migrate(migrations())?
         let _ = sql"INSERT INTO identities (id, active) VALUES (1, 1), (2, 1)".exec()?

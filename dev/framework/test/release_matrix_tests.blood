@@ -19,7 +19,7 @@ test "the extracted CLI runs a clean consumer, extension and Studio together and
         defer temp.close_quiet()
         let version = installed_command(install, temp.path(), ["version", "--json"])?
         assert version.status == .Code(0) && std.json.decode<CliResponse>(version.stdout)?.data.get("version")? == .Str(pins.version.clone())
-        assert pins.blood == "0.0.24" && pins.target == "linux-x64"
+        assert pins.blood == "0.0.30" && pins.target == "linux-x64"
         let sandbox = installed_command(install, temp.path(), ["db", "client", "verify", "--sandbox", "--json"])?
         std.r#test.assert_eq(sandbox.stdout, sandbox.status, .Code(0))
         let client = std.json.decode<CliResponse>(sandbox.stdout)?.data.get("verification")?

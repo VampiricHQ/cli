@@ -106,12 +106,12 @@ any previous extracted bundle on PATH. Check `command -v vamp` and
 To roll back, move the saved launcher back to `~/.local/bin/vamp`. Keep its
 previous release directory in place.
 
-For application development install Blood 0.0.24 and run the
+For application development install Blood 0.0.30 and run the
 [project wizard](#create-an-independent-app) in a terminal.
 Vamp selects this installed toolchain for its Blood commands without
 changing the compiler you use outside Vamp.
 
-Vamp CLI 0.0.23 selects Blood 0.0.24 for Web tools, including staged
+Vamp CLI 0.0.23 selects Blood 0.0.30 for Web tools, including staged
 builds, checks and tests. Automatic toolchain installation stays disabled.
 
 ```sh
@@ -244,27 +244,27 @@ without a Web entry point, runtime packages or Cloud account.
 
 ```sh
 vamp blood list
-vamp blood install 0.0.24
+vamp blood install 0.0.30
 vamp blood current --json
-vamp blood use 0.0.24
-export BLOOD_TOOLCHAIN=0.0.24
+vamp blood use 0.0.30
+export BLOOD_TOOLCHAIN=0.0.30
 ```
 
 `use` checks the version and prints the export line. Run that line in the
 calling shell. To restore normal selection, run `unset BLOOD_TOOLCHAIN`.
 To select an installed compiler for the managed launcher, run
-`vamp blood default 0.0.24`. Blood updates `~/.blood/bin/blood`. A different
+`vamp blood default 0.0.30`. Blood updates `~/.blood/bin/blood`. A different
 binary earlier on `PATH` still wins. Neither command edits shell startup files.
 `current` explains Blood's selection from the environment, project pin or
 launcher on `PATH`. An explicit override can hide a project pin. A newer
 launcher may refuse an old pin until you explicitly select it.
 
-From a package or workspace, run `vamp blood pin 0.0.24`. The command
+From a package or workspace, run `vamp blood pin 0.0.30`. The command
 updates the root `workspace.blood` or a standalone `package.blood` and
 preserves unrelated fields. Resolve conflicting member pins, ambiguous
 declarations or a different shell override first. Review changes to
 dependencies separately when switching Blood versions. Generated Vampiric
-Web projects in this release still require 0.0.24.
+Web projects in this release still require 0.0.30.
 
 ### Check a plain Blood project
 
@@ -382,12 +382,12 @@ separate permissions.
 
 To reproduce the published CLI, use the [v0.0.23 build instructions](https://github.com/VampiricHQ/cli/blob/v0.0.23/README.md#build-from-source) from that tag with [Web fd18283](https://github.com/VampiricHQ/web/tree/fd1828385a659fbab7a5ae2e9e20b72ad20a6363).
 
-For this development branch, use Blood 0.0.24 and [Web 9f316e7](https://github.com/VampiricHQ/web/tree/9f316e70356cde6f218caefdd712e5d6dfdcb222). The patch below sets the shared development version in the temporary copy. Start with the Web checkout next to this one or set WEB_ROOT.
+For this development branch, use Blood 0.0.30 and [Web 9f316e7](https://github.com/VampiricHQ/web/tree/9f316e70356cde6f218caefdd712e5d6dfdcb222). The patch below sets the shared development version in the temporary copy. Start with the Web checkout next to this one or set WEB_ROOT.
 
 ```sh
 work=$(mktemp -d)
-export PATH="$HOME/.blood/toolchains/v0.0.24:$PATH"
-export BLOOD_TOOLCHAIN=0.0.24
+export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
+export BLOOD_TOOLCHAIN=0.0.30
 web=${WEB_ROOT:-../vampiric-web}
 cp -R dev/framework dev/tools "$work/"
 for part in web server test client live journal journal_rules probes browser; do
@@ -476,7 +476,7 @@ blood test --frozen --engine native test/command_contract_tests.blood test/jobs_
 VAMP_TEST_SCHEMA_STUDIO=/path/to/development/hc_studio blood test --frozen --engine native hc_schema/ vamp/backend_schema_tests.blood test/schema_deployment_smoke_tests.blood
 ```
 
-The compiler smoke test copies Blood 0.0.24 and 0.0.28 into a disposable
+The compiler smoke test copies Blood 0.0.30 and 0.0.28 into a disposable
 home and runs offline. The separate install test downloads 0.0.28 into a disposable home to exercise interruption and concurrent installs. The database smoke test uses the matching Studio
 binary. Keep `VAMP_CLI` set to the build under test.
 
@@ -724,7 +724,7 @@ Development builds support [authoring, testing and publishing an extension](docs
 Use `vamp extension search` to browse reviewed packages offline and
 `vamp extension info NAME` to check one before installing.
 
-Run these from a generated app using Blood 0.0.24.
+Run these from a generated app using Blood 0.0.30.
 
 ```sh
 vamp docs extensions
@@ -773,7 +773,7 @@ Preview `vamp extension remove image --dry-run --json` before applying `vamp ext
 
 Follow the [extension setup contract](https://github.com/VampiricHQ/web/blob/main/CONTRIBUTING.md#extension-setup). Each reviewed extension repository supplies a root `setup.blood`. An empty `SUMMARY` means no local work. For an active script the CLI supplies a small `main` that calls `run()` with filesystem access from the app root. Review all paths and file edits. A package download, an app-local script or a website listing cannot supply executable code to this step.
 
-Place reviewed source checkouts in `../vampiric-extensions/vamp_NAME/` and run these commands from the CLI root with Blood 0.0.24.
+Place reviewed source checkouts in `../vampiric-extensions/vamp_NAME/` and run these commands from the CLI root with Blood 0.0.30.
 
 ```sh
 blood run dev/tools/setups/main.blood -- ../vampiric-extensions
@@ -917,7 +917,7 @@ With `--json`, the link goes to stderr and the final report goes to stdout.
 Keep the link out of logs and shared terminals.
 
 To use the [static blog starter](STATIC.md#build-from-hemocortex),
-start in a fresh directory with Blood 0.0.24 and access to the pinned
+start in a fresh directory with Blood 0.0.30 and access to the pinned
 Hemocortex Git packages.
 
 ```sh
@@ -966,7 +966,7 @@ for installation, database preparation and status, routes and local servers.
 It verifies their original framework files and lock. Keep the installation
 receipt and use the examples' pinned compiler for other development tasks.
 
-Use Blood 0.0.24, GitHub access, `curl` and `tar`.
+Use Blood 0.0.30, GitHub access, `curl` and `tar`.
 Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
 it. The first argument is the destination. The application keeps its original
@@ -1088,7 +1088,7 @@ in-memory SQLite databases. Keep application-specific tests on temporary
 providers too. The runner cannot prevent handwritten code from opening a
 hard-coded file.
 
-For Web commands, use a Blood 0.0.24 app with one quoted `name` and an `entry` of `NAME.main`, each on its own line in `package.blood`. Keep the quoted `toolchain` pin there for standalone apps or in the enclosing `workspace.blood` with an explicit one-line `members` list. The CLI asks Blood to resolve dependencies. Captured tool output is limited to 4 MiB. The default deadline is two minutes. Cold builds, checks, lint and test runs have ten minutes, and browser-provider tests have thirty.
+For Web commands, use a Blood 0.0.30 app with one quoted `name` and an `entry` of `NAME.main`, each on its own line in `package.blood`. Keep the quoted `toolchain` pin there for standalone apps or in the enclosing `workspace.blood` with an explicit one-line `members` list. The CLI asks Blood to resolve dependencies. Captured tool output is limited to 4 MiB. The default deadline is two minutes. Cold builds, checks, lint and test runs have ten minutes, and browser-provider tests have thirty.
 
 ### Run an isolated browser check
 
@@ -3109,7 +3109,7 @@ Static Studio projects verify the exporter with the CLI's sample stories in
 a temporary Hemocortex database. This check leaves the project's database,
 page metadata and published files alone. Run `vamp seo audit` and
 `vamp lighthouse` in the updated app to check your own content.
-Keep Blood 0.0.24, Clang and the locked dependencies available locally.
+Keep Blood 0.0.30, Clang and the locked dependencies available locally.
 HTML apps need their compiled
 CSS and WebAssembly apps need the tools listed by `vamp doctor --browser`.
 The CLI rechecks inputs before publishing and writes the receipt last. Your
@@ -3231,7 +3231,7 @@ after older application instances and cached documents are retired.
 
 `vamp assets build --wasm --json` publishes the [portable v1 client](https://github.com/VampiricHQ/web/blob/main/framework/client/README.md)
 with the ordinary assets in one manifest. Journal already declares the
-required workspace members. The flag needs Blood 0.0.24, Clang with wasm32
+required workspace members. The flag needs Blood 0.0.30, Clang with wasm32
 support, `wasm-ld` (or `BLOOD_WASM_LD`) and `wasm-validate` on PATH.
 `vamp doctor --browser --json` checks the compiler and linker separately.
 Apps with a generated `clients/browser/main.blood` and its

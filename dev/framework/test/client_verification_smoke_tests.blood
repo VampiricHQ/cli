@@ -165,7 +165,7 @@ test "a disposable sandbox verifies private notes, clears its data and rejects e
 
 @timeout(ms: 180_000)
 test "verify four app schemas, owner-specific notes and sign-out on a fresh Studio backend" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { tls.Disabled, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
@@ -185,7 +185,7 @@ test "verify four app schemas, owner-specific notes and sign-out on a fresh Stud
 
 @timeout(ms: 180_000)
 test "verify four app schemas, owner-specific notes and sign-out on a fresh Cloud editor backend" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { tls.Disabled, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let configured = std.sys.Env.var("VAMP_TEST_CLIENT_CLOUD_ORIGIN")

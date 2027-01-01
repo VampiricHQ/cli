@@ -27,7 +27,7 @@ priv struct Artifact { name: str, size: u64, mode: u32, sha256: str }
 @std.Json(deny_unknown_fields)
 priv struct Distribution {
     version: str
-    blood: str = "0.0.24"
+    blood: str = "0.0.30"
     target: str = "linux-x64"
     bundled: Vec<str> = ["templates", "docs", "web", "server", "studio"]
     files: Vec<Artifact>

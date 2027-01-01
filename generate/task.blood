@@ -45,7 +45,7 @@ priv fn task___NAME__(args: __RECORD__Args) -> vamp_web.TaskResult
 
 test "__RECORD__ has a typed entry and rejects undeclared arguments" {
     assert !find_task("__RECORD__")?.writes
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let result = run_task("__RECORD__", "{}", "test")?
         __ASSERT__

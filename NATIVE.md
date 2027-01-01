@@ -30,7 +30,7 @@ the workspace member.
 
 ## Run the client
 
-Use the [Blood 0.0.24 UI prerequisites](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/README.md#add-it-to-a-project).
+Use the [Blood 0.0.30 UI prerequisites](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/README.md#add-it-to-a-project).
 On Linux use a graphical session, Clang 19 or newer, Vulkan, wgpu-native v29,
 Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig. The compiler needs
 the development headers and the linker needs the matching libraries.
@@ -113,7 +113,7 @@ The test removes its temporary application, lock, database and binaries.
 
 ### Local observations
 
-On Linux x86-64 with Blood 0.0.24, a Wayland session, Vulkan and wgpu-native
+On Linux x86-64 with Blood 0.0.30, a Wayland session, Vulkan and wgpu-native
 v29.0.1.1, the generated development reader was 6,085,416 bytes. A fresh
 window reached the empty view in 731 ms, the public detail in 527 ms and
 the empty view after withdrawal in 466 ms. These are three separate launches

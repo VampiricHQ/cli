@@ -18,7 +18,7 @@ vamp upgrade --rewrite namespace-semicolon --json
 
 Use `--local /path/to/framework/web` to select a trusted checkout with a
 sibling `server` directory. Both must match the CLI version. This release
-supports generated root apps pinned to Blood 0.0.24. It handles template
+supports generated root apps pinned to Blood 0.0.30. It handles template
 1 to 2 and compatible Web and Server upgrades within the same major
 version. A project already using template 2 can still require runtime
 and provider changes.

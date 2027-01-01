@@ -41,6 +41,23 @@ test "new previews a portable project and skill without reading unrelated depend
     }
 }
 
+test "vendored library helpers named like tests are published under a support filename" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/source/web")?
+        std.sys.write_text("/source/web/request_test.blood", "namespace vamp_web\n")?
+        std.sys.write_text("/source/web/request_tests.blood", "test source")?
+        std.sys.write_text("/source/web/request.blood", "namespace vamp_web\n")?
+        let files: Vec<Proposal> = []
+        vendor_files("/source/web", "framework/vamp_web", mut files)?
+        let paths: Vec<str> = []
+        for file in files { paths.push(file.path.clone()) }
+        assert paths.contains("framework/vamp_web/request_support.blood")
+        assert paths.contains("framework/vamp_web/request.blood")
+        assert !paths.contains("framework/vamp_web/request_test.blood")
+        assert !paths.contains("framework/vamp_web/request_tests.blood")
+    }
+}
+
 test "new requires the matching Web and Server source pair before preview, staging or compilation" {
     provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.MemFs, std.sys.Env.Test, ToolRunner.NoCompiler } {

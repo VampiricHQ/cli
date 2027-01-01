@@ -38,12 +38,12 @@ test "check optionally runs lint in the same app scope and reports either failur
 test "resolve the nearest application and pin from an enclosing workspace" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/repo/news room/app/pages")?
-        std.sys.write_text("/repo/workspace.blood", "Workspace {\n members: [\"news room\"]\n toolchain: \"0.0.24\"\n}")?
+        std.sys.write_text("/repo/workspace.blood", "Workspace {\n members: [\"news room\"]\n toolchain: \"0.0.30\"\n}")?
         std.sys.write_text("/repo/news room/package.blood", "Package {\n name: \"news\"\n entry: \"news.main\"\n}")?
         let app = locate_project("/repo/news room/app/pages")?
         assert app.name == "news" && app.entry == "news.main"
         assert app.root == "/repo/news room" && app.workspace == "/repo"
-        assert app.member == "news room" && app.pin == "0.0.24"
+        assert app.member == "news room" && app.pin == "0.0.30"
         assert target_path(app, "test/posts_tests.blood")? == "news room/test/posts_tests.blood"
         assert (try target_path(app, "../other")) is .Err(_)
     }
@@ -59,10 +59,10 @@ test "refuse libraries, ambiguous entries, unsafe names and absent manifests" {
             "name: \"../escape\"\n entry: \"app.main\"",
             "name: \"app\"\n entry: \"other.main\"",
         ] {
-            std.sys.write_text("/app/package.blood", "Package {\n $fields\n toolchain: \"0.0.24\"\n}")?
+            std.sys.write_text("/app/package.blood", "Package {\n $fields\n toolchain: \"0.0.30\"\n}")?
             assert (try locate_project("/app")) is .Err(_)
         }
-        std.sys.write_text("/app/package.blood", "Package {\n name: \"app\"\n entry: \"app.main\"\n toolchain: \"0.0.24\"\n}")?
+        std.sys.write_text("/app/package.blood", "Package {\n name: \"app\"\n entry: \"app.main\"\n toolchain: \"0.0.30\"\n}")?
         let app = locate_project("/app")?
         assert app.member == "." && app.workspace == app.root
         assert target_path(app, "test/posts_tests.blood")? == "test/posts_tests.blood"
@@ -119,7 +119,7 @@ test "frozen fetch and compiler commands share the selected package cache withou
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("BLOOD_PKG_CACHE", "/cache/locked packages")
         let cache = "BLOOD_PKG_CACHE=/cache/locked packages"
-        let fetch = blood_command("/private/stage", ["--json", "pkg", "fetch", "--offline", "--frozen"], "0.0.24")
+        let fetch = blood_command("/private/stage", ["--json", "pkg", "fetch", "--offline", "--frozen"], "0.0.30")
         assert (fetch.env ?? []).contains(cache)
         for action in ["run", "check", "test", "build"] {
             assert (tool_command("/repo", "blood", [action.clone()]).env ?? []).contains(cache)
@@ -163,14 +163,14 @@ priv layer ToolRunner.Recording: ToolRunner {
 
 test "tool runner can be replaced without compiler access" {
     provide { std.sys.Env.Test, ToolRunner.Recording } {
-        let app = Project { root: "/news", workspace: "/", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
+        let app = Project { root: "/news", workspace: "/", member: "news", name: "news", entry: "news.main", pin: "0.0.30" }
         let output = run_blood(app, ["test", "news/test/title with spaces.blood"])?
         assert std.json.decode<Vec<str>>(output.stdout)? == ["--json", "test", "news/test/title with spaces.blood"]
     }
 }
 
 test "check diagnostics point at the editable location and omit source snippets" {
-    let app = Project { root: "/repo/news room", workspace: "/repo", member: "news room", name: "news", entry: "news.main", pin: "0.0.24" }
+    let app = Project { root: "/repo/news room", workspace: "/repo", member: "news room", name: "news", entry: "news.main", pin: "0.0.30" }
     let text = r#"{"ok":false,"diagnostics":["[load] rejected unbound_name at news room/app/post.blood:7:19\n --> news room/app/post.blood:7:19\n7 | private contents"]}"#
     let reply = adapt_report(app, "check", ChildReport { status: 1, stdout: text })
     assert !reply.body.ok && exit_code(reply.status) == 1
@@ -183,7 +183,7 @@ test "check diagnostics point at the editable location and omit source snippets"
 }
 
 test "test reports distinguish empty selections and retain focused replay information" {
-    let app = Project { root: "/news", workspace: "/news", member: ".", name: "news", entry: "news.main", pin: "0.0.24" }
+    let app = Project { root: "/news", workspace: "/news", member: ".", name: "news", entry: "news.main", pin: "0.0.30" }
     let none = adapt_report(app, "test", ChildReport { status: 0, stdout: r#"{"ok":true,"picked":0}"# })
     assert !none.body.ok && none.body.errors[0].code == "VAMP_NO_TESTS"
     let failed = adapt_report(app, "test", ChildReport { status: 1, stdout: r#"{"ok":false,"picked":1,"choices":[{"name":"news.hidden","observation":{"stop":"Failed","detail":"assertion failed","rerun":"blood test 'news.hidden' --replay bt1_fixture"}}]}"# })
@@ -192,7 +192,7 @@ test "test reports distinguish empty selections and retain focused replay inform
 }
 
 test "test discovery preserves compiler refusals before Blood can pick any tests" {
-    let app = Project { root: "/news", workspace: "/news", member: ".", name: "news", entry: "news.main", pin: "0.0.24" }
+    let app = Project { root: "/news", workspace: "/news", member: ".", name: "news", entry: "news.main", pin: "0.0.30" }
     let duplicate = r#"{"ok":false,"picked":0,"refusals":[{"name":"request","why":"[load] rejected duplicate_definition: private symbol at previous.blood:3:1\n3 | source text"}]}"#
     let failure = adapt_report(app, "test", ChildReport { status: 2, stdout: duplicate })
     assert !failure.body.ok && failure.body.data.count == .Some(0)
@@ -226,7 +226,7 @@ test "test flags and discovery are validated before opening a project" {
 }
 
 test "lint failures preserve the source span and omit source snippets" {
-    let app = Project { root: "/repo/app", workspace: "/repo", member: "app", name: "app", entry: "app.main", pin: "0.0.24" }
+    let app = Project { root: "/repo/app", workspace: "/repo", member: "app", name: "app", entry: "app.main", pin: "0.0.30" }
     let text = r#"{"count":1,"findings":[{"severity":"warning","rule":"silent_catch","span":{"file":"app/main.blood","line":8,"col":4,"snippet":"never print this"},"message":"Ignored failure"}]}"#
     let reply = adapt_report(app, "lint", ChildReport { status: 1, stdout: text })
     assert !reply.body.ok

@@ -2,7 +2,7 @@
 
 This static blog starter reads rows from a private Hemocortex database.
 The generator seeds one published post and one draft in `storage/databases/`.
-With Blood 0.0.24 and Vamp CLI on PATH, run
+With Blood 0.0.30 and Vamp CLI on PATH, run
 
 ```sh
 vamp build --release

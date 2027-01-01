@@ -75,7 +75,7 @@ priv fn edit___KEY__(doc: vamp_web.RichDocument, pairs: [(str, str)], enhanced: 
 priv const RICH_TESTS: str = r#"namespace __APP__
 
 test "__RECORD__ __FIELD__ has its own document store, round trips structured edits and requires explicit conversion" {
-    provide { sql.sqlite.Memory, std.sys.Clock.Fixed } {
+    provide { std.sys.Random.Live, sql.sqlite.Memory, std.sys.Clock.Fixed } {
         let _ = sql.migrate(migrations())?
         assert sql"SELECT COUNT(*) FROM vamp_rich_text".scalar<i64>()? == 0
     }

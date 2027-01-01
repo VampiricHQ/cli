@@ -1,6 +1,6 @@
 # Verify an ecosystem release
 
-Use a Linux x64 machine with Blood 0.0.24, Git, tar, Clang and the
+Use a Linux x64 machine with Blood 0.0.30, Git, tar, Clang and the
 [paired source workspace](../README.md#build-from-source). Use trusted
 checkouts. Run these checks from the temporary `framework/` directory.
 Keep the extracted CLI with its own Web, Server and Studio files. Record
@@ -88,7 +88,7 @@ Working checkouts can contain more examples for unreleased commands.
 ## Install the catalog examples
 
 Use the extracted CLI and allow access to GitHub. Run this check from
-the paired `framework/` workspace with Blood 0.0.24.
+the paired `framework/` workspace with Blood 0.0.30.
 
 ```sh
 export VAMP_TEST_EXAMPLES_CLI="$VAMP_TEST_DISTRIBUTION/bin/vamp"

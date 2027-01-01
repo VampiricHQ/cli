@@ -2,7 +2,7 @@ namespace vamp
 
 /// A host library can be present even when no application has been packaged or launched.
 priv struct MobileAdapter {
-    compiler: str = "0.0.24"
+    compiler: str = "0.0.30"
     deps: Vec<str>
     host: str
     runtime: str

@@ -27,7 +27,7 @@ priv fn upgrade_file(sources: [Proposal], path: str) -> str fails { Diagnostic }
 priv fn plan_upgrade(app: Project, refresh: bool = false) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
     let path = UPGRADE_RECEIPT
     if app.member != "." || app.pin != VAMP_BLOOD || APP_TEMPLATE != 2 {
-        fail plan_problem("workspace.blood", "Use a generated Blood 0.0.24 app with the template 2 CLI")
+        fail plan_problem("workspace.blood", "Use a generated Blood 0.0.30 app with the template 2 CLI")
     }
     let vendor: Vec<str> = ["framework/vamp_web/package.blood", "framework/vamp_server/package.blood"]
     let paths = vendor

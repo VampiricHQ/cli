@@ -6,11 +6,11 @@ priv fn workload_fixture(root: str) needs { std.sys.Fs } fails { std.sys.IoError
     std.sys.Fs.make_dir_all("$root/services/weather")?
     std.sys.write_text("$root/workspace.blood", r#"Workspace {
     members: ["services/*"]
-    toolchain: "0.0.24"
+    toolchain: "0.0.30"
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] },
-        Grant { via: ["http", "tls"], caps: [.Fs] },
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] },
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] },
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
 }
 "#)?

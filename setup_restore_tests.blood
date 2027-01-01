@@ -8,7 +8,7 @@ priv fn restore_fixture() -> SetupPlan
     std.sys.Env.Test.set("PRIVATE_TOKEN", "secret")
     std.sys.Fs.make_dir_all("/repo/apps/cli")?
     std.sys.Fs.make_dir_all("/repo/lib")?
-    std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"lib\", \"apps/*\"], toolchain: \"0.0.24\" }")?
+    std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"lib\", \"apps/*\"], toolchain: \"0.0.30\" }")?
     std.sys.write_text("/repo/apps/cli/package.blood", "Package { name: \"cli\", entry: \"cli.main\" }")?
     std.sys.write_text("/repo/apps/cli/main.blood", "private project source")?
     std.sys.write_text("/repo/lib/package.blood", "Package { name: \"lib\" }")?
@@ -36,9 +36,9 @@ priv layer ToolRunner.Restore(mode: str): ToolRunner needs { std.sys.Fs } {
             let table = if mode == "absent" { "* 0.0.28 (default)\n" } else { BLOOD_TABLE.clone() }
             return ChildReport { status: 0, stdout: std.json.encode(BloodToolOutput { ok: true, output: table }) }
         }
-        if !env.contains("BLOOD_TOOLCHAIN=0.0.24") { fail invalid }
+        if !env.contains("BLOOD_TOOLCHAIN=0.0.30") { fail invalid }
         if cmd.args == ["--json", "--version"] {
-            let version = if mode == "wrong" { "0.0.28" } else { "0.0.24" }
+            let version = if mode == "wrong" { "0.0.28" } else { "0.0.30" }
             return ChildReport { status: 0, stdout: std.json.encode(Version { version }) }
         }
         let ready = std.sys.Fs.exists("/fetched") ?? fail invalid
@@ -83,7 +83,7 @@ test "setup copies workspace manifests only, rechecks fetch and does no work on 
         assert setup_reply(preview).body.next.is_empty()
         let done = setup_restore(plan, false)?
         assert !done.dry_run && done.restored && done.downloads.is_empty()
-        assert done.actions == ["Fetched locked packages"] && done.compiler == "0.0.24"
+        assert done.actions == ["Fetched locked packages"] && done.compiler == "0.0.30"
         assert !setup_summary(done).contains("Already up to date")
         let repeated = setup_restore(plan, false)?
         assert repeated.actions.is_empty() && setup_summary(repeated).contains("Already up to date")

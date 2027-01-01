@@ -59,7 +59,7 @@ private test inbox and a single worker.
 
 ## Maintainer checks
 
-Use the CLI development workspace and Blood 0.0.24 with Web and Server
+Use the CLI development workspace and Blood 0.0.30 with Web and Server
 0.0.19. From its `framework` directory, after building the CLI, run
 
 ```sh

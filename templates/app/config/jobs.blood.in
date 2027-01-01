@@ -111,7 +111,7 @@ priv fn dispatch_jobs(args: [str]) -> u8
     // vamp:otherwise
     if !std.sys.Fs.exists(path)? { return task_error(1, "prepare")? }
     let report = try {
-        provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } {
             // vamp:end-provider -4
             if !schema_ready()? { return task_error(1, "prepare")? }
             let result = vamp_web.JobReport {}

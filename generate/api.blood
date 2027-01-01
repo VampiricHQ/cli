@@ -139,7 +139,7 @@ priv fn __PLURAL___json(req: http.Request, action: str) -> http.Response needs {
     source = source.replace("__CHECK_ROWS__", guard)
     if ctx.shared { source = source.replace("Public__RECORD__", "vamp_public.Public__RECORD__") }
     let declaration = if ctx.shared { "" } else { "${api_record(spec)}\n" }
-    // Blood 0.0.24 reports unqualified names in the HTTP wire contract.
+    // Blood 0.0.30 reports unqualified names in the HTTP wire contract.
     render_component(source.replace("__WIRE_NAME__", "Public__RECORD__").replace("__PUBLIC_TYPE__", declaration).replace("__PROJECTION__", projection)
         .replace("__API__", api_service(spec.names.plural))
         .replace("__MIGRATION__", migration), ctx, spec)
@@ -157,7 +157,7 @@ test "__API__ exposes only the versioned public projection and bounded reads" {
     assert public == __PUBLIC__
     let app = app_api()?
     for endpoint in contract.endpoints { assert app.endpoints.contains(endpoint) }
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)), http.Call.Loopback } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)), http.Call.Loopback } {
         let _ = sql.migrate(migrations())?
         assert http.call(.Get, url).content_type.starts_with("application/json")
         assert http.call(.Get, "$url?limit=0").status == 400

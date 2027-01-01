@@ -34,7 +34,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.St
     std.sys.Fs.create_dir("$dir/client")?
     std.sys.write_text("$dir/client/package.blood", manifest)?
     std.sys.write_text("$dir/client/main.blood", code)?
-    std.sys.write_text("$dir/workspace.blood", "Workspace { members: [\"client\"], toolchain: \"0.0.24\" }\n")?
+    std.sys.write_text("$dir/workspace.blood", "Workspace { members: [\"client\"], toolchain: \"0.0.30\" }\n")?
     run(dir, "blood", ["build", "vamp_client.main", "--frozen", "--target", "wasm32-unknown",
                        "--emit", "cdylib", "-o", "client.wasm"])?
     run(dir, "wasm-validate", ["client.wasm"])?

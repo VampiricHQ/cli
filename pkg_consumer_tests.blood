@@ -3,10 +3,10 @@ namespace vamp
 priv const CONSUMER_REV: str = "0123456789abcdef0123456789abcdef01234567"
 
 test "the standalone consumer uses the example namespace and only explicit grants" {
-    let spec = ConsumerSpec { name: "orchid", commit: CONSUMER_REV.clone(), pin: "0.0.24",
+    let spec = ConsumerSpec { name: "orchid", commit: CONSUMER_REV.clone(), pin: "0.0.30",
         test_source: "// Standalone example\n\nnamespace field_notes\n", caps: ["Clock", "Fs"] }
     let text = consumer_manifest("/private", spec)?
-    assert text.contains("name: \"field_notes\"") && text.contains("toolchain: \"0.0.24\"")
+    assert text.contains("name: \"field_notes\"") && text.contains("toolchain: \"0.0.30\"")
     assert text.contains("file:///private/library.git") && text.contains("rev: \"$CONSUMER_REV\"")
     assert text.count("caps: [.Clock, .Fs]") == 2 && !text.contains("allow_ffi")
     for name in ["", "orchid", "std", "3rd", "field.notes", "try-here", "bad\""] {

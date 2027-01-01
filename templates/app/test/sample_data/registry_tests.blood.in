@@ -83,7 +83,7 @@ priv fn load_fixture_rows(entries: [vamp_web.FixtureInfo], order: [u64]) -> vamp
 
 
 priv fn run_fixtures(directory: str) -> vamp_web.FixtureReport
-    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
     let entries = fixture_entries()
     let order = try { vamp_web.fixture_order(entries)? } catch {
         issue => return vamp_web.FixtureReport { labels: [], failed: issue.origin.clone() },
@@ -92,7 +92,7 @@ priv fn run_fixtures(directory: str) -> vamp_web.FixtureReport
     let fd = std.sys.Fs.open(path, .CreateNew)?
     std.sys.Fs.close_quiet(move fd)
     try {
-        provide { sql.sqlite.Open(path, .{}), FixtureRecorder } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), FixtureRecorder } {
             let _ = sql.migrate(migrations())?
             load_fixture_rows(entries, order)
         }
@@ -105,7 +105,7 @@ priv fn run_fixtures(directory: str) -> vamp_web.FixtureReport
 }
 
 test "load the app fixture registry in disposable test storage" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         for entry in fixture_entries() { assert !entry.label.is_empty() && !entry.origin.is_empty() }
         if std.sys.Env.var("VAMP_FIXTURE_DIRECTORY") is .Some(directory) {
             assert vamp_web.fixture_directory(std.sys.Fs.resolve(".")?, directory)

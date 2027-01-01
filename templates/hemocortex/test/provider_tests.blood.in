@@ -11,7 +11,7 @@ test "the database selector only accepts a SQLite path, a Hemocortex file or a p
 }
 
 test "embedded status never provisions storage and prepare releases ownership" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let path = dir.join("provider.hcx")?

@@ -13,7 +13,7 @@ priv struct Extension {
 priv fn extension_catalog() -> Vec<Extension> {
     let network = "Clock,Fs,Net,Process,Random,Scheduler"
     let database = "Clock,Fs,Stdio"
-    let warning = "Use http.Client.Stub for evaluation. Blood 0.0.24 TLS and crypto are pre-alpha."
+    let warning = "Use http.Client.Stub for evaluation. Blood 0.0.30 TLS and crypto are pre-alpha."
     [
         Extension { name: "auth", version: "0.0.2", ffi: true, purpose: "Install Botan 3 before linking. Review native access. Verify bcrypt, TOTP and single-use backup codes through an app-owned Directory. Session routes stay disabled until configured." },
         Extension { name: "oidc", version: "0.0.2", ffi: true, caps: network.clone(), purpose: "Install Botan 3. Use OpenID Connect discovery with a configured HTTPS issuer and automatic JWKS rotation, or use a pinned RSA key. Reuse one vamp_oidc.Client per discovery configuration. Store each Login server-side and consume it once for the same browser. Map issuer and subject to a local actor. $warning" },

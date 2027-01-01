@@ -151,7 +151,7 @@ test "__RECORD__ shares a single isolated mount for its HTML, routes and typed c
     let prefix = __SCOPE___mount().prefix
     let api = __SCOPE___schema()?
     assert api.endpoints.len() == 2 && api.endpoints[0].path == "$prefix/api/v1/items"
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)), http.Call.Loopback } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)), http.Call.Loopback } {
         let index = http.call(.Get, prefix)
         assert index.status == 200 && std.bytes.to_str(index.body.as_bytes())?.contains("$prefix/api/v1/items/1")
         let client = __RECORD__EngineApi.Http.Client { base: "http://local$prefix" }

@@ -26,7 +26,7 @@ priv fn invalid_manifest(path: str, field: str) -> Diagnostic {
     Diagnostic { code: "VAMP_MANIFEST", message: "Expected a single $field declaration.", path: .Some(path.clone()) }
 }
 
-/// Blood 0.0.24 exposes no manifest reader. Accept the generated layout only,
+/// Blood 0.0.30 exposes no manifest reader. Accept the generated layout only,
 /// with one literal declaration per line. Leave package resolution to Blood.
 priv fn manifest_field(text: str, path: str, field: str) -> str fails { Diagnostic } {
     let found: Option<str> = .None
