@@ -73,6 +73,8 @@ Follow the [Rails CLI](https://guides.rubyonrails.org/command_line.html) pattern
 
 ### 5. Author, discover and maintain extensions
 
+- [x] **1 January 2027 · [Vamp CLI 0.0.24](https://github.com/VampiricHQ/cli/releases/tag/v0.0.24).** The 50th starter, for HTML apps, installs [vamp_transitions v0.0.1](https://github.com/VampiricHQ/vamp_transitions/tree/v0.0.1). Verified the downloaded Linux x64 archive, install, relocation, offline help, repeat install with local edits, upgrade from 0.0.23 and a two-page static build. See the [shared artwork guide](https://vampiric.dev/ecosystem/transitions/).
+
 - [x] **Create an extension.** Use `vamp extension new NAME` to generate a pinned Blood library, guide, offline example and tests.
 - [x] **Validate and test.** Check the version, grants, native prerequisites and setup against the catalog with `vamp extension check`. Run `vamp extension test` in isolation and against a disposable copy of a Web app.
 - [x] **Publish and discover.** Review and approve a Git tag with `vamp extension publish`. Use `vamp extension search` and `vamp extension info` to inspect compatible packages. Keep community sources separate from [reviewed setup](README.md#maintain-extension-setup).

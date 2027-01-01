@@ -8,9 +8,9 @@
 
 Our ambition is to make Vamp CLI **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. We want one command to take you from choosing a Blood version to creating, testing, building and deploying a project. Blood version management should work in any Blood project, even one that doesn’t use Web.
 
-**Vamp CLI 0.0.23** creates and runs Web apps, installs extensions, opens Hemocortex Studio, runs tests and builds release packages.
+**Vamp CLI 0.0.24** creates and runs Web apps, installs extensions, opens Hemocortex Studio, runs tests and builds release packages.
 
-Vamp CLI 0.0.23 also [manages Blood versions](#manage-blood-toolchains), [starts local database services](#open-hemocortex-studio), [reviews backend schemas](#check-a-hemocortex-backend-schema) and [previews deployments](#preview-a-deployment). Check `vamp commands --json` for the options in your build.
+Vamp CLI 0.0.24 also [manages Blood versions](#manage-blood-toolchains), [starts local database services](#open-hemocortex-studio), [reviews backend schemas](#check-a-hemocortex-backend-schema) and [previews deployments](#preview-a-deployment). Check `vamp commands --json` for the options in your build.
 
 **Development builds** also [connect existing apps to Hemocortex](#set-up-an-existing-app), [set up Blood projects](#set-up-a-blood-project), [generate complete features](docs/features.md), [test account email](docs/offline-mail.md) and [rehearse Cloud releases](#connect-a-local-cloud-editor).
 
@@ -31,7 +31,7 @@ From a Blood package or workspace, use `vamp check`, `vamp lint`, `vamp test` an
 
 Run Blood directly through Vamp with `map`, `show`, `guide`, `rewrite` and `toolchain`. For overlapping commands use `vamp blood new`, `vamp blood check`, `vamp blood lint`, `vamp blood test` or `vamp blood build`. These use the project pin, Blood output (including native JSON) and its exit code. Use `-h` for Blood options.
 
-The 0.0.23 archive forwards `run`, `bench`, `profile` and `pkg` directly to Blood. Development builds add Vamp workflows at these paths. Use `vamp blood run`, `vamp blood bench`, `vamp blood profile` or `vamp blood pkg` for the original compiler interface. Package commands without a Vamp workflow, such as `vamp pkg fetch`, still go straight to Blood.
+The 0.0.24 archive forwards `run`, `bench`, `profile` and `pkg` directly to Blood. Development builds add Vamp workflows at these paths. Use `vamp blood run`, `vamp blood bench`, `vamp blood profile` or `vamp blood pkg` for the original compiler interface. Package commands without a Vamp workflow, such as `vamp pkg fetch`, still go straight to Blood.
 
 ```sh
 vamp blood new hello
@@ -54,16 +54,16 @@ The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.s
 
 ### Manual installation
 
-Download [Vamp CLI 0.0.23 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.23/vamp-0.0.23-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.23/SHA256SUMS)
+Download [Vamp CLI 0.0.24 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.24/vamp-0.0.24-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.24/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.23 &&
-  tar -xf vamp-0.0.23-linux-x64.tar -C vamp-0.0.23 &&
-  ./vamp-0.0.23/bin/vamp install
+  mkdir vamp-0.0.24 &&
+  tar -xf vamp-0.0.24-linux-x64.tar -C vamp-0.0.24 &&
+  ./vamp-0.0.24/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Hemocortex Studio and the matching
@@ -106,7 +106,7 @@ any previous extracted bundle on PATH. Check `command -v vamp` and
 To roll back, move the saved launcher back to `~/.local/bin/vamp`. Keep its
 previous release directory in place.
 
-Install Blood 0.0.24 for [Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/blob/v0.0.23/compatibility.blood)
+Install Blood 0.0.24 for [Vamp CLI 0.0.24](https://github.com/VampiricHQ/cli/blob/v0.0.24/compatibility.blood)
 or Blood 0.0.30 for the [development build](#build-from-source).
 Then run the [project wizard](#create-an-independent-app) in a terminal.
 Vamp selects the installed compiler for Web builds, checks and tests.
@@ -116,7 +116,7 @@ It leaves your shell default unchanged and disables automatic installation.
 vamp new journal
 ```
 
-In **0.0.23**, press Enter four times or run `vamp new journal --yes`
+In **0.0.24**, press Enter four times or run `vamp new journal --yes`
 to create a static Hemocortex blog with Studio, daisyUI and
 [automatic enhancement](#create-an-independent-app). The first build
 needs access to the pinned Hemocortex packages.
@@ -383,7 +383,7 @@ separate permissions.
 
 ## Build from source
 
-To reproduce the published CLI, use the [v0.0.23 build instructions](https://github.com/VampiricHQ/cli/blob/v0.0.23/README.md#build-from-source) from that tag with [Web fd18283](https://github.com/VampiricHQ/web/tree/fd1828385a659fbab7a5ae2e9e20b72ad20a6363).
+To reproduce the published CLI, use the [v0.0.24 build instructions](https://github.com/VampiricHQ/cli/blob/v0.0.24/README.md#build-from-source) from that tag with [Web fd18283](https://github.com/VampiricHQ/web/tree/fd1828385a659fbab7a5ae2e9e20b72ad20a6363).
 
 The development build pairs Blood 0.0.30 with [Web 5b77288](https://github.com/VampiricHQ/web/tree/5b77288ab668d528b7d88feb64711e6b1223bfdc)
 and [vamp_image 0.0.7](https://github.com/VampiricHQ/vamp_image/tree/32e47f9978097df45434ccab5a16849ffda48d57).
@@ -670,17 +670,32 @@ Run `vamp docs toolkit`, `vamp docs testing` or `vamp docs debugging` for the
 offline guide. The CLI uses the app's Blood workspace and test providers for
 every run. No separate test package, Node installation or watcher is required.
 
-Vamp CLI 0.0.23 includes [49 extensions](https://vampiric.dev/ecosystem/). Use `vamp docs NAME` to inspect the purpose, dependency pin and required access for one package. For an older app, review `vamp web update --dry-run` before updating its paired runtime.
+Vamp CLI 0.0.24 includes [50 extensions](https://vampiric.dev/ecosystem/). Use `vamp docs NAME` to inspect the purpose, dependency pin and required access for one package. For an older app, review `vamp web update --dry-run` before updating its paired runtime.
+
+Use [page transitions](https://vampiric.dev/ecosystem/transitions/) in a static or server-rendered HTML app.
+
+```sh
+vamp docs transitions
+vamp add transitions --dry-run --json
+vamp add transitions
+```
+
+The command pins [vamp_transitions v0.0.1](https://github.com/VampiricHQ/vamp_transitions/tree/v0.0.1)
+and creates `app/pages/vamp_transitions.blood`. Add `${page_transitions()}`
+once after the charset declaration in the shared `<head>`. The installer leaves
+the layout alone. Keep ordinary links and test Back and reduced motion.
+For matching artwork, use the same `data-art-name` and detail path in
+`data-project-art` on the listing and detail pages.
 
 | Workflow | New names for `vamp add` |
 | --- | --- |
-| Publishing | `docs`, `theme`, `content`, `cms`, `feeds`, `search` |
+| Publishing | `transitions`, `docs`, `theme`, `content`, `cms`, `feeds`, `search` |
 | Teams | `signin`, `audit`, `presence`, `notifications`, `mail_ingress` |
 | Commerce and events | `billing`, `cart`, `recurrence`, `maps`, `reports` |
 | APIs and data | `openapi`, `graphql`, `webhooks`, `media`, `retrieval` |
 | Operations | `flags`, `analytics`, `redis`, `otel`, `job_dashboard` |
 
-The Docs, Theme and Job Dashboard starters need HTML. Linked sign-in uses the native Botan 3 library. Weekly schedules use system time zone data. When a package needs workspace grants, review the preview and commit `workspace.blood` with the manifest, lock and starter. The new starters leave routes, migrations and provider connections to the app.
+The Transitions, Docs, Theme and Job Dashboard starters need HTML. Linked sign-in uses the native Botan 3 library. Weekly schedules use system time zone data. When a package needs workspace grants, review the preview and commit `workspace.blood` with the manifest, lock and starter. The new starters leave routes, migrations and provider connections to the app.
 
 ```sh
 vamp dev
