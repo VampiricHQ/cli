@@ -63,7 +63,7 @@ priv fn execute_rollback(app: Project, path: str, version: u64, preview: bool) -
         if !task.work.state.migrations.contains("${migration_digits(number)}_${row.name}.blood") { fail invalid }
     }
     try {
-        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
+        provide { sql.sqlite.Open(path, .{}) } {
             if !live_index(task.spec)? { fail sql.Error.Usage }
         }
     } catch {

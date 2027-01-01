@@ -78,7 +78,7 @@ priv fn canvas_call(ctx: CanvasFixture, key: str, apply: str = "", error: str = 
 test "Canvas promotes only approved local snapshots and retries without a second release" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+              tls.Disabled, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let configured = std.sys.Env.var("VAMP_TEST_CANVAS_ORIGIN")
         if configured is .None { std.r#test.skip("Set VAMP_TEST_CANVAS_ORIGIN to a fresh disposable loopback Cloud editor") }
         let origin = configured ?? fail std.NotFound {}

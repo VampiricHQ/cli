@@ -29,7 +29,7 @@ priv fn cache_clear(app: str, environment: str, path: str) -> Reply
         return failure("cache clear", Diagnostic { code: "VAMP_DATABASE_MISSING", message: "Prepare the $environment database before clearing its cache." })
     }
     try {
-        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
+        provide { sql.sqlite.Open(path, .{}) } {
             let generation = advance_generation(app, environment)?
             success("cache clear", Data {
                 generation: .Some(generation), environment: environment.clone(),

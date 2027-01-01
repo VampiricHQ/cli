@@ -125,7 +125,9 @@ priv fn mixed_rehearsal_fixture(root: str)
 "#)?
     let _ = compiler_ok(root, ["pkg", "lock"])?
     std.sys.Fs.make_dir_all("$root/storage/databases")?
-    delivery_fixture("$root/storage/databases/development.sqlite3")?
+    provide { std.sys.Random.Live, sql.sqlite.Memory } {
+        delivery_fixture("$root/storage/databases/development.sqlite3")?
+    }
 }
 
 @timeout(ms: 1_500_000)

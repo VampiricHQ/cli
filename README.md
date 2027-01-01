@@ -382,52 +382,47 @@ separate permissions.
 
 To reproduce the published CLI, use the [v0.0.23 build instructions](https://github.com/VampiricHQ/cli/blob/v0.0.23/README.md#build-from-source) from that tag with [Web fd18283](https://github.com/VampiricHQ/web/tree/fd1828385a659fbab7a5ae2e9e20b72ad20a6363).
 
-For this development branch, use Blood 0.0.30 and [Web 9f316e7](https://github.com/VampiricHQ/web/tree/9f316e70356cde6f218caefdd712e5d6dfdcb222). The patch below sets the shared development version in the temporary copy. Start with the Web checkout next to this one or set WEB_ROOT.
+The development build pairs Blood 0.0.30 with [Web 5b77288](https://github.com/VampiricHQ/web/tree/5b77288ab668d528b7d88feb64711e6b1223bfdc)
+and [vamp_image 0.0.7](https://github.com/VampiricHQ/vamp_image/tree/32e47f9978097df45434ccab5a16849ffda48d57).
+Use Bash from the CLI checkout. The commands below export both commits into
+a temporary directory. Set `WEB_ROOT` and `IMAGE_ROOT` if your clones are
+elsewhere. Fetch the pinned commits first if either clone is behind.
 
 ```sh
 work=$(mktemp -d)
 export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
 export BLOOD_TOOLCHAIN=0.0.30
 web=${WEB_ROOT:-../vampiric-web}
-cp -R dev/framework dev/tools "$work/"
-for part in web server test client live journal journal_rules probes browser; do
-  cp -R "$web/framework/$part" "$work/framework/"
-done
-cp LICENSE "$work/"
+image=${IMAGE_ROOT:-../vamp_image}
+cp -R dev/framework dev/tools LICENSE "$work/"
+git -C "$web" archive 5b77288ab668d528b7d88feb64711e6b1223bfdc \
+  framework/{web,server,test,client,live,journal,journal_rules,probes,browser} | tar -xC "$work"
 git -C "$work" apply "$PWD/dev/web-version.patch"
-mkdir "$work/framework/vamp"
+mv "$work/framework/web/request_test.blood" "$work/framework/web/request_support.blood"
+mkdir -p "$work/framework/"{vamp,vamp_image,tmp/bin}
+git -C "$image" archive 32e47f9978097df45434ccab5a16849ffda48d57 \
+  ':(top,glob)*.blood' ':!workspace.blood' | tar -xC "$work/framework/vamp_image"
+git -C "$work/framework/vamp_image" apply "$PWD/dev/image-0.0.7.patch"
 cp -R *.blood docs generate templates README.md "$work/framework/vamp/"
 cd "$work/framework"
-mkdir -p tmp/bin
-blood build --frozen vamp.main -o tmp/bin/vamp
+blood pkg fetch
+blood build --dev --opt 0 --frozen vamp.main -o tmp/bin/vamp
 export VAMP_CLI="$PWD/tmp/bin/vamp"
 "$VAMP_CLI" --version
 "$VAMP_CLI" help version
 "$VAMP_CLI" commands --json
 ```
 
-Repeat the copy step after editing CLI or Web sources. Run the tests below in the same temporary workspace. The integration tests use `VAMP_CLI` to select your build.
+The temporary Web copy uses the CLI's development version and keeps shared
+request helpers available to targeted tests. The [image patch](dev/image-0.0.7.patch)
+converts the removed `std.bytes.Writer` calls to `Vec<u8>` for this build.
+The [two-compiler workflow](.github/workflows/blood-toolchains.yml) checks
+the same pins, the image tests and the unchanged workspace lock. For the
+older Web 0.0.19 adapter, use [the Blood 0.0.24 instructions](https://github.com/VampiricHQ/cli/blob/f614cd1dd33087f7433d50191a8de8a313db0172/README.md#build-from-source)
+with that CLI revision.
 
-For paired development checkouts, use the workspace and lock from
-`dev/framework` as above. To build the development CLI with **released
-Web 0.0.19**, use the tagged Web checkout and run these extra staging
-steps from the CLI checkout before entering `$work/framework`.
-
-```sh
-cp dev/toolchains/web-0.0.19/{workspace.blood,package.lock} "$work/framework/"
-cp dev/toolchains/web-0.0.19/vamp/*.blood "$work/framework/vamp/"
-```
-
-That release has different test packages and probes. Its [compatibility
-adapter](dev/toolchains/web-0.0.19/vamp/deployment.blood) refuses projects
-that require a deployment contract because the release cannot validate it.
-The [starter adapter](dev/toolchains/web-0.0.19/vamp/publication_runtime.blood)
-keeps ordinary job workers available and denies queue control operations,
-including retry. Use paired development sources for queue operators
-and deployment contracts. Keep each adapter with its matching runtime.
-The
-[two-compiler workflow](.github/workflows/blood-toolchains.yml) checks
-the adapter and verifies that fetching packages preserves the lock.
+After editing the CLI, refresh the temporary copy. Run the tests below in
+the same workspace. The integration tests use `VAMP_CLI` to select your build.
 
 To install the source build permanently, first build Studio in a
 matching [Hemocortex](https://github.com/VampiricHQ/hemocortex/tree/208215adce4bcfd723ba7fc504f4b29d1c88c4d9) checkout.

@@ -29,6 +29,7 @@ Lock {
       name: "crypto"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
+      ref: "refs/tags/v0.0.30"
       commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
       hash: "blake3:bb934588460e3c31e33b46d53c679eb2a00e62da28ca910b33445e5480ef4abb"
       path: "pkg/crypto"
@@ -306,16 +307,6 @@ Lock {
       hash: "blake3:e449bb65bc5698a077f9ae6671ec0efbc4ff528566b6e8032d6ec45e5248af39"
       deps: ["hc_client", "hemocortex", "sql"]
       caps: [.Clock, .Fs, .Net]
-    }
-    LockedDep {
-      name: "vamp_image"
-      url: "https://github.com/VampiricHQ/vamp_image.git"
-      version: "0.0.7"
-      ref: "refs/tags/v0.0.7"
-      commit: "32e47f9978097df45434ccab5a16849ffda48d57"
-      hash: "blake3:9cd3440e7540abb225f422e5fa67ba9d3fd925696b65c87fadcbb986a18cb71c"
-      deps: ["html", "image"]
-      caps: [.Fs, .Process]
     }
     LockedDep {
       name: "vamp_pagination"

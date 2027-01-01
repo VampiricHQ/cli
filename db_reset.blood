@@ -68,7 +68,7 @@ priv fn checkpoint_reset(path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.R
     let info = std.sys.Fs.lstat(path) ?? fail bad
     if info.kind != .File || info.nlink != 1 || info.len < 100 || std.sys.Fs.resolve(path)? != path { fail bad }
     try {
-        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
+        provide { sql.sqlite.Open(path, .{}) } {
             let _ = sql"SELECT COUNT(*) FROM sqlite_master".scalar<i64>()?
             if sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?.busy != 0 { fail sql.Error.Busy }
         }

@@ -16,7 +16,7 @@ priv fn schema_storage(path: str, replay: bool) -> vamp_web.SchemaSnapshot
         fail schema_error("Expected an existing database file", path)
     }
     try {
-        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
+        provide { sql.sqlite.Open(path, .{}) } {
             let catalog = sqlite_catalog(replay)?
             // Compact only our private replay before copying its pages to a fresh database.
             if replay {

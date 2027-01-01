@@ -33,8 +33,15 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: VampiricHQ/web
-          ref: 09eb73fde00912fca2d12e3a8c2dd7f008d08f1b # v0.0.19
+          ref: 5b77288ab668d528b7d88feb64711e6b1223bfdc # Blood 0.0.30
           path: web
+          persist-credentials: false
+      - name: Check out the pinned image library
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: VampiricHQ/vamp_image
+          ref: 32e47f9978097df45434ccab5a16849ffda48d57 # v0.0.7
+          path: image
           persist-credentials: false
 
       - name: Stage a private home and source workspace
@@ -46,16 +53,16 @@ jobs:
           echo "VAMP_TEST_BLOOD_STORE=$RUNNER_TEMP/home/.blood/toolchains" >> "$GITHUB_ENV"
           echo "VAMP_CLI=$RUNNER_TEMP/work/framework/tmp/bin/vamp" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/home/.blood/toolchains/v0.0.30" >> "$GITHUB_PATH"
-          cp -R dev/tools LICENSE "$RUNNER_TEMP/work/"
-          mkdir -p "$RUNNER_TEMP/work/framework"
-          cp -R dev/framework/{hc_schema,distribution,publication} "$RUNNER_TEMP/work/framework/"
-          # Use the release's probes and fixture API for these three suites.
-          cp dev/toolchains/web-0.0.19/{workspace.blood,package.lock} "$RUNNER_TEMP/work/framework/"
-          cp -R ../web/framework/{web,server,test,client,live,journal,journal_rules,probes,browser} "$RUNNER_TEMP/work/framework/"
-          cp dev/framework/test/{blood_install,blood_manager,setup}_smoke_tests.blood "$RUNNER_TEMP/work/framework/test/"
-          mkdir -p "$RUNNER_TEMP/work/framework/vamp" "$RUNNER_TEMP/work/framework/tmp/bin"
-          cp -R *.blood docs generate templates README.md "$RUNNER_TEMP/work/framework/vamp/"
-          cp dev/toolchains/web-0.0.19/vamp/*.blood "$RUNNER_TEMP/work/framework/vamp/"
+          work="$RUNNER_TEMP/work"
+          cp -R dev/framework dev/tools LICENSE "$work/"
+          cp -R ../web/framework/{web,server,test,client,live,journal,journal_rules,probes,browser} "$work/framework/"
+          git -C "$work" apply "$PWD/dev/web-version.patch"
+          # Match Vamp's vendoring rule for shared test helpers on Blood 0.0.30.
+          mv "$work/framework/web/request_test.blood" "$work/framework/web/request_support.blood"
+          mkdir -p "$work/framework/"{vamp,vamp_image,tmp/bin}
+          git -C ../image archive HEAD ':(top,glob)*.blood' ':!workspace.blood' | tar -xC "$work/framework/vamp_image"
+          git -C "$work/framework/vamp_image" apply "$PWD/dev/image-0.0.7.patch"
+          cp -R *.blood docs generate templates README.md "$work/framework/vamp/"
 
       - name: Verify both compiler releases
         working-directory: ${{ runner.temp }}
@@ -73,21 +80,24 @@ jobs:
         # A fresh store needs provenance receipts before Blood accepts --frozen.
         run: |
           blood pkg fetch
-          cmp package.lock "$GITHUB_WORKSPACE/cli/dev/toolchains/web-0.0.19/package.lock"
+          cmp package.lock "$GITHUB_WORKSPACE/cli/dev/framework/package.lock"
 
       - name: Build and test compiler selection, pins and project setup offline
         working-directory: ${{ runner.temp }}/work/framework
         env:
           BLOOD_OFFLINE: '1'
         run: |
-          blood build --dev --frozen vamp.main -o "$VAMP_CLI"
+          blood build --dev --opt 0 --frozen vamp.main -o "$VAMP_CLI"
           "$VAMP_CLI" --version
           blood test --frozen --engine native vamp/blood_manager_tests.blood vamp/blood_pin_tests.blood \
             vamp/tool_project_tests.blood vamp/project_setup_tests.blood vamp/setup_restore_tests.blood \
-            vamp/deployment_tests.blood vamp/publication_runtime_tests.blood
+            vamp/deployment_tests.blood vamp/publication_plan_tests.blood vamp_image \
+            vamp/canvas_release_tests.blood vamp/canvas_mcp_tests.blood vamp/cloud_follow_tests.blood
           # Blood exits successfully for a skipped test. Require both executions.
           blood test --frozen --engine native test/blood_manager_smoke_tests.blood test/setup_smoke_tests.blood | tee "$TMPDIR/offline.log"
           grep -F 'picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0' "$TMPDIR/offline.log"
+          blood test --frozen --engine native test/canvas_smoke_tests.blood test/cloud_follow_smoke_tests.blood | tee "$TMPDIR/cloud.log"
+          grep -F 'picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0' "$TMPDIR/cloud.log"
 
       - name: Exercise interrupted downloads, concurrent installs and online setup on manual runs
         if: github.event_name == 'workflow_dispatch'

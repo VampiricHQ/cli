@@ -25,7 +25,7 @@ priv fn follow_fixture(home: str, origin: str, token: str) needs { std.sys.Fs } 
     let app = "$home/garden"
     std.sys.Fs.make_dir_all("$app/tmp/vamp")?
     std.sys.Fs.make_dir_all("$home/config/vamp")?
-    std.sys.write_text("$app/workspace.blood", "Workspace {\n members: [\".\"]\n toolchain: \"0.0.24\"\n}\n")?
+    std.sys.write_text("$app/workspace.blood", "Workspace {\n members: [\".\"]\n toolchain: \"0.0.30\"\n}\n")?
     std.sys.write_text("$app/package.blood", "Package {\n name: \"garden\"\n version: \"0.1.0\"\n entry: \"garden.main\"\n}\n")?
     let lock = "Lock { deps: [] }\n"
     let digest = std.enc.hex_32(std.crypto.sha256(lock))

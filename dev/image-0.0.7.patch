@@ -1,0 +1,280 @@
+diff --git a/animation.blood b/animation.blood
+index 80eed78..424a45c 100644
+--- a/animation.blood
++++ b/animation.blood
+@@ -7,9 +7,9 @@ priv fn movie_u24(bytes: [u8], at: u64) -> u32 {
+     std.bytes.load_u16_le(bytes, at).to_u32() | (bytes[at + 2].to_u32() << 16)
+ }
+
+-priv fn write_u24(mut writer: std.bytes.Writer, value: u32) {
++priv fn write_u24(mut writer: Vec<u8>, value: u32) {
+     writer.push_u16_le((value & 65535).to_u16())
+-    writer.push_u8((value >> 16).to_u8())
++    writer.push((value >> 16).to_u8())
+ }
+
+ priv fn movie_chunk(bytes: [u8], at: u64, mut budget: u64) -> (str, u64, u64) fails { image.Error } {
+@@ -23,7 +23,7 @@ priv fn movie_chunk(bytes: [u8], at: u64, mut budget: u64) -> (str, u64, u64) fa
+     (kind, end, padded)
+ }
+
+-priv fn movie_header(mut out: std.bytes.Writer, w: u32, h: u32, flags: u8) {
++priv fn movie_header(mut out: Vec<u8>, w: u32, h: u32, flags: u8) {
+     out.push_bytes(b"RIFF\0\0\0\0WEBPVP8X")
+     out.push_u32_le(10)
+     out.push_u32_le(flags.to_u32())
+@@ -49,7 +49,7 @@ priv fn movie_decode(chunks: [u8], rect: MovieRect, mut budget: u64) -> image.Im
+         at = next
+     }
+     if end == 0 { fail .Malformed }
+-    let file = std.bytes.Writer.with_capacity(end + 30)
++    let file = Vec.with_capacity<u8>(end + 30)
+     if alpha { movie_header(mut file, rect.w, rect.h, 16) }
+     else { file.push_bytes(b"RIFF\0\0\0\0WEBP") }
+     file.push_bytes(chunks[0..end])
+@@ -101,21 +101,21 @@ priv fn movie_paint(mut canvas: image.Image, rect: MovieRect, frame: image.Image
+     }
+ }
+
+-priv fn movie_frame(mut out: std.bytes.Writer, canvas: image.Image, width: u32, height: u32,
++priv fn movie_frame(mut out: Vec<u8>, canvas: image.Image, width: u32, height: u32,
+                     direction: u8, duration: u32, limit: u64) fails { image.Error } {
+     let scaled = image.resize_with_cap(canvas, width, height, PIXELS)?
+     let displayed = if direction == 1 { move scaled } else { orient(scaled, direction)? }
+     let encoded = image.webp_encode(displayed)?
+     if out.len() + 24 + encoded.len() - 12 > limit { fail .Unsupported }
+     // The Blood encoder writes one VP8L chunk. Bit 28 in the VP8L header marks alpha.
+-    if (encoded[24] & 16) != 0 { out.put_u8(20, 0x12) }
++    if (encoded[24] & 16) != 0 { out[20] = 0x12 }
+     out.push_bytes(b"ANMF")
+     out.push_u32_le((encoded.len() + 4).to_u32())
+     out.push_bytes(b"\0\0\0\0\0\0")
+     write_u24(mut out, displayed.w - 1)
+     write_u24(mut out, displayed.h - 1)
+     write_u24(mut out, duration)
+-    out.push_u8(2) // Replace the whole canvas. The original disposal is already composited.
++    out.push(2) // Replace the whole canvas. The original disposal is already composited.
+     out.push_bytes(encoded[12..encoded.len()])
+ }
+
+@@ -134,7 +134,7 @@ pub fn resize_animation(bytes: [u8], side: u32, direction: u8, output_limit: u64
+     if pixels > PIXELS { fail .PixelLimit { w, h } }
+     let canvas = image.Image { w, h, pixels: [] }
+     canvas.pixels.resize_u8(pixels * 4, 0)
+-    let out = std.bytes.Writer.new()
++    let out = Vec.new<u8>()
+     let longest = if w > h { w } else { h }
+     let target = if longest > side { side } else { longest }
+     let dx = (w.to_u64() * target.to_u64() / longest.to_u64()).to_u32()
+@@ -172,5 +172,5 @@ pub fn resize_animation(bytes: [u8], side: u32, direction: u8, output_limit: u64
+     if frames == 0 { fail .Malformed }
+     let size = out.len() - 8
+     out.put_u32_le(4, size.to_u32())
+-    out.into_vec()
++    out
+ }
+diff --git a/animation_tests.blood b/animation_tests.blood
+index 1143ed1..2c7c769 100644
+--- a/animation_tests.blood
++++ b/animation_tests.blood
+@@ -1,8 +1,8 @@
+ namespace vamp_image
+
+ // 4 x 2 canvas, transparent black background and three loops.
+-priv fn test_movie() -> std.bytes.Writer {
+-    let w = std.bytes.Writer.new()
++priv fn test_movie() -> Vec<u8> {
++    let w = Vec.new<u8>()
+     w.push_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8X")
+     w.push_u32_le(10)
+     w.push_u32_le(0x12)
+@@ -13,17 +13,17 @@ priv fn test_movie() -> std.bytes.Writer {
+     w
+ }
+
+-priv fn test_frame(mut w: std.bytes.Writer, x: u8, color: [u8], delay: u8, flags: u8) fails { image.Error } {
++priv fn test_frame(mut w: Vec<u8>, x: u8, color: [u8], delay: u8, flags: u8) fails { image.Error } {
+     let pixels: Vec<u8> = []
+     for _ in 0..4u64 { for channel in color { pixels.push(channel) } }
+     let still = image.webp_encode(image.Image { w: 2, h: 2, pixels })?
+     w.push_bytes(b"ANMF")
+     w.push_u32_le(16 + (still.len() - 12).to_u32())
+-    w.push_u8(x)
++    w.push(x)
+     w.push_bytes(b"\0\0\0\0\0\x01\0\0\x01\0\0")
+-    w.push_u8(delay)
++    w.push(delay)
+     w.push_u16_le(0)
+-    w.push_u8(flags)
++    w.push(flags)
+     w.push_bytes(still[12..still.len()])
+     let length = w.len() - 8
+     w.put_u32_le(4, length.to_u32())
+@@ -38,7 +38,7 @@ priv fn movie_frames(data: [u8], delays: [u32]) -> Vec<image.Image> fails { imag
+         if !std.bytes.eq(data[at..at + 4], b"ANMF") || duration != delay || data[at + 23] != 2 { fail .Malformed }
+         let size = std.bytes.load_u32_le(data, at + 4)
+         let end = at + 8 + size.to_u64()
+-        let still = std.bytes.Writer.new()
++        let still = Vec.new<u8>()
+         still.push_bytes(b"RIFF")
+         still.push_u32_le(size - 12)
+         still.push_bytes(b"WEBP")
+@@ -69,7 +69,7 @@ test "WebP subframes blend and dispose before resizing, preserving durations, al
+     assert portrait[0].w == 1 && portrait[0].h == 2
+ }
+
+-priv fn add_test_frames(mut movie: std.bytes.Writer) fails { image.Error } {
++priv fn add_test_frames(mut movie: Vec<u8>) fails { image.Error } {
+     test_frame(mut movie, 0, [255, 0, 0, 255], 15, 2)?
+     test_frame(mut movie, 0, [0, 0, 255, 128], 80, 1)?
+     test_frame(mut movie, 1, [0, 255, 0, 255], 60, 2)?
+@@ -110,7 +110,7 @@ test "server presets bake EXIF into every composited WebP frame exactly once" {
+     movie.push_bytes(tiff)
+     let size = movie.len() - 8
+     movie.put_u32_le(4, size.to_u32())
+-    movie.put_u8(20, 0x1a)
++    movie[20] = 0x1a
+     for preset in ["thumbnail", "preview"] {
+         let output = resize(movie.view_of(), preset)?
+         assert animated_webp(output) && orientation(output) == 1
+diff --git a/avif_tests.blood b/avif_tests.blood
+index 57832aa..bf5bb10 100644
+--- a/avif_tests.blood
++++ b/avif_tests.blood
+@@ -12,7 +12,7 @@ test "AVIF worker refuses sequences, truncated boxes, other brands and movie tra
+     input[11] = 's'
+     assert !still_avif(input)
+     input[11] = 'f'
+-    let movie = std.bytes.Writer.new()
++    let movie = Vec.new<u8>()
+     movie.push_bytes(input)
+     movie.push_bytes(b"\0\0\0\x08moov")
+     assert !still_avif(movie.view_of())
+diff --git a/exif.blood b/exif.blood
+index a33e6f6..b2bfe96 100644
+--- a/exif.blood
++++ b/exif.blood
+@@ -101,7 +101,7 @@ pub fn orient(source: image.Image, direction: u8) -> image.Image fails { image.E
+     let height = source.h.to_u64()
+     let w = if direction >= 5 { height } else { width }
+     let h = if direction >= 5 { width } else { height }
+-    let out = std.bytes.Writer.with_capacity(size)
++    let out = Vec.with_capacity<u8>(size)
+     for y in 0..h {
+         for x in 0..w {
+             let (sx, sy) = match direction {
+@@ -116,5 +116,5 @@ pub fn orient(source: image.Image, direction: u8) -> image.Image fails { image.E
+             out.push_u32_le(std.bytes.load_u32_le(source.pixels, (sy * width + sx) * 4))
+         }
+     }
+-    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: out.into_vec() }
++    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: out }
+ }
+diff --git a/exif_tests.blood b/exif_tests.blood
+index 5cd2738..129b2db 100644
+--- a/exif_tests.blood
++++ b/exif_tests.blood
+@@ -35,13 +35,13 @@ test "EXIF maps all eight orientations including transposed mirrors" {
+ }
+
+ priv fn exif_jpeg(tiff: [u8]) -> Vec<u8> {
+-    let encoded = std.bytes.Writer.new()
++    let encoded = Vec.new<u8>()
+     // First APP1 carries unrelated bytes. Only the next APP1 is EXIF.
+     encoded.push_bytes(b"\xff\xd8\xff\xe1\0\x05xmp\xff\xe1")
+     encoded.push_u16_be((tiff.len() + 8).to_u16())
+     encoded.push_bytes(b"Exif\0\0")
+     encoded.push_bytes(tiff)
+-    encoded.into_vec()
++    encoded
+ }
+
+ test "read main TIFF directory in both byte orders and ignore malformed metadata" {
+@@ -62,7 +62,7 @@ test "read main TIFF directory in both byte orders and ignore malformed metadata
+ test "WebP EXIF handles padded chunks and both TIFF prefixes" {
+     let tiff = std.enc.hex_decode_vec("49492a0008000000010012010300010000000700000000000000")?
+     for prefix in [false, true] {
+-        let encoded = std.bytes.Writer.new()
++        let encoded = Vec.new<u8>()
+         encoded.push_bytes(b"RIFF")
+         let size = if prefix { 32u32 } else { 26u32 }
+         encoded.push_u32_le(22 + size)
+@@ -70,7 +70,7 @@ test "WebP EXIF handles padded chunks and both TIFF prefixes" {
+         encoded.push_u32_le(size)
+         if prefix { encoded.push_bytes(b"Exif\0\0") }
+         encoded.push_bytes(tiff)
+-        let data = encoded.into_vec()
++        let data = encoded
+         assert orientation(data) == 7
+         for n in 0..data.len() { assert orientation(data[0..n]) == 1 }
+         data[16] = 0xff
+@@ -80,12 +80,12 @@ test "WebP EXIF handles padded chunks and both TIFF prefixes" {
+
+ test "PNG eXIf must have matching chunk CRC" {
+     let chunk = std.enc.hex_decode_vec("655849664d4d002a00000008000101120003000000010005000000000000")?
+-    let encoded = std.bytes.Writer.new()
++    let encoded = Vec.new<u8>()
+     encoded.push_bytes(b"\x89PNG\r\n\x1a\n")
+     encoded.push_u32_be(26)
+     encoded.push_bytes(chunk)
+     encoded.push_u32_be(std.hash.crc32(chunk))
+-    let data = encoded.into_vec()
++    let data = encoded
+     assert orientation(data) == 5
+     for n in 0..data.len() { assert orientation(data[0..n]) == 1 }
+     data[16] = 0xff
+@@ -96,12 +96,12 @@ test "resizing applies EXIF once to JPEG PNG and WebP pixels even when they alre
+     let source = exif_grid([1, 2, 3, 4, 5, 6], 3, 2)
+     let tiff = std.enc.hex_decode_vec("49492a0008000000010012010300010000000600000000000000")?
+     let jpg = image.jpeg_encode(source, 90)?
+-    let jpeg = std.bytes.Writer.new()
++    let jpeg = Vec.new<u8>()
+     jpeg.push_bytes(exif_jpeg(tiff))
+     jpeg.push_bytes(jpg[2..jpg.len()])
+
+     let png = image.png_encode(source)?
+-    let with_png = std.bytes.Writer.new()
++    let with_png = Vec.new<u8>()
+     with_png.push_bytes(png[0..33])
+     with_png.push_u32_be(tiff.len().to_u32())
+     with_png.push_bytes(b"eXIf")
+@@ -110,7 +110,7 @@ test "resizing applies EXIF once to JPEG PNG and WebP pixels even when they alre
+     with_png.push_bytes(png[33..png.len()])
+
+     let webp = image.webp_encode(source)?
+-    let extended = std.bytes.Writer.new()
++    let extended = Vec.new<u8>()
+     extended.push_bytes(b"RIFF")
+     extended.push_u32_le((webp.len() - 8 + 18 + 8 + tiff.len()).to_u32())
+     extended.push_bytes(b"WEBPVP8X")
+@@ -121,7 +121,7 @@ test "resizing applies EXIF once to JPEG PNG and WebP pixels even when they alre
+     extended.push_bytes(b"EXIF")
+     extended.push_u32_le(tiff.len().to_u32())
+     extended.push_bytes(tiff)
+-    for bytes in [jpeg.into_vec(), with_png.into_vec(), extended.into_vec()] {
++    for bytes in [jpeg, with_png, extended] {
+         assert orientation(bytes) == 6
+         let result = resize(bytes, "preview")?
+         assert orientation(result) == 1
+diff --git a/processor_tests.blood b/processor_tests.blood
+index cf6213b..b7591d0 100644
+--- a/processor_tests.blood
++++ b/processor_tests.blood
+@@ -70,7 +70,7 @@ test "unknown presets, unsupported images, malformed data and excessive input ar
+
+ test "animated WebP cannot be silently reduced to its first frame" {
+     let still = image.webp_encode(sample(1, 1))?
+-    let file = std.bytes.Writer.new()
++    let file = Vec.new<u8>()
+     file.push_bytes(b"RIFF")
+     file.push_u32_le(0)
+     file.push_bytes(b"WEBPVP8X")
+@@ -84,7 +84,7 @@ test "animated WebP cannot be silently reduced to its first frame" {
+     file.push_bytes(still[12..still.len()])
+     let size = file.len() - 8
+     file.put_u32_le(4, size.to_u32())
+-    let animation = file.into_vec()
++    let animation = file
+     assert image.inspect(animation, .{})?.format == .Webp
+     let output = resize(animation, "preview")?
+     assert animated_webp(output) && std.bytes.eq(output[44..48], b"ANMF")
