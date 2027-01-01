@@ -31,16 +31,16 @@ The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.s
 
 ### Manual installation
 
-Download [Vamp CLI 0.0.18 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.18/vamp-0.0.18-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.18/SHA256SUMS)
+Download [Vamp CLI 0.0.19 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.19/vamp-0.0.19-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.19/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.18 &&
-  tar -xf vamp-0.0.18-linux-x64.tar -C vamp-0.0.18 &&
-  ./vamp-0.0.18/bin/vamp install
+  mkdir vamp-0.0.19 &&
+  tar -xf vamp-0.0.19-linux-x64.tar -C vamp-0.0.19 &&
+  ./vamp-0.0.19/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Hemocortex Studio and the matching
@@ -92,12 +92,10 @@ Vamp forwards this exact version to Blood commands, including `vamp check`,
 vamp new journal
 ```
 
-The published 0.0.18 installer defaults to a static Hemocortex blog with
-Studio, Blood WebAssembly and daisyUI. Choose **HTML and CSS** to skip the
-[browser toolchain](#package-the-blood-client). Both need access to the
-pinned Hemocortex packages.
-
-In the **0.0.19 source build**, four Enters pick [automatic enhancement](#create-an-independent-app).
+In **0.0.19**, press Enter four times or run `vamp new journal --yes`
+to create a static Hemocortex blog with Studio, daisyUI and
+[automatic enhancement](#create-an-independent-app). The first build
+needs access to the pinned Hemocortex packages.
 The blog loads one small script on the archive and none on home or article
 pages. No Wasm tools are needed until you add a Blood island.
 
@@ -107,7 +105,7 @@ Explore the plans with `vamp blood` and `vamp cloud`. Blood version management, 
 
 ## Build from source
 
-Use Blood 0.0.24 and matching 0.0.19 sources from [VampiricHQ/cli](https://github.com/VampiricHQ/cli) and [VampiricHQ/web](https://github.com/VampiricHQ/web). To reproduce the published 0.0.18 installer, check out `v0.0.18` in both repositories. Start in the CLI checkout with the Web checkout next to it as `../vampiric-web`, or set `WEB_ROOT` to its path. The CLI supplies its own workspace manifest, lockfile, [release tools](dev/tools/package_cli/README.md) and source.
+Use Blood 0.0.24 and matching 0.0.19 sources from [VampiricHQ/cli](https://github.com/VampiricHQ/cli) and [VampiricHQ/web](https://github.com/VampiricHQ/web). To reproduce the 0.0.19 release, check out `v0.0.19` in both repositories. Start in the CLI checkout with the Web checkout next to it as `../vampiric-web`, or set `WEB_ROOT` to its path. The CLI supplies its own workspace manifest, lockfile, [release tools](dev/tools/package_cli/README.md) and source.
 
 ```sh
 work=$(mktemp -d)
@@ -453,7 +451,7 @@ it opens or creates `storage/databases/development.hcx`. This leaves SQLite and 
 default provider unchanged. Relative paths start at the nearest directory
 with `package.blood`, or at the current directory outside a Blood project.
 
-With Vamp CLI 0.0.18 and its bundled `hc_studio`, run
+With Vamp CLI 0.0.19 and its bundled `hc_studio`, run
 `vamp db studio --backend` to manage tables, permissions, API clients and
 app users in a separate local database. The data API uses
 `tmp/backend.hcx` by default, including in generated examples. This keeps
@@ -535,7 +533,7 @@ both processes. All data lives in disposable directories.
 
 #### Generate one of the three database examples
 
-Vamp CLI 0.0.18 installs the Web 0.0.18 examples with fingerprinted
+Vamp CLI 0.0.19 installs the Web 0.0.19 examples with fingerprinted
 stylesheets and optional gzip delivery.
 Use Blood 0.0.24, GitHub access, `curl` and `tar`.
 Previewing the files works offline. Installing downloads
@@ -579,7 +577,7 @@ and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
 #### Install a starter into an existing app
 
 The experimental [Hemocortex adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
-uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.18.
+uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.19.
 
 ```sh
 vamp docs hemocortex
@@ -782,8 +780,8 @@ Each registered resource gets a local stream. The native `post_stream()` client 
 
 For an optional local Chromium session, set `VAMP_DEV_SESSION` to your
 ChromeDriver session URL on `http://127.0.0.1` and use a fixed HTTP port.
-For registered Wasm components also set `VAMP_BLOOD_WEB` to the pinned
-host checkout. Run `vamp dev --port 3000` and navigate that session to
+The CLI bundles the pinned Blood Web host for Wasm components.
+Run `vamp dev --port 3000` and navigate that session to
 `http://127.0.0.1:3000/`. Only this exact page is eligible. The server
 still restarts. After readiness the CLI can swap the stylesheet or
 replace one immediate GET filter rendered with key `public_filter_v1`.
@@ -1051,7 +1049,7 @@ change. The generator leaves edited files in place.
 
 ## Create an independent app
 
-These choices describe the 0.0.19 source build. Run `vamp new journal`
+These choices describe Vamp CLI 0.0.19. Run `vamp new journal`
 in a terminal. Press Enter to accept the first
 choice at each step or type a number. JSON API asks for a database and
 skips the two browser questions.

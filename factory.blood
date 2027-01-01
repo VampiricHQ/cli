@@ -3,7 +3,7 @@ namespace vamp
 // The sorted vendor sources and package.lock from a clean publication
 // generated with this release. Recompute with the factory release test
 // after changing the runtime or pinned dependencies. Never consult new.json.
-priv const FACTORY_RUNTIME: str = "0d821c3053f7b5c4a640479a2d91198a755938a349350cde55f64fd739ab6631"
+priv const FACTORY_RUNTIME: str = "2fee9c8785db241f9af2f5a33831e87e43b0045ecf6fcddd27655d7bd22a64c4"
 
 priv fn factory_runtime_matches(key: str) -> bool {
     key == FACTORY_RUNTIME
