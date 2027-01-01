@@ -309,7 +309,8 @@ For a rendered Canvas site, [check the export offline](docs/cloud-operations.md#
 with `vamp cloud canvas --assets dist`.
 To [review and publish a site revision in the local editor](docs/cloud-operations.md#publish-a-canvas-revision-locally),
 use `vamp cloud canvas review` and `vamp cloud canvas publish` with the
-site's publisher key. Cloud selects the approved public CMS content.
+site's publisher key. The Voxel Sites editor selects the approved public
+CMS content. The command names also work with compatible older editors.
 
 Development builds can check an app's private `config/deployment.json`
 before packaging. Serialize the current Web route plan with

@@ -80,7 +80,7 @@ test "Canvas promotes only approved local snapshots and retries without a second
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               tls.Disabled, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let configured = std.sys.Env.var("VAMP_TEST_CANVAS_ORIGIN")
-        if configured is .None { std.r#test.skip("Set VAMP_TEST_CANVAS_ORIGIN to a fresh disposable loopback Cloud editor") }
+        if configured is .None { std.r#test.skip("Set VAMP_TEST_CANVAS_ORIGIN to a fresh disposable loopback site editor") }
         let origin = configured ?? fail std.NotFound {}
         let port = cloud_test_port(origin) ?? fail std.NotFound {}
         let temp = std.r#test.TempDir.new()?

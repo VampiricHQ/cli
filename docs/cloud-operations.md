@@ -62,7 +62,7 @@ the private marker file (1–32 markers, up to 4 KiB total). The check looks
 for exact, case-sensitive matches in public paths and UTF-8 HTML, CSS, SVG,
 XML, JSON and text files. It never prints markers or page contents.
 Encoded variants, images and other binary content require manual review.
-Only Cloud can verify CMS permissions, revision freshness and approval.
+The Voxel Sites editor verifies CMS permissions, revision freshness and approval.
 
 The total budget includes HTML and assets. The maximum is 200 MiB across
 25,000 files and 2,048 directories. Inspected text files are limited to
@@ -72,9 +72,11 @@ exits 1. Invalid command options exit 2. Neither command uploads the site.
 
 ## Publish a Canvas revision locally
 
-Use a development build of Vamp and a **trusted loopback Cloud editor**
-with site MCP support. This changes the site's local release. It doesn't
-upload a directory, write a CMS draft or switch a public domain.
+Use a development build of Vamp and a **trusted loopback Voxel Sites editor**
+with site MCP support. [Voxel Sites](https://voxelsites.com/) owns Canvas,
+Site and Site + CMS. The `vamp cloud canvas` command names are retained
+for existing scripts and compatible local editors. Applying a review
+changes the site's local release.
 
 1. In the editor, open the site's **Settings → MCP agents**. Create an
    **Edit and publish** grant for that site. Supply the key privately as
@@ -89,7 +91,7 @@ upload a directory, write a CMS draft or switch a public domain.
    ```
 
 3. Inspect `data.canvas_release`. Check `origin`, `project`, design
-   `revision`, snapshot `digest` and destination `generation`. Cloud builds
+   `revision`, snapshot `digest` and destination `generation`. The editor builds
    the snapshot from the design and the CMS content visible for release.
    Its digest differs from the offline file inventory. The review records
    an audit entry and leaves the destination unchanged.
@@ -106,7 +108,7 @@ is the one reviewed before publication. Revoke the grant when finished.
 
 ### Handle a changed candidate or a lost response
 
-Vamp checks the candidate again. Cloud checks the grant, revision,
+Vamp checks the candidate again. The editor checks the grant, revision,
 rendered content and destination during publication. A change to a
 published article can invalidate the approval even when the design
 revision stays the same. Review the new content before approving it.
@@ -118,12 +120,12 @@ revision stays the same. Review the new content before approving it.
 | `VAMP_CANVAS_UNCONFIRMED` | Check Releases first. A missing acknowledgement can follow a successful publication. Retry the exact command with the original approval only if needed. |
 
 Vamp never automatically repeats a write. On an explicit retry it sends
-the original generation. Cloud can confirm an identical active release
+the original generation. The editor can confirm an identical active release
 without switching twice. A different release requires fresh approval.
 
 ### Repeat the editor test
 
-Start a fresh disposable loopback editor with the sample site, its
+Start a fresh disposable Voxel Sites editor on numeric loopback with the sample site, its
 linked CMS and no owner account. The test creates a fictional owner
 and site grants, edits content and publishes two **local** releases.
 Use a new journal for every run. Never point this test at a real project.

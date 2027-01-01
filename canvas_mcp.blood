@@ -4,7 +4,7 @@ priv const CANVAS_PROTOCOL: str = "2025-11-25"
 
 priv fn canvas_rpc_denied() -> Diagnostic {
     Diagnostic { code: "VAMP_CANVAS_DENIED",
-        message: "Check the local site ID and its Edit and publish grant in Cloud Settings." }
+        message: "Check the local site ID and its Edit and publish grant in the site editor." }
 }
 
 priv fn canvas_rpc_invalid(publishing: bool = false) -> Diagnostic {
@@ -31,7 +31,7 @@ priv fn canvas_post(url: str, key: str, id: u64, body: str, publishing: bool = f
         .Err(.Response { .. }) => fail invalid,
         .Err(_) => {
             if publishing { fail invalid }
-            fail Diagnostic { code: "VAMP_CANVAS_CONNECT", message: "Could not reach the local Cloud editor." }
+            fail Diagnostic { code: "VAMP_CANVAS_CONNECT", message: "Could not reach the local site editor." }
         },
     }
     if response.status == 401 || response.status == 403 || response.status == 404 { fail canvas_rpc_denied() }

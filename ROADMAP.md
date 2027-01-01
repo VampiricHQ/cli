@@ -112,9 +112,15 @@ The community trial also passed with an author's example package beside the publ
 - [x] **[Plan and verify a deployment](docs/cloud-operations.md).** Select a package, inspect assets or the server start command, declare storage and check readiness. `vamp cloud verify` checks an export or builds and probes a local stateless service.
 - [x] **[Follow a local release](docs/cloud-operations.md#follow-a-local-cloud-check).** Wait for an exact check with `vamp cloud status --release ID --wait`, follow changes with `vamp logs --tail` and recover a verified edition with `vamp rollback --rehearse`. The editor owns the queue and can finish checks after Vamp exits.
 - [x] **[Operate a private managed project](docs/cloud-operations.md#operate-a-managed-project).** Verify account access, bind a project and environment, inspect readiness and logs, deploy a pinned preview, promote it to staging and production, roll back and remove the preview.
-- [ ] **Complete hosted acceptance.** Repeat on an approved hosted project with a fresh source build and externally reachable HTTPS. Confirm DNS ownership, certificate readiness, traffic during failure and final cleanup. See the [service checks](#in-development--vampiric-cloud).
+- [ ] **Deploy from source.** Build a fresh commit from an approved repository and pin the resulting artifact to a managed release. Exercise the workflow separately for Blood Web and Vampiric Web with each project's own toolchain and lockfile.
+- [ ] **Complete hosted acceptance.** Promote a source-built release through an approved hosted project with externally reachable HTTPS. Confirm DNS ownership, certificate readiness, traffic during failure, rollback and final cleanup. See the [service checks](#in-development--vampiric-cloud).
+
+**Voxel Sites compatibility** remains part of the end-to-end developer workflow. The `vamp cloud canvas` commands use the site editor's MCP interface and publisher grants.
+
+**Verified on Linux x64 · 2027-01-01** — The development CLI built with Blood 0.0.30 passed 14 Canvas checks against the Voxel Sites editor at `bce7794`, built with its Blood 0.0.24 pin. The [executable test](dev/framework/test/canvas_release_smoke_tests.blood) published two local releases, rejected stale approvals and revoked grants, preserved the first snapshot and confirmed that retrying an approval did not create another release.
+
 - [x] **[Review a rendered Canvas export](docs/cloud-operations.md#review-a-canvas-export).** Check the `static-v1` inventory against reviewed bytes, enforce a size budget, check links and redirects, and reject known draft markers. Preview the files with [the static server](STATIC.md).
-- [x] **[Authorize and publish a Canvas revision](docs/cloud-operations.md#publish-a-canvas-revision-locally).** Use `vamp cloud canvas review` and `vamp cloud canvas publish` with a site publisher grant. Cloud verifies project access, design revision, public CMS content and the reviewed destination. Visual editing stays in Canvas. Publication targets the local editor.
+- [x] **[Authorize and publish a Canvas revision](docs/cloud-operations.md#publish-a-canvas-revision-locally).** Use `vamp cloud canvas review` and `vamp cloud canvas publish` with a site publisher grant. The Voxel Sites editor verifies project access, design revision, public CMS content and the reviewed destination. Visual editing stays in Canvas. Publication targets the local editor.
 
 **Verified locally on Linux x64 · 2027-01-01** — A real Blood Web static export and HTTP service passed. A SQLite service was refused. The [workspace test](dev/framework/test/deploy_workload_smoke_tests.blood) checked readiness and shutdown. The [editor rehearsal](dev/framework/test/cloud_smoke_tests.blood) used a release ID across processes.
 
@@ -418,7 +424,7 @@ Use the [Supabase product areas](https://supabase.com/docs) as a checklist for f
 
 ## In development · Vampiric Cloud
 
-Canvas uses the editor's site MCP tools. The [local account and project tests](dev/framework/test/cloud_smoke_tests.blood) use a separate disposable editor. The private managed listener adds owner-only status, durable events, release and process control, promotion, cleanup and domain evidence. [Run the managed workflow](docs/cloud-operations.md#operate-a-managed-project) with the matching development builds.
+The [local account and project tests](dev/framework/test/cloud_smoke_tests.blood) use a separate disposable editor. The private managed listener adds owner-only status, durable events, release and process control, promotion, cleanup and domain evidence. [Run the managed workflow](docs/cloud-operations.md#operate-a-managed-project) with the matching development builds.
 
 **Canvas compatibility · 2027-01-01** — Vamp [`097375e`](https://github.com/VampiricHQ/cli/commit/097375ee5184907f5e07e191ad4397c6ceb4354f), built with Blood 0.0.24 and Web 0.0.21, passed the [two-release test](docs/cloud-operations.md#repeat-the-editor-test) on fresh Cloud editors built with Blood 0.0.24 and 0.0.30. Each run verified the local site URLs and the previous snapshot after publication. All 39 focused CLI tests, three executable checks and seven guide checks passed. Lint reported no findings.
 

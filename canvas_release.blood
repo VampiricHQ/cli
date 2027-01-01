@@ -34,14 +34,14 @@ priv fn canvas_release_commands() -> Vec<Command> {
         .{ handler: .CanvasRelease, info: .{
             path: "cloud canvas review",
             usage: "vamp cloud canvas review --origin URL --project ID",
-            description: "Ask the local Cloud editor to review a site snapshot with its approved public CMS content. Requires a site publisher key in VAMP_CANVAS_KEY.",
+            description: "Ask the local site editor to review a site snapshot with its approved public CMS content. Requires a site publisher key in VAMP_CANVAS_KEY.",
             arguments: ["--origin URL", "--project ID"],
             examples: ["vamp cloud canvas review --origin http://127.0.0.1:4181 --project 1 --json"],
         } },
         .{ handler: .CanvasRelease, info: .{
             path: "cloud canvas publish", mutating: true,
             usage: "vamp cloud canvas publish --origin URL --project ID --apply SHA256",
-            description: "Publish the exact reviewed snapshot to the local Cloud editor with the same VAMP_CANVAS_KEY. No public deployment.",
+            description: "Publish the exact reviewed snapshot to the local site editor with the same VAMP_CANVAS_KEY. No public deployment.",
             arguments: ["--origin URL", "--project ID", "--apply SHA256"],
             examples: ["vamp cloud canvas publish --origin http://127.0.0.1:4181 --project 1 --apply SHA256"],
         } },
@@ -79,7 +79,7 @@ priv fn parse_canvas_release(name: str, args: Vec<str>) -> Action {
 }
 
 priv fn canvas_candidate(raw: str, key: str) -> CanvasCandidate fails { Diagnostic } {
-    let invalid = Diagnostic { code: "VAMP_CANVAS_RESPONSE", message: "Cloud did not return a valid Canvas release candidate." }
+    let invalid = Diagnostic { code: "VAMP_CANVAS_RESPONSE", message: "The site editor did not return a valid Canvas release candidate." }
     let candidate = std.json.decode<CanvasCandidate>(raw) ?? fail invalid
     if candidate.revision == 0 || candidate.revision > 9_223_372_036_854_775_807 ||
         candidate.generation > 9_223_372_036_854_775_807 || !schema_hex(candidate.digest) || candidate.digest == key {
@@ -98,7 +98,7 @@ priv fn canvas_approval(request: CanvasReleaseRequest, key: str, candidate: Canv
 
 priv fn canvas_approved(request: CanvasReleaseRequest, key: str, current: CanvasCandidate) -> CanvasCandidate fails { Diagnostic } {
     if request.apply == canvas_approval(request, key, current) { return current.clone() }
-    // Lost acknowledgement. Only Cloud can confirm the same snapshot is
+    // Lost acknowledgement. Only the editor can confirm the same snapshot is
     // already active. Resubmit the original generation, never advance it.
     if current.generation > 0 {
         let prior = current.clone()
@@ -110,7 +110,7 @@ priv fn canvas_approved(request: CanvasReleaseRequest, key: str, current: Canvas
 }
 
 priv fn canvas_receipt(raw: str, candidate: CanvasCandidate) -> u64 fails { Diagnostic } {
-    let uncertain = Diagnostic { code: "VAMP_CANVAS_UNCONFIRMED", message: "Cloud did not confirm the reviewed revision. Check Releases in the editor before retrying the same approval." }
+    let uncertain = Diagnostic { code: "VAMP_CANVAS_UNCONFIRMED", message: "The site editor did not confirm the reviewed revision. Check Releases in the editor before retrying the same approval." }
     let receipt = std.json.decode<CanvasReceipt>(raw) ?? fail uncertain
     if receipt.revision != candidate.revision || receipt.release == 0 || receipt.release > 9_223_372_036_854_775_807 {
         fail uncertain
@@ -122,7 +122,7 @@ priv fn canvas_site_release(request: CanvasReleaseRequest) -> CanvasReleaseRepor
     needs { std.sys.Env, http.Client } fails { Diagnostic } {
     let key = std.sys.Env.var("VAMP_CANVAS_KEY") ?? ""
     if !schema_hex(key) {
-        fail Diagnostic { code: "VAMP_CANVAS_KEY", message: "Set VAMP_CANVAS_KEY to the site's Edit and publish key from Cloud Settings." }
+        fail Diagnostic { code: "VAMP_CANVAS_KEY", message: "Set VAMP_CANVAS_KEY to the site's Edit and publish key from the site editor." }
     }
     let raw = canvas_rpc(request.origin, request.project, key, "review_release", "{}")?
     let candidate = canvas_candidate(raw, key)?
@@ -150,7 +150,7 @@ priv fn run_canvas_release(request: CanvasReleaseRequest) -> Reply needs { std.s
     summary.push("\nDesign revision ${report.revision} · reviewed destination generation ${report.generation}")
     summary.push("\nSnapshot SHA-256  ${report.digest}")
     if report.published {
-        summary.push("\nCloud confirmed local release #${report.release}. Public traffic is unchanged.")
+        summary.push("\nThe site editor confirmed local release #${report.release}. Public traffic is unchanged.")
     } else {
         summary.push("\nReview the design and public CMS content in Canvas. Publish locally with")
         summary.push("\nvamp cloud canvas publish $target --apply ${report.approval}")
