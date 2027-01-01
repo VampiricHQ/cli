@@ -270,6 +270,18 @@ the **new** check ID. The editor rechecks the approval against the current
 selection. Rehearsal leaves public traffic and database state unchanged.
 Use the separate database recovery workflow for data changes.
 
+## Review source provenance
+
+After an operator registers a snapshot for your managed preview, use
+`vamp cloud source status` to get its revision. Use
+`vamp cloud source review --revision ID` to inspect repository and installation
+IDs, the branch, the commit, the workspace lock and the archive digest.
+Repeat in the same session with `vamp cloud source apply --revision ID
+--approval CODE` using the review's approval. Add `--package NAME` when
+linking a workspace member. `--json` reports the result in `data.cloud_source`.
+The approval records the permitted source. Builds and releases still use
+the pinned fixture workflow below.
+
 ## Operate a managed project
 
 This development workflow requires an operator-provided Cloud installation

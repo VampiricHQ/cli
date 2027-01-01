@@ -1,0 +1,123 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+priv struct CloudSourceReceipt {
+    format: str
+    branch: str
+    commit: str
+    lock_sha256: str
+    archive_sha256: str
+    bytes: u64
+}
+
+@derive(std.Json, Eq)
+priv struct CloudSource {
+    project: u64
+    actor: u64
+    repository: u64
+    installation: u64
+    revision: u64
+    setup: u64
+    source: CloudSourceReceipt
+    expires: u64
+    state: str
+    approval: str
+}
+
+@derive(std.Json)
+priv struct SourceChange { operation: str, revision: u64, approval: str }
+
+priv fn source_commands() -> Vec<Command> {
+    let commands: Vec<Command> = []
+    for (verb, description) in [
+        ("status", "Show the source snapshot registered for the linked preview."),
+        ("review", "Review an exact source snapshot before approval."),
+        ("apply", "Approve the reviewed source without starting a build."),
+    ] {
+        let path = "cloud source $verb"
+        let args: Vec<str> = []
+        if verb != "status" { args.push("--revision ID") }
+        if verb == "apply" { args.push("--approval CODE") }
+        args.push("[--package NAME]")
+        commands.push(.{ handler: .Cloud, info: .{ path: path.clone(), description: description.clone(),
+            usage: "vamp $path ${std.text.join(args, " ")}", arguments: args, requires_app: true, mutating: verb == "apply",
+            examples: [if verb == "status" { "vamp $path" } else if verb == "review" { "vamp $path --revision 1" }
+                else { "vamp $path --revision 1 --approval CODE" }] } })
+    }
+    commands
+}
+
+priv fn parse_cloud_source(name: str, args: Vec<str>) -> Action {
+    let op = name.strip_prefix("cloud source ") ?? return cloud_options_error(name)
+    let request = CloudRequest { name: name.clone(), operation: op.clone() }
+    if args.len() % 2 != 0 { return cloud_options_error(name) }
+    let i = 0u64
+    while i < args.len() {
+        let key = args[i]
+        let value = args[i + 1]
+        if key == "--package" && request.package.is_empty() && pkg_label(value) {
+            request.package = value.clone()
+        } else if op != "status" && key == "--revision" && request.target == 0 {
+            let id = std.num.parse_u64(value) ?? return cloud_options_error(name)
+            if id == 0 || id > 9_223_372_036_854_775_807 || value != "$id" { return cloud_options_error(name) }
+            request.target = id
+        } else if op == "apply" && key == "--approval" && request.apply.is_empty() && schema_hex(value) {
+            request.apply = value.clone()
+        } else { return cloud_options_error(name) }
+        i += 2
+    }
+    if (op != "status" && request.target == 0) || (op == "apply" && request.apply.is_empty()) {
+        return cloud_options_error(name)
+    }
+    .Cloud(request)
+}
+
+priv fn cloud_source_read(session: CloudSession, link: CloudLink, op: str, revision: u64, approval: str)
+    -> CloudSource needs { http.Client } fails { Diagnostic } {
+    let change = SourceChange { operation: op.clone(), revision, approval: approval.clone() }
+    let raw = cloud_call(session.origin, session.token, .Post, "apps/${link.project}/sources", std.json.encode(change))?
+    let report = std.json.decode<CloudSource>(raw) ?? fail cloud_invalid()
+    let source = report.source
+    if report.actor != link.actor || report.project != link.project || report.setup == 0 ||
+        report.repository == 0 || report.installation == 0 || report.revision == 0 ||
+        (revision != 0 && report.revision != revision) ||
+        source.format != "vampiric.cloud/source-v1" || source.branch.is_empty() || source.branch.len() > 160 ||
+        source.commit.len() != 40 || !std.enc.is_lower_hex(source.commit) ||
+        !schema_hex(source.archive_sha256) || !schema_hex(source.lock_sha256) ||
+        source.bytes == 0 || source.bytes > 16_777_216 {
+        fail cloud_invalid()
+    }
+    if op == "review" {
+        if report.state != "review" || !schema_hex(report.approval) { fail cloud_invalid() }
+    } else if !report.approval.is_empty() || (op == "apply" && report.state != "approved") {
+        fail cloud_invalid()
+    } else {
+        match report.state {
+            "registered" | "approved" | "expired" | "superseded" | "revoked" => {},
+            _ => fail cloud_invalid(),
+        }
+    }
+    if source.lock_sha256 != link.lock_sha256 { fail cloud_stale() }
+    report
+}
+
+priv fn run_cloud_source(request: CloudRequest, session: CloudSession, link: CloudLink) -> Reply
+    needs { http.Client } fails { Diagnostic } {
+    if !link.managed || link.environment != "preview" {
+        fail cloud_problem("MODE", "Link the managed preview before reviewing source.")
+    }
+    if request.operation == "apply" {
+        let previous = cloud_source_read(session, link, "status", request.target, "")?
+        if previous.state != "registered" && previous.state != "approved" {
+            fail cloud_problem("CONFLICT", "The source is no longer available for approval.")
+        }
+    }
+    let report = cloud_source_read(session, link, request.operation, request.target, request.apply)?
+    let source = report.source
+    let summary = "Cloud preview #${report.project} · source #${report.revision} · ${report.state}\nRepository #${report.repository} · installation #${report.installation}\nBranch ${std.json.encode(source.branch)} · commit ${source.commit}\nLock ${source.lock_sha256}\nArchive ${source.archive_sha256} · ${source.bytes} bytes"
+    if report.state == "review" {
+        summary.push("\nApprove with vamp cloud source apply --revision ${report.revision} --approval ${report.approval}")
+        if !request.package.is_empty() { summary.push(" --package ${request.package}") }
+    }
+    success(request.name, Data { summary, cloud_source: .Some(report.clone()) })
+}

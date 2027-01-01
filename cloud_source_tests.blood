@@ -1,0 +1,14 @@
+namespace vamp
+
+test "source review and apply require an exact revision and explicit approval" {
+    let proof = std.text.repeat("a", 64)
+    assert dispatch(["cloud", "source", "status"]).action is .Cloud
+    let .Cloud(review) = dispatch(["cloud", "source", "review", "--revision", "2"]).action else { fail std.NotFound {} }
+    assert review.target == 2 && review.apply.is_empty()
+    let .Cloud(apply) = dispatch(["cloud", "source", "apply", "--revision", "2", "--approval", proof.clone()]).action
+        else { fail std.NotFound {} }
+    assert apply.target == 2 && apply.apply == proof
+    assert dispatch(["cloud", "source", "apply", "--revision", "2"]).action is .Print
+    assert dispatch(["cloud", "source", "review", "--revision", "02"]).action is .Print
+    assert dispatch(["cloud", "source", "status", "--approval", proof.clone()]).action is .Print
+}

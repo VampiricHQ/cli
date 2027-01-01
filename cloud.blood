@@ -25,6 +25,7 @@ priv struct CloudRequest {
 priv fn cloud_commands() -> Vec<Command> {
     let commands: Vec<Command> = []
     for command in move domain_commands() { commands.push(command) }
+    for command in move source_commands() { commands.push(command) }
     commands.push(.{ handler: .Cloud, info: .{ path: "cloud verify",
         usage: "vamp cloud verify --project SLUG --package NAME --mode static|server [OPTIONS]",
         description: "Check a local export or build and probe a trusted stateless Blood server on loopback. No credentials, upload or deployment.",
@@ -99,6 +100,7 @@ priv fn cloud_options_error(name: str) -> Action {
 }
 
 priv fn parse_cloud(name: str, args: Vec<str>) -> Action {
+    if name.starts_with("cloud source ") { return parse_cloud_source(name, args) }
     if name.starts_with("cloud domains ") { return parse_domain(name, args) }
     if target_command(name) { return parse_cloud_target(name, args) }
     if name == "cloud verify" { return parse_deploy_plan(name, args) }
@@ -344,6 +346,11 @@ priv fn cloud_project(request: CloudRequest, session: CloudSession, mut poll: Cl
     let cwd = std.sys.Fs.resolve(".")?
     let app = if request.package.is_empty() { compatible_project(cwd)? } else { workload_package(cwd, request.package)? }
     let link = cloud_link(app, session, request)?
+    if request.name.starts_with("cloud source ") {
+        let reply = run_cloud_source(request, session, link)?
+        if cloud_link(app, session, request)? != link { fail cloud_stale() }
+        return reply
+    }
     if !request.domain.is_empty() {
         let reply = cloud_domain(request, session, link)?
         if cloud_link(app, session, request)? != link { fail cloud_stale() }

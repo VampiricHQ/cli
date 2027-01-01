@@ -76,6 +76,7 @@ This inventory follows the [registry](../commands.blood) into [dispatch](../main
 | `deploy`, `cloud deploy`, `cloud rollback`, `cloud promote`, `cloud destroy` | [Offline planning](../deploy_plan_tests.blood) reads only build inputs. The local editor accepts `--rehearse`. Managed projects use reviewed pins, a separate worker, independent staging and production projects and explicit confirmation for production. Only a stopped preview can be destroyed. |
 | `cloud start`, `cloud restart`, `restart`, `cloud stop`, `cloud resume` | Bind process controls to the reviewed generation and release. Report the serving release separately from a pending or failed candidate. |
 | `cloud domains add`, `cloud domains verify`, `cloud domains status` | Track the production project's proof of ownership and certificate checks. DNS changes and public routing are separate operator actions. |
+| `cloud source status`, `cloud source review`, `cloud source apply` | Inspect and approve the exact Git source snapshot registered for the linked managed preview. Apply records owner approval for the future build worker. |
 
 ## Generators
 
