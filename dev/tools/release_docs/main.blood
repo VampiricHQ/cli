@@ -1,0 +1,147 @@
+namespace release_docs
+
+@derive(std.Json)
+priv struct Entry {
+    path: str
+    usage: str
+    description: str
+    arguments: Vec<str>
+    examples: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Catalog { version: str = "", commands: Vec<Entry> = [] }
+
+@derive(std.Json)
+priv struct Reply { v: u64, ok: bool, command: str, data: Catalog }
+
+priv fn invalid() -> std.sys.IoError {
+    std.sys.io(.Invalid, "invalid release metadata or documentation source")
+}
+
+// Only the explicitly supplied CLI binaries execute. Never interpret shell
+// snippets from a checkout. Do not forward credentials or project context.
+priv fn query(executable: str, cwd: str, verb: str) -> Catalog needs { std.sys.Process }
+    fails { std.sys.IoError } {
+    let cmd = std.sys.command(executable)
+    cmd.cwd = cwd.clone()
+    cmd.args = [verb.clone(), "--json"]
+    cmd.env = .Some(["PATH=/absent", "HOME=$cwd", "CI=1"])
+    cmd.timeout_ns = 10_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    if result.status != .Code(0) || !result.stderr.is_empty() || result.stdout.len() > 4_194_304 { fail invalid() }
+    let reply = std.json.decode<Reply>(result.stdout) ?? fail invalid()
+    if reply.v != 1 || !reply.ok || reply.command != verb { fail invalid() }
+    reply.data
+}
+
+priv fn catalog(binary: str, cwd: str) -> Catalog needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let exe = std.sys.Fs.resolve(binary)?
+    let data = query(exe, cwd, "commands")?
+    data.version = query(exe, cwd, "version")?.version
+    if data.commands.is_empty() || data.version.is_empty() { fail invalid() }
+    let seen: Vec<str> = []
+    for item in data.commands {
+        if item.path.is_empty() || item.usage.is_empty() || seen.contains(item.path) { fail invalid() }
+        seen.push(item.path.clone())
+    }
+    data
+}
+
+@derive(std.Json)
+priv struct Reference {
+    file: str
+    line: u64
+    code: str
+    command: str
+    option: str = ""
+}
+
+@derive(std.Json)
+priv struct Coverage {
+    site: str
+    source_sha256: str = ""
+    examples: u64 = 0
+    released: u64 = 0
+    development: u64 = 0
+    exact_examples: u64 = 0
+    commands: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Report {
+    v: u64 = 1
+    ok: bool = false
+    released: str
+    candidate: str
+    released_commands: u64
+    candidate_commands: u64
+    sites: Vec<Coverage> = []
+    requires_development: Vec<Reference> = []
+    errors: Vec<Reference> = []
+    unreferenced: Vec<str> = []
+}
+
+priv struct Guide { site: str, folder: str, required: str, suffix: str }
+
+priv fn inspect_site(released: Catalog, candidate: Catalog, mut report: Report, root: str, guide: Guide)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pages = std.sys.Fs.resolve("$root/${guide.folder}")?
+    let files: Vec<str> = []
+    for entry in std.sys.Fs.list(pages)? {
+        if !entry.name.ends_with(guide.suffix) { continue }
+        if entry.kind != .File { fail invalid() }
+        files.push(entry.name.clone())
+    }
+    if !files.contains(guide.required) { fail invalid() }
+    files.sort_by { a, b => a.cmp(b) }
+    let coverage = Coverage { site: guide.site.clone() }
+    let receipts: Vec<str> = []
+    for file in files {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$pages/$file", 4_194_304)?
+        receipts.push("$file ${std.enc.hex_32(std.crypto.sha256(bytes.view_of()))}")
+        let source = bytes.to_str() ?? fail invalid()
+        let prior = coverage.examples
+        scan_page(released, candidate, mut report, mut coverage, "${guide.site}/${guide.folder}/$file", source)
+        if file == guide.required && coverage.examples == prior { fail invalid() }
+    }
+    coverage.source_sha256 = std.enc.hex_32(std.crypto.sha256(std.json.encode(receipts)))
+    coverage.commands.sort_by { a, b => a.cmp(b) }
+    report.sites.push(coverage)
+}
+
+priv fn audit(args: [str]) -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.new()?
+    defer dir.close_quiet()
+    let before = catalog(args[0], dir.path())?
+    let after = catalog(args[1], dir.path())?
+    let report = Report { released: before.version.clone(), candidate: after.version.clone(),
+        released_commands: before.commands.len(), candidate_commands: after.commands.len() }
+    inspect_site(before, after, mut report, args[2], .{ site: "vampiric.dev", folder: "site/pages",
+        required: "cli.html", suffix: ".html" })?
+    inspect_site(before, after, mut report, args[3], .{ site: "hemocortex.com", folder: "site/app/pages",
+        required: "docs.blood", suffix: ".blood" })?
+    inspect_site(before, after, mut report, args[4], .{ site: "vampiric.cloud", folder: "app/pages",
+        required: "landing_page.blood", suffix: ".blood" })?
+    for item in after.commands {
+        if !placeholder(item) && !report.sites[0].commands.contains(item.path) {
+            report.unreferenced.push(item.path.clone())
+        }
+    }
+    report.ok = report.errors.is_empty()
+    report
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 5 {
+        std.sys.Stdio.eprintln("Usage: blood run --frozen -- RELEASE_CLI CANDIDATE_CLI VAMPIRIC_DEV HEMOCORTEX_COM PUBLIC_VAMPIRIC_CLOUD")
+        return 2
+    }
+    let report = audit(args) ?? {
+        std.sys.Stdio.eprintln("Check both CLI executables and all three public site checkouts. Expected readable command catalogs and examples.")
+        return 2
+    }
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n") ?? return 2
+    if report.ok { 0 } else { 1 }
+}

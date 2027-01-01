@@ -1,0 +1,61 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct TutorialCase { name: str }
+@derive(std.Json)
+priv struct TutorialRun { picked: u64, passed: u64, skipped: u64, choices: Vec<TutorialCase> }
+
+// These projects pin their own vendored Web and Server. Running an
+// upgrade first would erase precisely the compatibility we want to test.
+priv fn release_tutorial(app: str, expected: [str])
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad } {
+    let examples = std.sys.Env.var("VAMP_TEST_EXAMPLES") ?? ""
+    if examples.is_empty() { std.r#test.skip("Point VAMP_TEST_EXAMPLES at the parent of the three trusted example repositories") }
+    let repo = std.sys.Fs.resolve("$examples/$app")?
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let dir = temp.join(app)?
+    let tar = temp.join("example.tar")?
+    std.sys.Fs.create_dir(dir)?
+    let commit = scaffold_ok("git", repo, ["rev-parse", "--verify", "HEAD^{commit}"])?.trim()
+    assert commit.len() == 40
+    let _ = scaffold_ok("git", repo, ["archive", "--format=tar", "--output", tar.clone(), commit.clone()])?
+    let _ = scaffold_ok("tar", dir, ["-xf", tar.clone()])?
+    let lock = std.sys.Fs.read("$dir/package.lock")?
+    let cmd = fixture_command("blood")
+    cmd.args = ["--json", "test", "test/tutorial_tests.blood", "--engine", "native", "--frozen", "--slot", "$app-release"]
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = 1_500_000_000_000
+    let out = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("$app $commit\n${out.stdout}\n${out.stderr}", out.status, .Code(0))
+    let report = std.json.decode<TutorialRun>(out.stdout)?
+    assert report.picked == expected.len() && report.passed == report.picked && report.skipped == 0
+    for name in expected {
+        assert report.choices.any({ item => item.name == "$app.D05 $name" })
+    }
+    assert std.sys.Fs.read("$dir/package.lock")? == lock
+}
+
+@timeout(ms: 1_800_000)
+test "Nightwire retries the same vote across both database restarts" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        release_tutorial("nightwire", ["the single vote survives an embedded restart",
+            "the single vote survives restarting the standalone server"])?
+    }
+}
+
+@timeout(ms: 1_800_000)
+test "Coven enforces visibility before friendship and after both restarts" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        release_tutorial("coven", ["accept Mira's invitation over HTTP and reopen both Hemocortex modes as Sol"])?
+    }
+}
+
+@timeout(ms: 1_800_000)
+test "Fangmates recovers exactly one mutual match after both restarts" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        release_tutorial("fangmates", ["the reciprocal match survives an embedded restart",
+            "the reciprocal match survives restarting the standalone server"])?
+    }
+}

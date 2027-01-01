@@ -1,0 +1,162 @@
+namespace release_docs
+
+priv fn placeholder(entry: Entry) -> bool {
+    entry.description.ascii_lower_str().starts_with("coming soon")
+}
+
+priv fn command(entries: [Entry], text: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..entries.len() {
+        let path = entries[i].path
+        if text != path && !text.starts_with("$path ") { continue }
+        if best is .Some(j) && entries[j].path.len() > path.len() { continue }
+        best = .Some(i)
+    }
+    // A group in the registry is not a fallback for a misspelled subcommand.
+    if best is .Some(j) && (entries[j].path == "cloud" || entries[j].path == "blood") &&
+        text != entries[j].path && !text.starts_with("${entries[j].path} --") { return .None }
+    best
+}
+
+priv fn option_char(c: u8) -> bool {
+    std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) || c == '-'
+}
+
+priv fn declares(text: str, flag: str) -> bool {
+    let parts = text.split(flag)
+    for i in 1..parts.len() {
+        if parts[i].is_empty() || !option_char(parts[i].byte(0)) { return true }
+    }
+    false
+}
+
+priv fn missing_option(entry: Entry, args: str) -> str {
+    let options = entry.usage.clone()
+    for arg in entry.arguments { options.push(" $arg") }
+    for example in entry.examples { options.push(" $example") }
+    for word in args.split(" ") {
+        if word == "--" { break }
+        if !word.starts_with("--") { continue }
+        let end = 2u64
+        while end < word.len() && option_char(word.byte(end)) { end += 1 }
+        let flag = word[0..end]
+        if flag != "--help" && flag != "--json" && !declares(options, flag) { return flag.clone() }
+    }
+    ""
+}
+
+priv fn requires_development(data: Catalog, text: str) -> Option<str> {
+    let index = command(data.commands, text) ?? return .Some("")
+    let entry = data.commands[index]
+    if placeholder(entry) { return .Some("") }
+    let option = missing_option(entry, text)
+    if option.is_empty() { .None } else { .Some(option) }
+}
+
+// Public Cloud instructions must not turn a local fixture or offline plan
+// into a claim that the CLI can authenticate against a hosted account.
+priv fn hosted(path: str, text: str, public_instructions: bool) -> bool {
+    if path == "cloud login" {
+        return !text.contains("--origin http://127.0.0.1:") && !text.contains("--origin=http://127.0.0.1:")
+    }
+    if path == "deploy" || path == "cloud deploy" { return !declares(text, "--dry-run") && !declares(text, "--rehearse") }
+    if path == "cloud rollback" { return !declares(text, "--rehearse") }
+    if public_instructions && path.starts_with("cloud ") && path != "cloud verify" { return true }
+    path == "cloud promote" || path == "cloud domains add"
+}
+
+priv fn compare(before: Catalog, after: Catalog, mut report: Report, mut site: Coverage,
+                file: str, line: u64, dev: bool, local_editor: bool, snippet: str) {
+    let example = snippet.trim().strip_prefix("./bin/") ?? snippet.trim()
+    let call = example.strip_prefix("vamp ") ?? return
+    let body = (call.strip_prefix("--json ") ?? call).trim()
+    if body.is_empty() || body.starts_with("#") { return }
+    let text = if body == "--version" { "version" } else if body == "--help" { "help" }
+        else { body.strip_prefix("help ") ?? body }
+    site.examples += 1
+    let ref = Reference { file: file.clone(), line, code: "unknown_command", command: "" }
+    let .Some(index) = command(after.commands, text) else {
+        report.errors.push(ref)
+        return
+    }
+    let entry = after.commands[index]
+    ref.command = entry.path.clone()
+    if !site.commands.contains(entry.path) { site.commands.push(entry.path.clone()) }
+    if entry.examples.contains(example) { site.exact_examples += 1 }
+    ref.option = missing_option(entry, text)
+    if placeholder(entry) { ref.code = "placeholder" }
+    else if !ref.option.is_empty() { ref.code = "unknown_option" }
+    else if hosted(entry.path, text, site.site == "vampiric.cloud" && !local_editor) { ref.code = "hosted_unavailable" }
+    else if requires_development(before, text) is .Some(option) {
+        ref.option = option.clone()
+        if !dev {
+            ref.code = "missing_development_label"
+            report.errors.push(ref)
+            return
+        }
+        site.development += 1
+        ref.code = "development_only"
+        report.requires_development.push(ref)
+        return
+    } else { site.released += 1; return }
+    report.errors.push(ref)
+}
+
+// Read literal HTML fragments from source, including multiline shell blocks
+// and inline examples. The sites use h2 sections for released/preview scope.
+priv fn scan_page(before: Catalog, after: Catalog, mut report: Report, mut site: Coverage, file: str, source: str) {
+    let dev = false
+    let local_editor = false
+    let code = false
+    let number = 0u64
+    let pending = ""
+    let start = 0u64
+    for input in source.lines() {
+        number += 1
+        let lower = input.ascii_lower_str()
+        if lower.contains("<h2") || lower.contains("<section ") {
+            dev = false
+            local_editor = false
+        }
+        if lower.contains("local cloud editor") || lower.contains("loopback") || lower.contains("127.0.0.1:") {
+            local_editor = true
+        }
+        if lower.contains("unreleased") || lower.contains("development build") ||
+            lower.contains("development-only") || lower.contains("development preview") { dev = true }
+        // Older guides explicitly describe VAMP_COMING_SOON responses. A
+        // warning about a stub in that release is not a runnable example.
+        if !code && lower.contains("vamp_coming_soon") && !lower.contains("<pre") { continue }
+        let rest = input.clone()
+        while !rest.is_empty() {
+            if !code {
+                let .Ok(open) = try rest.split_once("<code") else { break }
+                let .Ok(tag) = try open.after.split_once(">") else { break }
+                rest = tag.after.clone()
+                code = true
+            }
+            let chunk = if (try rest.split_once("</code>")) is .Ok(close) {
+                let value = close.before.clone()
+                rest = close.after.clone()
+                code = false
+                value
+            } else {
+                let value = rest.clone()
+                rest = ""
+                value
+            }
+            if pending.is_empty() { start = number }
+            if code && chunk.trim().ends_with("\\") {
+                pending.push(chunk.trim().strip_suffix("\\") ?? "")
+                continue
+            }
+            pending.push(chunk.trim())
+            for part in pending.replace("&amp;", "&").split("&&") {
+                let fragment = part.trim().strip_prefix("$$ ") ?? part.trim()
+                let group = fragment.strip_prefix("(") ?? fragment
+                let example = group.strip_suffix(")") ?? group
+                compare(before, after, mut report, mut site, file, start, dev, local_editor, example)
+            }
+            pending = ""
+        }
+    }
+}

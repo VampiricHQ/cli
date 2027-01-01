@@ -3326,6 +3326,9 @@ public fields, keyboard navigation and cancellation.
 
 ## Rehearse a release or project upgrade
 
+For a CLI distribution, [check the example applications and public
+guides](docs/release-verification.md) against the chosen builds.
+
 Run [`vamp release rehearse --json`](docs/release-rehearsal.md) in a Web
 project to verify static output or start a moved server and exercise
 shutdown. The report identifies the build inputs, settings and artifacts.

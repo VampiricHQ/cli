@@ -116,8 +116,10 @@ Follow the [Rails CLI](https://guides.rubyonrails.org/command_line.html) pattern
 ### 10. Verify ecosystem releases
 
 - [ ] **Test component combinations.** Exercise Vamp, Blood, Web, Server, Studio, extension and client candidates in clean consumers. Publish tested versions and known conflicts.
-- [ ] **Exercise the example apps.** Turn the [fresh app checks](generate/examples_live_tests.blood) into repeatable tutorials and release tests. Retry a Nightwire vote, check Coven visibility and recover exactly one Fangmates match after restart with embedded and standalone Hemocortex.
-- [ ] **Catch documentation drift.** Compare extracted CLI commands and examples against `vampiric.dev`, Studio walkthroughs against `hemocortex.com` and hosted instructions against `vampiric.cloud`. Flag instructions that require an unreleased build.
+- [x] **Exercise the example apps.** Turn the [fresh app checks](generate/examples_live_tests.blood) into repeatable tutorials and release tests. Retry a Nightwire vote, check Coven visibility and recover exactly one Fangmates match after restart with embedded and standalone Hemocortex.
+- [x] **Catch documentation drift.** Compare extracted CLI commands and examples against `vampiric.dev`, Studio walkthroughs against `hemocortex.com` and hosted instructions against `vampiric.cloud`. Flag instructions that require an unreleased build.
+
+**Verified on Linux x64 · 2027-01-01** — [Three application tutorials](docs/release-verification.md) passed from clean Git exports, covering both Hemocortex modes with five native cases. The [documentation checker](dev/tools/release_docs/README.md) identified 70 marked development references and one stale `vamp db` example among 415 references. A temporary correction passed the scan. The source website still needs that correction.
 
 **Acceptance test** — Record a passing candidate, reject a conflicting combination and catch an example that references an unavailable command before release.
 
