@@ -8,21 +8,28 @@ test "Vamp installs the 25 new extension tags in independent Web applications" {
         let binary = std.sys.Env.var("VAMP_TEST_EXTENSION_CLI") ?? ""
         if binary.is_empty() { std.r#test.skip("Set VAMP_TEST_EXTENSION_CLI to an extracted bin/vamp with Git access") }
         let cli = std.sys.Fs.resolve(binary)?
-        let names = [
+        let names: Vec<str> = [
             "theme", "content", "cms", "feeds", "search", "signin", "audit", "presence",
             "notifications", "mail_ingress", "billing", "cart", "recurrence", "maps", "reports",
             "openapi", "graphql", "webhooks", "media", "retrieval", "flags", "analytics",
             "redis", "otel", "job_dashboard",
         ]
         let only = std.sys.Env.var("VAMP_TEST_EXTENSION_NAME") ?? ""
-        assert only.is_empty() || names.contains(only)
+        if !only.is_empty() {
+            for selected in only.split(",") { assert names.contains(selected) }
+        }
+        let seed = std.r#test.TempDir.new()?
+        defer seed.close_quiet()
+        let create = app_invoke(cli, seed.path(), ["new", "garden", "--full-stack", "--no-wasm", "--json"])?
+        std.r#test.assert_eq(create.stdout, create.status, .Code(0))
+        let original = seed.join("garden")?
         for name in names {
-            if !only.is_empty() && only != name { continue }
+            if !only.is_empty() && !only.split(",").contains(name) { continue }
             let tmp = std.r#test.TempDir.new()?
             defer tmp.close_quiet()
-            let create = app_invoke(cli, tmp.path(), ["new", "garden", "--full-stack", "--no-wasm", "--json"])?
-            std.r#test.assert_eq(create.stdout, create.status, .Code(0))
             let root = tmp.join("garden")?
+            let copy = app_invoke("cp", tmp.path(), ["-R", original.clone(), root.clone()])?
+            std.r#test.assert_eq(copy.stderr, copy.status, .Code(0))
             let folder = if name == "theme" || name == "job_dashboard" { "pages" } else { "services" }
             let path = "app/$folder/vamp_$name.blood"
             let pin = "github:VampiricHQ/vamp_$name@v0.0.1"
