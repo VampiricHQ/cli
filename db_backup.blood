@@ -4,12 +4,12 @@ priv fn db_backup_commands() -> Vec<Command> {
     let commands: Vec<Command> = []
     let examples: Vec<str> = []
     for (verb, fields, description, sample) in [
-        ("plan", "POLICY SOURCE STATE [PAGE_ID]", "Review offline capture, scope, downtime and retention by count and optional retainDays. Close the database first.", "daily.json live.hcx state"),
-        ("apply", "POLICY SOURCE STATE APPROVAL [PAGE_ID]", "Apply the reviewed backup policy with its exact approval.", "daily.json live.hcx state APPROVAL"),
+        ("plan", "POLICY SOURCE STATE [PAGE_ID]", "Close the database first. Review capture scope, downtime and each copy's projected expiry by count and optional retainDays.", "daily.json live.hcx state"),
+        ("apply", "POLICY SOURCE STATE APPROVAL [PAGE_ID]", "Apply the exact approved policy and show retention for each existing copy.", "daily.json live.hcx state APPROVAL"),
         ("run", "STATE", "Capture an offline backup now.", "state"),
         ("tick", "STATE", "Check the schedule once and perform any due work.", "state"),
-        ("status", "STATE", "Show the policy, backup receipts and estimated expirations at the next scheduled capture.", "state"),
-        ("cancel", "STATE", "Cancel the backup schedule.", "state"),
+        ("status", "STATE", "Show backup receipts, projected expiry for each copy and IDs that could expire at the next capture.", "state"),
+        ("cancel", "STATE", "Stop scheduled captures, keep existing receipts and clear expiry projections.", "state"),
         ("cleanup", "STATE ID", "Finish interrupted expiry using the latest retained ID from status. Keep the schedule unchanged.", "state ID"),
         ("drill", "STATE ID", "Test a retained backup in isolation.", "state ID"),
         ("restore", "STATE ID NEW_DIRECTORY", "Restore a retained backup into a new directory.", "state ID recovered"),

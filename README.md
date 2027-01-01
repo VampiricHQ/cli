@@ -660,6 +660,18 @@ Run `vamp docs toolkit`, `vamp docs testing` or `vamp docs debugging` for the
 offline guide. The CLI uses the app's Blood workspace and test providers for
 every run. No separate test package, Node installation or watcher is required.
 
+Vamp CLI 0.0.23 includes [49 extensions](https://vampiric.dev/ecosystem/). Use `vamp docs NAME` to inspect the purpose, dependency pin and required access for one package. For an older app, review `vamp web update --dry-run` before updating its paired runtime.
+
+| Workflow | New names for `vamp add` |
+| --- | --- |
+| Publishing | `docs`, `theme`, `content`, `cms`, `feeds`, `search` |
+| Teams | `signin`, `audit`, `presence`, `notifications`, `mail_ingress` |
+| Commerce and events | `billing`, `cart`, `recurrence`, `maps`, `reports` |
+| APIs and data | `openapi`, `graphql`, `webhooks`, `media`, `retrieval` |
+| Operations | `flags`, `analytics`, `redis`, `otel`, `job_dashboard` |
+
+The Docs, Theme and Job Dashboard starters need HTML. Linked sign-in uses the native Botan 3 library. Weekly schedules use system time zone data. When a package needs workspace grants, review the preview and commit `workspace.blood` with the manifest, lock and starter. The new starters leave routes, migrations and provider connections to the app.
+
 ```sh
 vamp dev
 # In another terminal, from the same project
@@ -701,18 +713,6 @@ Use `vamp extension search` to browse reviewed packages offline and
 `vamp extension info NAME` to check one before installing.
 
 Run these from a generated app using Blood 0.0.24.
-
-Vamp CLI 0.0.23 includes [49 extensions](https://vampiric.dev/ecosystem/). Use `vamp docs NAME` to inspect the purpose, dependency pin and required access for one package. For an older app, review `vamp web update --dry-run` before updating its paired runtime.
-
-| Workflow | New names for `vamp add` |
-| --- | --- |
-| Publishing | `docs`, `theme`, `content`, `cms`, `feeds`, `search` |
-| Teams | `signin`, `audit`, `presence`, `notifications`, `mail_ingress` |
-| Commerce and events | `billing`, `cart`, `recurrence`, `maps`, `reports` |
-| APIs and data | `openapi`, `graphql`, `webhooks`, `media`, `retrieval` |
-| Operations | `flags`, `analytics`, `redis`, `otel`, `job_dashboard` |
-
-The Docs, Theme and Job Dashboard starters need HTML. Linked sign-in uses the native Botan 3 library. Weekly schedules use system time zone data. When a package needs workspace grants, review the preview and commit `workspace.blood` with the manifest, lock and starter. The new starters leave routes, migrations and provider connections to the app.
 
 ```sh
 vamp docs extensions
@@ -1329,11 +1329,24 @@ in `data.backup`. Replace `APPROVAL` with the exact `data.backup.approval`
 from this review. For a page store, append its numeric identity to both
 `plan` and `apply`. A stale approval requires a fresh review.
 
-In both `plan` and `status`, `data.backup.expires` estimates which IDs
-could expire after the next scheduled capture. Hemocortex checks age
-again at the actual capture time and expires old copies only after
-verifying a fresh replacement. Changing either retention setting
-requires a new plan and approval.
+With a current development operator, `plan`, `apply`, `status` and
+`cancel` include `data.backup.retention` in capture order. Match each
+`id` to its receipt. After the first capture in this example,
+`newer_copies` is 0 and `additional_copies` is 2. The copy must also
+reach `age_floor_at`, seven days after capture. Count-only policies
+show a null age floor.
+
+`projected_expiry` is the first scheduled UTC time when both limits
+would allow expiry if each future capture succeeds on time. Both times
+use Unix seconds. A null projection means no forecast is available.
+This happens after cancellation, once a slot has passed, while cleanup
+is pending or when clock or capacity limits prevent a forecast.
+
+For active schedules, `data.backup.expires` lists IDs that could expire
+at the next scheduled capture. Cancellation clears that list. Hemocortex
+checks age again at capture and expires old copies only after verifying
+a fresh replacement. Changing either retention setting requires a new
+plan and approval.
 
 ```sh
 vamp db backup apply daily.json live.hcx state APPROVAL
