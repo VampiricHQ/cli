@@ -4,7 +4,7 @@ test "vamp prints the shared version" {
     provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.push_arg("--version")
         assert main() == 0
-        assert std.sys.Stdio.Capture.stdout_text()? == "vamp 0.0.18\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "vamp 0.0.19\n"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
     }
 }

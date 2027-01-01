@@ -66,6 +66,8 @@ test "a verified Wasm target never implies a browser or a DOM binding" {
     assert data.targets[0].target == spec.target && data.targets[0].state == "built"
     assert info.linker == "found" && info.validator == "found" && info.probe_module == "inspected"
     assert info.local_browser == "unknown" && !info.enhancement_enabled
+    assert info.tap_host == "bundled" && info.island_host == "bundled"
+    assert render(built).contains("Tap controls  bundled") && render(built).contains("Wasm islands  bundled")
     assert info.reference.browser.contains("159.0.8154.112")
     assert info.reference.startup == "module_script_rejected" && info.reference.dom == "unknown"
     assert info.reference.ordinary_form == "passed"

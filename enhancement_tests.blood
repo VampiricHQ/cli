@@ -1,0 +1,46 @@
+namespace vamp
+
+test "a fresh blog uses exactly one small host on the archive and leaves stories plain" {
+    provide { std.sys.MemFs } {
+        let site = vamp_publication.Publication { out: "/site", root: "/work", automatic: true }
+        std.sys.Fs.make_dir_all("/work/public/assets")?
+        std.sys.write_text("/work/public/assets/vamp.css", "body {}")?
+        std.sys.write_text("/work/feed.json", r#"[{"slug":"lake","title":"Lake","body":"Read","published":true},
+            {"slug":"private","title":"Draft","body":"Withheld","published":false}]"#)?
+        vamp_publication.publish_feed(site, "/work/feed.json")?
+        for path in ["/site/index.html", "/site/posts/lake/index.html"] {
+            let story = std.sys.Fs.read_text(path)?
+            assert !story.contains("<script") && !story.contains(".wasm") && !story.contains("Withheld")
+        }
+        let index = std.sys.Fs.read_text("/site/posts/index.html")?
+        assert index.count("<script") == 1 && index.count(vamp_web.tap_file()) == 1
+        assert !index.contains("Withheld") && !index.contains(vamp_web.island_host_file())
+        stage_tap("/site/assets", false)?
+        let tap = std.sys.Fs.read_text("/site/assets/${vamp_web.tap_file()}")?
+        assert tap.len() == vamp_web.TAP_BYTES && std.enc.hex_32(std.crypto.sha256(tap)) == vamp_web.TAP_DIGEST
+        assert std.sys.Fs.read_text("/site/assets/$ISLAND_NOTICE")? == BLOOD_WEB_LICENSE
+        assert !std.sys.Fs.exists("/site/assets/islands.json")?
+        assert std.enc.hex_32(std.crypto.sha256(BLOOD_WEB_DOM)) == vamp_web.ISLAND_HOST_DIGEST
+    }
+}
+
+test "automatic starters do not add the old application-wide loader or a browser toolchain" {
+    provide { std.sys.MemFs } {
+        local_fixture()?
+        let profiles: Vec<Vec<str>> = [["--yes"], ["--static"], ["--full-stack"], ["--full-stack", "--hemocortex"]]
+        for profile in profiles {
+            let args: Vec<str> = ["new", "book", "--local", "/source/web"]
+            for flag in profile { args.push(flag.clone()) }
+            let .New(request) = dispatch(args).action else { fail std.NotFound {} }
+            let registry = false
+            let files = app_sources("/work", request)?
+            for file in files {
+                if file.path == BEHAVIOR_CONFIG {
+                    registry = file.content.contains(STATIC_AUTO) && file.content.contains("// vamp:begin islands")
+                }
+                assert file.path != BROWSER_MANIFEST && file.path != BROWSER_BOOT
+            }
+            assert registry
+        }
+    }
+}

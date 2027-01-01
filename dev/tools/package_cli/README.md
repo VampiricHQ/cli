@@ -14,7 +14,7 @@ blood check
 blood lint
 blood test
 blood run
-blood run -- --verify tmp/vamp-0.0.18-linux-x64.tar
+blood run -- --verify tmp/vamp-0.0.19-linux-x64.tar
 ```
 
 To choose another output directory, use `blood run -- --out DIRECTORY`.
@@ -26,6 +26,16 @@ the generator templates, reviewed extension setup scripts and offline recipe ind
 packaging, [check the bundled setup sources](../../../README.md#maintain-extension-setup)
 against the reviewed extension checkouts from the CLI repository root. Keep the whole directory
 together when moving the installation.
+
+### Check the Blood Web hosts
+
+From the prepared workspace root, set `VAMP_BLOOD_WEB` to the absolute path
+of [Blood Web at 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa).
+Run `blood run tools/hosts/main.blood -- --check` to compare the embedded
+tap script, DOM host and MIT license against the pinned bytes. To regenerate,
+omit `--check` and copy `framework/vamp/templates/packed_hosts.blood` back
+to the CLI's `templates/` directory. Unset `VAMP_BLOOD_WEB` to exercise the
+bundled hosts. No separate checkout is needed to run Vamp.
 
 ### Verify the built-in publication renderer
 
@@ -54,6 +64,8 @@ fingerprints against the unmodified sample.
 ```sh
 VAMP_TEST_FACTORY_APP=/absolute/path/to/sample \
   blood test --frozen --engine native --show-output vamp/factory_tests.blood
+VAMP_TEST_AUTO_CLI=/absolute/path/to/extracted/bin/vamp \
+  blood test --frozen --engine native test/automatic_browser_tests.blood
 VAMP_TEST_LIGHTHOUSE_CLI=/absolute/path/to/extracted/bin/vamp \
   blood test --frozen --engine native test/lighthouse_smoke_tests.blood
 VAMP_TEST_PREVIOUS_CLI=/absolute/path/to/previous/bin/vamp \
@@ -87,7 +99,7 @@ updater performs both checks before installation.
 
 ```sh
 mkdir extracted
-tar -xf tmp/vamp-0.0.18-linux-x64.tar -C extracted
+tar -xf tmp/vamp-0.0.19-linux-x64.tar -C extracted
 extracted/bin/vamp install
 vamp version
 vamp docs db studio

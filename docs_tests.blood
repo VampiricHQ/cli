@@ -159,6 +159,9 @@ test "offline Hemocortex docs show the reviewed commit and both database modes" 
 test "offline guidance describes static promotion and built-in PostgreSQL" {
     let site = render(doc_result(["docs", "static"]))
     assert site.contains("app/pages/pages.blood") && site.contains("config/static.blood") && site.contains("dist/")
+    assert site.contains("automatic per-page enhancement") && site.contains("--static --hemocortex --islands")
+    let help = render(doc_result(["help", "new"]))
+    assert help.contains("automatic per-page enhancement") && help.contains("--wasm")
     let databases = render(doc_result(["docs", "databases"]))
     assert databases.contains("sql.pg") && databases.contains("vamp_mysql") && databases.contains("vamp_mongodb")
     assert databases.contains("vamp_hemocortex")

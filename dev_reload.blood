@@ -69,7 +69,9 @@ priv fn publish_dev_islands(root: str, stage: str, plan: vamp_web.IslandManifest
             ?? fail asset_problem(manifest, "Move the unrecognized island manifest aside before rebuilding")
     }
     let files = plan.files().to_vec()
-    files.push(vamp_web.island_host_file())
+    let wasm = std.sys.Fs.exists("$stage/islands.json")?
+    if wasm { files.push(vamp_web.island_host_file()) }
+    if std.sys.Fs.exists("$stage/${vamp_web.tap_file()}")? { files.push(vamp_web.tap_file()) }
     files.push(ISLAND_NOTICE.clone())
     let linked: Vec<str> = []
     errdefer { for path in linked.clone() { let _ = try std.sys.Fs.remove(path) } }
@@ -84,17 +86,19 @@ priv fn publish_dev_islands(root: str, stage: str, plan: vamp_web.IslandManifest
             linked.push("$root/$target")
         }
     }
-    std.sys.Fs.rename("$stage/islands.json", "$root/$manifest")?
+    if wasm { std.sys.Fs.rename("$stage/islands.json", "$root/$manifest")? }
+    else if std.sys.Fs.exists("$root/$manifest")? { std.sys.Fs.remove("$root/$manifest")? }
 }
 
 priv fn compile_dev_islands(app: Project) needs { std.sys.Env, std.sys.Fs, ToolRunner }
     fails { Diagnostic, std.sys.IoError } {
-    if island_bindings(app.root)?.is_empty() { return }
+    let tap = enhancement_registry(app.root)?
+    if !tap && island_bindings(app.root)?.is_empty() { return }
     let folder = "public/assets"
     if !inspect_path(app.root, folder, true)? { fail asset_problem(folder, "Missing asset directory") }
     let stage = "${app.root}/$folder/.vamp-stage"
     std.sys.Fs.create_dir_mode(stage, 448)?
     defer { let _ = try std.sys.Fs.remove_tree(stage) }
-    let plan = stage_islands(app, stage, .Development(app.root.clone()))? ?? return
+    let plan = stage_islands(app, stage, .Development(app.root.clone()), tap)? ?? vamp_web.IslandManifest.empty()
     publish_dev_islands(app.root, stage, plan)?
 }

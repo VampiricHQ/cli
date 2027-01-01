@@ -1,0 +1,70 @@
+namespace vamp
+
+priv const STATIC_AUTO: str = "// vamp:automatic v1"
+
+// Keep the profile choice in the generated sources. Inspection, development
+// and release builds all use the same registry and portable component files.
+priv fn install_enhancement(request: NewRequest, mut files: Vec<Proposal>) fails { Diagnostic } {
+    let publication = request.static && request.hemocortex
+    if publication {
+        install_publication_enhancement(request.app, request.islands, mut files)?
+    } else if request.islands {
+        install_islands(request.app, request.static, mut files)?
+    }
+    for i in 0..files.len() {
+        let path = files[i].path
+        if path == BEHAVIOR_CONFIG {
+            if !publication && !request.islands { files[i].content.push(island_registry([])) }
+            files[i].content.push("\n$STATIC_AUTO\n")
+        } else if path == ".gitignore" {
+            files[i].content.push("\n/public/assets/islands.json\n/public/assets/$ISLAND_NOTICE\n")
+        } else if path == "AGENTS.md" || path == "README.md" || path == ".agents/skills/vamp-app/SKILL.md" {
+            files[i].content.push(ENHANCEMENT_GUIDE)
+        } else if request.static && !publication && !request.islands {
+            if path == STATIC_EXPORTER {
+                files[i].content = files[i].content
+                    .replace("@derive(std.Json)", "$STATIC_AUTO\n@derive(std.Json)")
+                    .replace("if args.len() != 1 { return 2 }", AUTOMATIC_MANIFEST)
+                    .replace("render_site_page(page, args[0])", "render_site_page(page, args[0], manifest)")
+            } else if path == "config/routes.blood" {
+                files[i].content = files[i].content.replace("render_site_page(page, css)", "render_site_page(page, css, config.assets.islands)")
+            } else if path == "app/pages/pages.blood" {
+                files[i].content = files[i].content
+                    .replace("stylesheet: str)", "stylesheet: str, manifest: vamp_web.IslandManifest = vamp_web.IslandManifest.empty())")
+                    .replace("let css = ", "let tools = site_controls(page, manifest)?\n    let css = ")
+                    .replace("</article>", "$$tools\n            </article>")
+                files[i].content.push(AUTOMATIC_TOOLS)
+            }
+        }
+    }
+}
+
+priv const AUTOMATIC_MANIFEST: str = r#"if args.len() < 1 || args.len() > 2 { return 2 }
+    let manifest = if args.len() == 2 {
+        vamp_web.read_island_manifest(args[1]) ?? return 1
+    } else { vamp_web.IslandManifest.empty() }"#
+
+priv const AUTOMATIC_TOOLS: str = r#"
+// Render controls for this page only. An empty collector adds no script.
+priv fn site_controls(_page: SitePage, _manifest: vamp_web.IslandManifest) -> html.Html fails { html.Error } {
+    let controls = vamp_web.IslandPage.new()
+    // For a toggle, call vamp_web.IslandPage.toggle(mut controls, "entry", "Show or hide the entry")?
+    // Include the returned HTML before the host. Keep the target visible in ordinary HTML.
+    controls.host()?
+}
+"#
+
+priv const ENHANCEMENT_GUIDE: str = r#"
+## Automatic per-page enhancement
+
+Use one `vamp_web.IslandPage.new()` per document. Render a typed
+`IslandPage.toggle` for a visible target or `IslandPage.copy_text` for a copy
+button. Emit `page.host()?` once after the controls. Without controls it
+returns empty HTML. Simple actions need only the small Blood Web tap script.
+
+Put a portable Blood component in `app/interactions/NAME.blood` with a
+`NAME_island()` binding, `NAME_component()` and `test/NAME_tests.blood`.
+The CLI discovers these files and includes only the registered module on a
+page that calls `IslandPage.render`. Use `vamp doctor --browser` before
+compiling Wasm. Keep a native form or link usable while the module loads.
+"#

@@ -1,9 +1,17 @@
 # Build a static site with Vampiric
 
-Use the [Vamp CLI 0.0.18](README.md#install-for-your-user) and Blood
-0.0.24. Run `vamp new journal` and press Enter four times for the
-[static blog starter](#build-from-hemocortex) with Blood WebAssembly and daisyUI.
-Use `vamp new journal --yes` for the same result in a script. For fixed
+Use Blood 0.0.24. In the [0.0.19 source build](README.md#build-from-source),
+run `vamp new journal` and press Enter four times for the
+[static blog starter](#build-from-hemocortex) with Hemocortex, automatic
+enhancement and daisyUI. Use `vamp new journal --yes` for the same result in
+a script. The home page and individual stories need no scripts. The archive
+loads a single small script for the details button. To add a reading goal
+compiled to Wasm, use `--static --hemocortex --islands`. To omit both
+controls, choose `--static --hemocortex --no-wasm`.
+
+The [0.0.18 installer](README.md#install-for-your-user) still defaults to
+the standalone browser client. Select it in 0.0.19 with
+`--static --hemocortex --wasm`. For fixed
 pages written in Blood, choose **Pages in code** or run
 
 ```sh
@@ -32,7 +40,7 @@ and refresh to see changes. Press Ctrl+C to stop.
 
 The CLI includes a renderer built from the same Blood templates as the static
 blog starter. On a fresh checkout, `vamp build --release` can use it immediately for
-the original HTML or WASM starter with daisyUI. It checks the project name,
+the automatic, HTML or original WASM starter with daisyUI. It checks the project name,
 source paths and bytes, migrations, framework runtime, manifests and lockfile
 against the release. You can change the database, local JSON, media and compiled
 CSS without changing that code. A new project still locks dependencies, checks
@@ -155,13 +163,15 @@ in place. Server builds can then use `--release --target linux-x64`.
 
 ## Choose a frontend
 
-Both `--static` and `--static --hemocortex` generate HTML and CSS when
-you omit the frontend flag. Pick one of these options at creation time.
+Both `--static` and `--static --hemocortex` use automatic enhancement in
+0.0.19. Pick one of these options at creation time.
 Either starter accepts `--style tailwind` for Tailwind alone or
 `--style daisyui` for the default Tailwind and daisyUI stylesheet.
 
 | Option | What readers get |
 | --- | --- |
+| No flag | Plain fixed pages or a Hemocortex blog with a toggle on the archive. Each page loads only what its controls use. |
+| `--islands` | Fixed-page filters and a compact summary, or a reading goal on the Hemocortex archive |
 | `--no-wasm` | Prerendered pages with no browser scripts |
 | `--preact` | The same pages with a text-size button from `public/frontend/application.js` and a local copy of Preact |
 | `--wasm` | The pages load a compiled Blood rule through `clients/browser/start.js` |
@@ -275,7 +285,7 @@ vamp build --release --database hc://127.0.0.1:4949
 This builds `/`, `/posts/`, one `/posts/slug/` page per published article,
 `/assets/vamp.css` and the referenced images under `/media/`. Rebuild
 after each change. To include the [browser module](#choose-a-frontend),
-create the blog with `--static --hemocortex --wasm` or `--yes`.
+create the blog with `--static --hemocortex --wasm`.
 The blog renders during the build. Preview `dist/` at the root of a static
 host. The request-time routes in `vamp server` are separate.
 Run `vamp test test/publication_tests.blood`

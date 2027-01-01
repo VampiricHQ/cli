@@ -3,7 +3,7 @@ namespace vamp
 // The sorted vendor sources and package.lock from a clean publication
 // generated with this release. Recompute with the factory release test
 // after changing the runtime or pinned dependencies. Never consult new.json.
-priv const FACTORY_RUNTIME: str = "45c5777d1eea503f60ff0d406dd6e1d2fe91c267841adc81406f21b3d104ad58"
+priv const FACTORY_RUNTIME: str = "0d821c3053f7b5c4a640479a2d91198a755938a349350cde55f64fd739ab6631"
 
 priv fn factory_runtime_matches(key: str) -> bool {
     key == FACTORY_RUNTIME
@@ -34,10 +34,14 @@ priv fn factory_runtime_key(files: [str]) -> str {
 // Compare the exact generated namespace and every substitution, including
 // title text. Replacing occurrences of the name in user files would also
 // normalize unrelated edits when the name is e.g. "post" or "title".
-priv fn factory_template(name: str, wasm: bool) -> Vec<str> fails { Diagnostic } {
+priv fn factory_template(name: str, wasm: bool, automatic: bool = false) -> Vec<str> fails { Diagnostic } {
     let source = bundled_app(name)
     install_database_provider(name, mut source)?
     install_publication(name, mut source)?
+    if automatic {
+        install_enhancement(NewRequest { app: name.clone(), local: "", dry_run: true, static: true,
+            automatic: true, hemocortex: true }, mut source)?
+    }
     install_seo(name, mut source)?
     if wasm { add_browser_starter(mut source) }
     let rows = Vec.new<str>()
@@ -70,7 +74,8 @@ priv fn factory_project(app: Project, files: [str]) -> bool needs { std.sys.Env 
         if path == BROWSER_MANIFEST { wasm = true }
         actual.push(row.clone())
     }
-    actual == (factory_template(app.name, wasm) ?? return false)
+    if actual == (factory_template(app.name, wasm) ?? return false) { return true }
+    !wasm && actual == (factory_template(app.name, false, true) ?? return false)
 }
 
 priv fn factory_stock(app: Project) -> bool needs { std.sys.Fs, std.sys.Env } {

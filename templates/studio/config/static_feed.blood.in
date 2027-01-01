@@ -7,7 +7,7 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError } {
     if args.len() != 1 { return 2 }
     let path = std.sys.Env.var("VAMP_FEED") ?? return 2
     provide { std.sys.SystemFs } {
-        __APP__.publish_feed(.{ out: args[0].clone() }, path)?
+        __APP__.publish_feed(.{ out: args[0].clone(), manifest: std.sys.Env.var("VAMP_ISLAND_MANIFEST") }, path)?
     }
     0
 }

@@ -569,10 +569,10 @@ pub fn publish_feed(site: Publication, path: str)
     let pages = vamp_web.static_pages(routes) ?? fail std.sys.io(.Invalid, "invalid blog routes")
     let theme = std.sys.Fs.read_text("${site.root}/public/assets/vamp.css") ?? fail std.sys.io(.Invalid, "check stylesheet")
     std.sys.Fs.make_dir_all("$out/assets")?
-    std.sys.write_text("$out/assets/vamp.css", "$theme\n$PUBLICATION_STYLE")?
+    std.sys.write_text("$out/assets/vamp.css", publication_sheet(site, theme))?
     let layout = public_layout(site.name, site.browser)
-    write_page(out, pages[0], public_index(posts, true, layout, notes)?)?
-    write_page(out, pages[1], public_index(posts, false, layout, notes)?)?
+    write_page(out, pages[0], public_index(site, posts, true, layout, notes)?)?
+    write_page(out, pages[1], public_index(site, posts, false, layout, notes)?)?
     let copied = Map.new<str, str>()
     for i in 0..posts.len() {
         let post = posts[i]
@@ -613,6 +613,7 @@ priv fn article_head(post: PublicPost, name: str, content: PostContent, copied: 
 // app/pages/publication.blood
 
 priv const PUBLICATION_BROWSER: bool = false
+priv const PUBLICATION_AUTOMATIC: bool = false
 
 priv const PUBLICATION_STYLE: str = """
 :root { color-scheme:dark; font:18px/1.6 system-ui,sans-serif; color:#ede9ff; background:#100e20 }
@@ -632,6 +633,21 @@ img { display:block; max-width:100%; height:auto; margin:2rem 0; border-radius:.
 ul { list-style:none; padding:0 }
 li { font-size:1.25rem; padding:1rem 0; border-top:1px solid #423858 }
 """
+
+priv fn publication_sheet(site: Publication, theme: str) -> str {
+    let sheet = "$theme\n$PUBLICATION_STYLE"
+    if site.automatic && !site.browser {
+        sheet.push("""
+            .archive-tools { margin:1.5rem 0 }
+            .archive-tools button, .archive-tools input { border:1px solid #af90dc; border-radius:.5rem; padding:.3rem .8rem }
+            .archive-tools button { color:#d3adff; cursor:pointer }
+            .archive-tools button:hover { background:#33264f }
+            .archive-tools input { width:5rem; margin-left:.5rem }
+            .archive-tools output { display:block; margin:.5rem 0 }
+            """)
+    }
+    sheet
+}
 
 // Only the head and main content vary between pages in one export.
 // Keep the shared fragments typed so every dynamic value is still escaped.
@@ -687,7 +703,27 @@ $line<small class="post-tags">$labels</small>
 """
 }
 
-priv fn public_index(posts: [PublicPost], home: bool, layout: PublicationLayout,
+// The archive owns its controls. Keep scripts out of the shared layout so
+// the home page and individual stories need only their HTML and stylesheet.
+priv fn archive_tools(site: Publication, count: u64) -> html.Html fails { std.sys.IoError } {
+    if !site.automatic || site.browser { return html.Html.empty() }
+    let page = vamp_web.IslandPage.new()
+    let toggle = vamp_web.IslandPage.toggle(mut page, "archive_details", "Archive details")
+        ?? fail std.sys.io(.Invalid, "archive toggle")
+    let total = if count == 1 { "1 published story" } else { "$count published stories" }
+    // Render registered Blood components here with site.islands()?.
+    let controls = html.Html.empty()
+    let host = page.host() ?? fail std.sys.io(.Invalid, "archive host")
+    html"""
+<section class="archive-tools" aria-label="Reading tools">
+$toggle<p id="archive_details">$total, newest first. The home page shows up to five.</p>
+$controls
+</section>
+$host
+"""
+}
+
+priv fn public_index(site: Publication, posts: [PublicPost], home: bool, layout: PublicationLayout,
                      notes: [PublicationNote] = [])
     -> html.Html fails { std.sys.IoError } {
     let name = layout.name
@@ -706,8 +742,9 @@ priv fn public_index(posts: [PublicPost], home: bool, layout: PublicationLayout,
     }
     if items.is_empty() { items.push(html"<li>No posts published yet.</li>") }
     let heading = if home { "Latest stories" } else { "All posts" }
+    let tools = if home { html.Html.empty() } else { archive_tools(site, posts.len())? }
     layout.page(index_head(heading, name, home), html"""
-<small>$name</small><h1>$heading</h1><ul>${html.Html.concat(items)}</ul>
+<small>$name</small><h1>$heading</h1>$tools<ul>${html.Html.concat(items)}</ul>
 """)
 }
 
@@ -758,6 +795,18 @@ pub struct Publication {
     root: str = "."
     name: str = "vamp_publication"
     browser: bool = PUBLICATION_BROWSER
+    automatic: bool = PUBLICATION_AUTOMATIC
+    manifest: Option<str> = .None
+}
+
+pub fn Publication.islands(site: Publication) -> vamp_web.IslandManifest fails { std.sys.IoError } {
+    let .Some(text) = site.manifest else { return vamp_web.IslandManifest.empty() }
+    vamp_web.read_island_manifest(text) ?? fail std.sys.io(.Invalid, "archive island manifest")
+}
+
+pub struct ArchiveOptions {
+    automatic: bool = PUBLICATION_AUTOMATIC
+    manifest: Option<str> = .None
 }
 
 pub fn publish_database(site: Publication, database: str)
@@ -768,7 +817,8 @@ pub fn publish_database(site: Publication, database: str)
     try {
         provide { vamp_hemocortex.Open(database) } {
             let theme = std.sys.Fs.read_text("${site.root}/public/assets/vamp.css")?
-            publish_site(site.out, theme, site.name, site.browser)?
+            publish_site(site.out, theme, site.name, site.browser,
+                         .{ automatic: site.automatic, manifest: site.manifest.clone() })?
         }
     } catch {
         std.sys.IoError { kind, .. } => fail std.sys.io(kind, "check article slugs, referenced images and output directory"),
@@ -776,10 +826,13 @@ pub fn publish_database(site: Publication, database: str)
     }
 }
 
-pub fn publish_site(out: str, theme: str = "", name: str = "vamp_publication", browser: bool = PUBLICATION_BROWSER)
+pub fn publish_site(out: str, theme: str = "", name: str = "vamp_publication", browser: bool = PUBLICATION_BROWSER,
+                    archive: ArchiveOptions = ArchiveOptions {})
     needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let site = Publication { out: out.clone(), name: name.clone(), browser,
+                             automatic: archive.automatic, manifest: archive.manifest.clone() }
     sql.tx_with(.ReadOnly, |mut tx: sql.Tx| -> () {
-        provide { sql.InTx(tx.id()) } { publish_snapshot(out, theme, name, browser)? }
+        provide { sql.InTx(tx.id()) } { publish_snapshot(site, theme)? }
     })?
 }
 
@@ -805,8 +858,9 @@ priv fn write_page(out: str, page: vamp_web.StaticPage, view: html.Html)
     std.sys.write_text(path, view.as_str())?
 }
 
-priv fn publish_snapshot(out: str, theme: str, name: str, browser: bool)
+priv fn publish_snapshot(site: Publication, theme: str)
     needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let out = site.out
     let posts = published_posts()?
     let routes: Vec<vamp_web.NamedRoute> = [publication_route(1, "home", "/"), publication_route(2, "posts", "/posts")]
     for post in posts {
@@ -814,10 +868,10 @@ priv fn publish_snapshot(out: str, theme: str, name: str, browser: bool)
     }
     let pages = vamp_web.static_pages(routes) ?? fail std.sys.io(.Invalid, "invalid blog routes")
     std.sys.Fs.make_dir_all("$out/assets")?
-    std.sys.write_text("$out/assets/vamp.css", "$theme\n$PUBLICATION_STYLE")?
-    let layout = public_layout(name, browser)
-    write_page(out, pages[0], public_index(posts, true, layout)?)?
-    write_page(out, pages[1], public_index(posts, false, layout)?)?
+    std.sys.write_text("$out/assets/vamp.css", publication_sheet(site, theme))?
+    let layout = public_layout(site.name, site.browser)
+    write_page(out, pages[0], public_index(site, posts, true, layout)?)?
+    write_page(out, pages[1], public_index(site, posts, false, layout)?)?
     let copied = Map.new<str, str>()
     let first = 0u64
     while first < posts.len() {

@@ -37,13 +37,15 @@ priv fn choose_database(site: bool) -> bool needs { std.sys.Stdio } fails { std.
     }
 }
 
-priv fn choose_browser() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn choose_browser() -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
     loop {
-        match new_answer("Frontend   [1] Blood WASM (WebAssembly)    2 Preact    3 HTML and CSS\nChoose 1–3 > ")? {
-            "" | "1" | "wasm" => return "--wasm",
-            "2" | "preact" => return "--preact",
-            "3" | "html" | "none" => return "--no-wasm",
-            _ => std.sys.Stdio.eprintln("Choose wasm, preact or html."),
+        match new_answer("Frontend   [1] Automatic per page    2 Preact    3 HTML and CSS\n            4 Blood Wasm islands     5 Blood Wasm client\nChoose 1–5 > ")? {
+            "" | "1" | "auto" | "automatic" => return .None,
+            "2" | "preact" => return .Some("--preact"),
+            "3" | "html" | "none" => return .Some("--no-wasm"),
+            "4" | "islands" => return .Some("--islands"),
+            "5" | "wasm" => return .Some("--wasm"),
+            _ => std.sys.Stdio.eprintln("Choose auto, preact, html, islands or wasm."),
         }
     }
 }
@@ -85,7 +87,7 @@ priv fn startup(argv: Vec<str>) -> Invocation needs { std.sys.Stdio, std.sys.Env
             args.push(mode.clone())
             if choose_database(mode == "--static")? { args.push("--hemocortex") }
             if mode != "--api" {
-                args.push(choose_browser()?)
+                if choose_browser()? is .Some(flag) { args.push(flag.clone()) }
                 args.push("--style")
                 args.push(choose_style()?)
             }

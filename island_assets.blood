@@ -109,17 +109,53 @@ priv fn check_island_budget(delivery: IslandDelivery, host: u64, plan: vamp_web.
     }
 }
 
-priv fn stage_islands(app: Project, assets: str, delivery: IslandDelivery = .Static) -> Option<vamp_web.IslandManifest>
+// Automatic apps declare a typed registry, even before their first component.
+// Older sites without a registry retain their original build contract.
+priv fn enhancement_registry(root: str) -> bool needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !inspect_path(root, BEHAVIOR_CONFIG, false)? { return false }
+    let source = context_source(root, BEHAVIOR_CONFIG) ?? fail island_problem(BEHAVIOR_CONFIG, "Expected a readable interaction registry.")
+    source.lines().contains(STATIC_AUTO)
+}
+
+priv fn bundled_tap_valid() -> bool {
+    std.enc.hex_32(std.crypto.sha256(BLOOD_WEB_TAP)) == vamp_web.TAP_DIGEST &&
+        std.enc.hex_32(std.crypto.sha256(BLOOD_WEB_LICENSE)) == ISLAND_LICENSE_DIGEST
+}
+
+priv fn bundled_dom_valid() -> bool {
+    std.enc.hex_32(std.crypto.sha256(BLOOD_WEB_DOM)) == vamp_web.ISLAND_HOST_DIGEST &&
+        std.enc.hex_32(std.crypto.sha256(BLOOD_WEB_LICENSE)) == ISLAND_LICENSE_DIGEST
+}
+
+priv fn stage_tap(assets: str, has_dom: bool) needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !bundled_tap_valid() {
+        fail island_problem(BEHAVIOR_CONFIG, "Use the matching Vamp CLI and Web runtime.")
+    }
+    exclusive("$assets/${vamp_web.tap_file()}", BLOOD_WEB_TAP)?
+    if !has_dom { exclusive("$assets/$ISLAND_NOTICE", BLOOD_WEB_LICENSE)? }
+}
+
+priv fn stage_islands(app: Project, assets: str, delivery: IslandDelivery = .Static, tap: bool = false) -> Option<vamp_web.IslandManifest>
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let entries = island_bindings(app.root)?
-    if entries.is_empty() { return .None }
+    let extra = if tap { vamp_web.TAP_BYTES } else { 0u64 }
+    if entries.is_empty() {
+        if tap {
+            check_island_budget(delivery, extra, vamp_web.IslandManifest.empty())?
+            stage_tap(assets, false)?
+        }
+        return .None
+    }
     let missing = Diagnostic { code: "VAMP_ISLAND_HOST", path: .Some(BEHAVIOR_CONFIG),
-        message: "Set VAMP_BLOOD_WEB to a checkout of anomalyco/blood-web at 6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa." }
-    let upstream = std.sys.Env.var("VAMP_BLOOD_WEB") ?? fail missing
-    let host = std.sys.Fs.read_regular_bounded_nofollow("$upstream/js/blood-dom.min.js", 41106) ?? fail missing
-    let notice = std.sys.Fs.read_regular_bounded_nofollow("$upstream/LICENSE", 8192) ?? fail missing
-    if std.enc.hex_str(std.crypto.sha256(host.view_of())) != vamp_web.ISLAND_HOST_DIGEST ||
-       std.enc.hex_str(std.crypto.sha256(notice.view_of())) != ISLAND_LICENSE_DIGEST { fail missing }
+        message: "Use the bundled Blood Web host or set VAMP_BLOOD_WEB to anomalyco/blood-web at 6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa." }
+    // Keep the explicit source check for offline packagers. The shipped
+    // copy is identical, so even an override cannot change the ABI.
+    if std.sys.Env.var("VAMP_BLOOD_WEB") is .Some(upstream) {
+        let host = std.sys.Fs.read_regular_bounded_nofollow("$upstream/js/blood-dom.min.js", 41106) ?? fail missing
+        let notice = std.sys.Fs.read_regular_bounded_nofollow("$upstream/LICENSE", 8192) ?? fail missing
+        if (host.to_str() ?? fail missing) != BLOOD_WEB_DOM || (notice.to_str() ?? fail missing) != BLOOD_WEB_LICENSE { fail missing }
+    }
+    if !bundled_dom_valid() { fail missing }
     let bindings: Vec<vamp_web.IslandBinding> = []
     let modules: Vec<vamp_web.IslandModule> = []
     let names: Vec<str> = []
@@ -135,7 +171,8 @@ priv fn stage_islands(app: Project, assets: str, delivery: IslandDelivery = .Sta
     } catch {
         issue => fail island_problem(issue.path, "Invalid island manifest or ABI (${issue.problem})."),
     }
-    check_island_budget(delivery, host.len(), manifest)?
+    check_island_budget(delivery, BLOOD_WEB_DOM.len() + extra, manifest)?
+    if tap { stage_tap(assets, true)? }
     let seen: Vec<str> = []
     for item in modules {
         let file = "vamp-${std.enc.hex_str(std.crypto.sha256(item.bytes))}.wasm"
@@ -143,8 +180,8 @@ priv fn stage_islands(app: Project, assets: str, delivery: IslandDelivery = .Sta
         write_island("$assets/$file", item.bytes)?
         seen.push(file.clone())
     }
-    write_island("$assets/${vamp_web.island_host_file()}", host.view_of())?
-    write_island("$assets/$ISLAND_NOTICE", notice.view_of())?
+    exclusive("$assets/${vamp_web.island_host_file()}", BLOOD_WEB_DOM)?
+    exclusive("$assets/$ISLAND_NOTICE", BLOOD_WEB_LICENSE)?
     exclusive("$assets/islands.json", "${manifest.json()}\n")?
     .Some(manifest)
 }

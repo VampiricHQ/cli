@@ -9,7 +9,7 @@ priv fn install_islands(app: str, site: bool, mut files: Vec<Proposal>) fails { 
     for i in 0..files.len() {
         let path = files[i].path
         if path == BEHAVIOR_CONFIG {
-            files[i].content.push(ISLAND_REGISTRY)
+            files[i].content.push(island_registry(["archive_filter", "compact"]))
             config = true
         } else if path == "config/routes.blood" {
             let table = "    if realtime {"
@@ -26,7 +26,7 @@ priv fn install_islands(app: str, site: bool, mut files: Vec<Proposal>) fails { 
         } else if path == "README.md" || path == "AGENTS.md" || path == ".agents/skills/vamp-app/SKILL.md" {
             let run = if site { "Publish with `vamp build --release` and inspect `dist/` with `vamp preview`." }
                       else { "Run `vamp db prepare` and `vamp server`. Package the server and its public files with `vamp build --release`." }
-            let notes = "## Archive islands\n\nSet `VAMP_BLOOD_WEB` to a checkout of anomalyco/blood-web at 6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa. The builder verifies the DOM host and its license. $run Open /archive to compare two filters and the summary. Edit the controls in `app/interactions/` and run `vamp test test/archive_filter_tests.blood test/compact_tests.blood`."
+            let notes = "## Archive islands\n\nThe CLI includes the pinned Blood Web host and its license. To verify an external copy, set `VAMP_BLOOD_WEB` to anomalyco/blood-web at 6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa. $run Open /archive to compare two filters and the summary. Edit the controls in `app/interactions/` and run `vamp test test/archive_filter_tests.blood test/compact_tests.blood`."
             files[i].content.push("\n\n$notes\n")
         }
     }
@@ -42,21 +42,6 @@ priv fn install_islands(app: str, site: bool, mut files: Vec<Proposal>) fails { 
         files.push(Proposal { path: path.clone(), content: source.replace("__APP__", app) })
     }
 }
-
-priv const ISLAND_REGISTRY: str = r#"
-priv fn registered_islands() -> Vec<vamp_web.IslandBinding> {
-    let islands: Vec<vamp_web.IslandBinding> = []
-    // vamp:begin islands
-    // vamp:key island archive_filter
-    islands.push(archive_filter_island())
-    // vamp:done island archive_filter
-    // vamp:key island compact
-    islands.push(compact_island())
-    // vamp:done island compact
-    // vamp:end islands
-    islands
-}
-"#
 
 priv const ISLAND_ROUTE: str = r#"    for name in archive_routes() {
         table.routes.push(Route {

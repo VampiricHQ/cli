@@ -15,6 +15,33 @@ test "development reload compares successful sources across failed edits, remova
     assert repaired.kind == .Contract && repaired.path == "shared/story.blood"
 }
 
+test "a tap-only rebuild retires the old manifest only after the new assets are ready" {
+    provide { std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "dev-tap")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let assets = "$root/public/assets"
+        let stage = "$assets/.vamp-stage"
+        let file = vamp_web.tap_file()
+        let plan = vamp_web.IslandManifest.empty()
+        std.sys.Fs.make_dir_all(stage)?
+        std.sys.write_text("$assets/islands.json", plan.json())?
+        std.sys.write_text("$assets/$ISLAND_NOTICE", "local edits")?
+        stage_tap(stage, false)?
+        let conflict: Option<()> = try publish_dev_islands(root, stage, plan)
+        assert conflict is .None
+        assert !std.sys.Fs.exists("$assets/$file")?
+        assert std.sys.Fs.read_text("$assets/islands.json")? == plan.json()
+        assert std.sys.Fs.read_text("$assets/$ISLAND_NOTICE")? == "local edits"
+        std.sys.Fs.remove("$assets/$ISLAND_NOTICE")?
+        publish_dev_islands(root, stage, plan)?
+        publish_dev_islands(root, stage, plan)?
+        assert !std.sys.Fs.exists("$assets/islands.json")?
+        assert std.sys.Fs.read_text("$assets/$file")? == BLOOD_WEB_TAP
+        assert std.sys.Fs.read_text("$assets/$ISLAND_NOTICE")? == BLOOD_WEB_LICENSE
+    }
+}
+
 test "development asset refresh keeps the previous manifest and unrelated public files on a conflict" {
     provide { std.sys.SystemFs } {
         let temp = std.r#test.TempDir.new_in("/tmp", "dev-islands")?

@@ -30,6 +30,7 @@ priv struct NewRequest {
     tailwind: bool = false
     api: bool = false
     static: bool = false
+    automatic: bool = false
     islands: bool = false
     wasm: bool = false
     hemocortex: bool = false
@@ -38,18 +39,18 @@ priv struct NewRequest {
 
 priv fn new_command() -> Command {
     let info = CommandInfo { path: "new", usage: "vamp new NAME [--yes | --static | --full-stack | --api] [--no-seo] [--hemocortex] [--wasm | --preact | --islands | --no-wasm] [--style daisyui|tailwind] [--local WEB] [--dry-run] | vamp new NAME --example APP --database hemocortex [--dry-run]",
-        description: "Choose a project interactively. --yes takes all defaults (static, Hemocortex, Blood WASM, daisyUI with Tailwind). HTML apps include vamp_seo unless you pass --no-seo.",
+        description: "Choose a project interactively. --yes takes all defaults (static, Hemocortex, automatic per-page enhancement, daisyUI with Tailwind). Plain pages load no scripts. Use --islands for the island starter or --wasm for the original Blood client. HTML apps include vamp_seo unless you pass --no-seo.",
         arguments: ["NAME", "[--yes | --static | --full-stack | --api]", "[--no-seo]", "[--hemocortex]", "[--wasm | --preact | --islands | --no-wasm]", "[--style daisyui|tailwind]", "[--local WEB]", "[--example nightwire|coven|fangmates --database hemocortex]", "[--dry-run]"],
         examples: ["vamp new journal", "vamp new blog --yes", "vamp new guide --static --preact --style tailwind --dry-run --json", "vamp new catalog --api",
-            "vamp new myblog --static --hemocortex --no-wasm", "vamp new garden --full-stack --hemocortex --no-wasm",
+            "vamp new myblog --static --hemocortex --islands", "vamp new garden --full-stack --hemocortex --no-wasm",
             "vamp new circle --example coven --database hemocortex --dry-run"], mutating: true }
     Command { info, handler: .New }
 }
 
 priv fn parse_new(options: NewOptions) -> Action {
     if options.islands && (options.example is .Some || options.yes || options.api || options.preact ||
-       options.hemocortex || options.wasm || options.no_wasm || (!options.static && !options.full_stack)) {
-        return .Print(spec_error("new", "--islands", "Choose --static --islands or --full-stack --islands with the fixed-page starter"))
+       options.wasm || options.no_wasm || (!options.static && !options.full_stack)) {
+        return .Print(spec_error("new", "--islands", "Choose --static or --full-stack with --islands as the only frontend flag"))
     }
     if options.example is .Some || options.database is .Some {
         if options.database != .Some("hemocortex") || options.example is .None ||
@@ -90,13 +91,14 @@ priv fn parse_new(options: NewOptions) -> Action {
             app == "vamp_ios" || app == "vamp_android" || app == "vamp_seo" {
             return .Print(spec_error("new", app, "Use an app name distinct from the framework and a nonempty --local path"))
         }
-        // Legacy unattended --local calls have no browser toolchain dependency.
+        // Without a mode, legacy unattended --local calls still generate HTML only.
+        let automatic = (options.yes || options.static || options.full_stack) &&
+            !options.wasm && !options.no_wasm && !options.preact && !options.islands
         .New(NewRequest { app, local: local.clone(), dry_run: options.dry_run, api: options.api,
             example: example_source(options.example ?? ""), no_seo: options.no_seo,
             preact: options.preact, tailwind: options.style == .Some("tailwind"),
             static: options.yes || options.static, hemocortex: options.yes || options.hemocortex,
-            islands: options.islands,
-            wasm: options.yes || options.wasm || (options.full_stack && !options.no_wasm && !options.preact && !options.islands) })
+            automatic, islands: options.islands, wasm: options.wasm })
     } catch {
         SpecError { argument, hint } => .Print(spec_error("new", argument, hint)),
     }
@@ -128,7 +130,8 @@ priv fn app_sources(parent: str, request: NewRequest) -> Vec<Proposal>
     if !valid_identifier(request.app) || inspect_path(parent, request.app, true)? {
         fail plan_problem(request.app, "Choose an absent snake_case app directory")
     }
-    let files = if request.api { bundled_api(request.app) } else if (request.static || request.islands) && !request.hemocortex {
+    let files = if request.api { bundled_api(request.app) }
+    else if (request.static && !request.hemocortex) || (!request.static && request.islands) {
         bundled_static(request.app, request.static)
     } else { bundled_app(request.app) }
     if request.hemocortex { install_database_provider(request.app, mut files)? }
@@ -146,7 +149,7 @@ priv fn app_sources(parent: str, request: NewRequest) -> Vec<Proposal>
         }
         if !configured { fail plan_problem(EXAMPLE_MARKER, "Missing Hemocortex configuration") }
     }
-    if request.islands { install_islands(request.app, request.static, mut files)? }
+    if request.automatic || request.islands { install_enhancement(request, mut files)? }
     if request.wasm { add_browser_starter(mut files) }
     if request.preact { install_preact(request.app, request.static, mut files)? }
     if !request.api {
@@ -244,7 +247,8 @@ priv fn create_app(parent: str, request: NewRequest) -> Reply needs { std.sys.Cl
         }
         let mode = if request.api { "JSON API" } else if request.static { "Static site" } else { "Server" }
         let source = if request.hemocortex { "Hemocortex" } else if request.static { "Pages in code" } else { "SQLite" }
-        let frontend = if request.islands { "Blood Wasm islands" } else if request.wasm { "Blood WASM" } else if request.preact { "Preact" } else { "HTML and CSS" }
+        let frontend = if request.automatic { "Automatic per page" } else if request.islands { "Blood Wasm islands" }
+            else if request.wasm { "Blood WASM" } else if request.preact { "Preact" } else { "HTML and CSS" }
         let style = if request.tailwind { "Tailwind" } else { "daisyUI (Tailwind)" }
         let profile = if request.api { "$mode · $source" } else { "$mode · $source · $frontend · $style" }
         let summary = if request.dry_run { "Preview  $app  ·  $profile" } else { "Created $app  ·  $profile" }
