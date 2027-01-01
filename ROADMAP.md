@@ -117,6 +117,15 @@ The community trial also passed with an author's example package beside the publ
 - [ ] **Deploy from source.** Build a fresh commit from an approved repository and pin the resulting artifact to a managed release. Exercise the workflow separately for Blood Web and Vampiric Web with each project's own toolchain and lockfile.
 - [ ] **Complete hosted acceptance.** Promote a source-built release through an approved hosted project with externally reachable HTTPS. Confirm DNS ownership, certificate readiness, traffic during failure, rollback and final cleanup. See the [service checks](#in-development--vampiric-cloud).
 
+**Milestone 9 handoff · 2027-01-01** — The pinned private deployment workflow and source approval are verified. The next steps are:
+
+1. Recheck the GitHub installation, repository and approved branch when Cloud accepts and executes a build. Cancel work when access is revoked or the approval is superseded.
+2. Queue approved source in Cloud and run it in an isolated build worker. Persist job identity, status and bounded events so Vamp can disconnect and resume tracking the same build. Test retries, timeouts and stale completions.
+3. Verify the resulting artifacts independently, bind them to the source commit and admit them to the managed release queue. Exercise deploy, failure recovery, promotion and rollback for both Blood Web and Vampiric Web.
+4. Repeat on an authorized public test deployment. Verify custom-domain ownership, trusted HTTPS, recovery while the previous release is serving, and cleanup of the disposable environment.
+
+Two other CLI follow-ups are tracked under Hemocortex Studio. The [offline mail inbox](#local-development) still needs browser sign-up and reset coverage from the running app and worker. [Schema comparison](#from-local-development-to-production) still needs separate key and index checks once the shared schema format supports them.
+
 **Voxel Sites compatibility** remains part of the end-to-end developer workflow. The `vamp cloud canvas` commands use the site editor's MCP interface and publisher grants.
 
 **Verified on Linux x64 · 2027-01-01** — The development CLI built with Blood 0.0.30 passed 14 Canvas checks against the Voxel Sites editor at `bce7794`, built with its Blood 0.0.24 pin. The [executable test](dev/framework/test/canvas_release_smoke_tests.blood) published two local releases, rejected stale approvals and revoked grants, preserved the first snapshot and confirmed that retrying an approval did not create another release.
