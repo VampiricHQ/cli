@@ -1,0 +1,49 @@
+namespace vamp
+
+priv fn test_pair(stage: str, mode: str, content: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, vamp_web.RouteIssue } {
+    let page = vamp_web.named_route(1, .{ method: "GET", pattern: "/", name: "archive",
+        handler: "index", origin: "config/mixed.blood" })
+    page.access = .Public
+    page.export = true
+    let plan = vamp_web.mixed_plan([page], [], [], [])?
+    std.sys.Fs.make_dir_all("$stage/bundle/bin")?
+    std.sys.Fs.make_dir_all("$stage/bundle/public")?
+    std.sys.write_text("$stage/server", "binary")?
+    std.sys.write_text("$stage/bundle/bin/server", "binary")?
+    std.sys.write_text("$stage/bundle/public/index.html", content)?
+    vamp_web.write_mixed_bundle("$stage/bundle", plan, 43200, mode)?
+}
+
+test "mixed publication requires one explicit delivery choice and a matching binary" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/config")?
+        assert mixed_mode("/app")? is .None
+        std.sys.write_text("/app/$MIXED_CONFIG", "namespace app\n")?
+        assert mixed_mode("/app")? is .None
+        std.sys.write_text("/app/$MIXED_CONFIG", "// vamp:mixed v1 static\n// vamp:mixed v1 live\n")?
+        let bad: Option<Option<str>> = try mixed_mode("/app")
+        assert bad is .None
+        std.sys.write_text("/app/$MIXED_CONFIG", "// vamp:mixed v1 static\n")?
+        assert mixed_mode("/app")? == .Some("static")
+        std.sys.Fs.make_dir_all("/app/tmp/releases")?
+        test_pair("/first", "static", "edition one")?
+        promote_mixed("/app", "/first", "static", 43200)?
+        let file = "/app/$MIXED_OUTPUT/public/index.html"
+        test_pair("/next", "live", "edition two")?
+        let mismatched: Option<()> = try promote_mixed("/app", "/next", "static", 43200)
+        assert mismatched is .None
+        std.sys.write_text("/next/server", "another revision")?
+        let different: Option<()> = try promote_mixed("/app", "/next", "live", 43200)
+        assert different is .None
+        assert std.sys.Fs.read_text(file)? == "edition one"
+        std.sys.write_text("/next/server", "binary")?
+        promote_mixed("/app", "/next", "live", 43200)?
+        assert std.sys.Fs.read_text(file)? == "edition two"
+        assert std.sys.Fs.read_text("/next/bundle/public/index.html")? == "edition one"
+        std.sys.write_text(file, "manual edit")?
+        let edited: Option<()> = try promote_mixed("/app", "/next", "static", 43200)
+        assert edited is .None
+        assert std.sys.Fs.read_text(file)? == "manual edit"
+    }
+}

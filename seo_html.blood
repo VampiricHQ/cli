@@ -64,7 +64,7 @@ priv fn seo_tag(source: str, mut i: u64) -> Option<SeoElement> {
         match key {
             "alt" | "aria-current" | "aria-hidden" | "aria-label" | "aria-labelledby" | "aria-level" | "content" |
             "for" | "hidden" | "href" | "id" | "lang" | "name" | "rel" | "role" | "title" |
-            "type" | "value" => if !tag.attrs.contains(key) { tag.attrs.insert(move key, move value) },
+            "type" | "value" | "src" | "poster" | "data-bw-src" => if !tag.attrs.contains(key) { tag.attrs.insert(move key, move value) },
             _ => {},
         }
     }
@@ -92,7 +92,7 @@ priv fn seo_raw_end(source: str, name: str, start: u64) -> u64 {
 
 // Read original response HTML only. Keep parent indices so descendant text,
 // implicit labels and hidden subtrees work without serializing a DOM.
-priv fn seo_elements(source: str) -> Vec<SeoElement> {
+priv fn seo_elements(source: str, resources: bool = false) -> Vec<SeoElement> {
     let nodes: Vec<SeoElement> = [SeoElement {}]
     let parent = 0u64
     let head = true
@@ -120,7 +120,10 @@ priv fn seo_elements(source: str) -> Vec<SeoElement> {
                 tag.text = !tag.title.is_empty()
             }
             i = if end == source.len() { end } else { (source.find_from(">", end) ?? break) + 1 }
-            if tag.name != "title" && tag.name != "textarea" { continue }
+            if tag.name != "title" && tag.name != "textarea" {
+                if resources && templates == 0 && tag.name == "script" { nodes.push(move tag) }
+                continue
+            }
         }
         if templates > 0 { continue }
         // Both head and body tags can be omitted in HTML.

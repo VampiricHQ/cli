@@ -1,0 +1,244 @@
+namespace vamp
+
+// The fixed-page starter owns these files. The same page is rendered by
+// the server route and by the static exporter without a second template.
+priv fn install_islands(app: str, site: bool, mut files: Vec<Proposal>) fails { Diagnostic } {
+    let config = false
+    let routes = false
+    let exporter = false
+    for i in 0..files.len() {
+        let path = files[i].path
+        if path == BEHAVIOR_CONFIG {
+            files[i].content.push(ISLAND_REGISTRY)
+            config = true
+        } else if path == "config/routes.blood" {
+            let table = "    if realtime {"
+            let handler = "    if info.name == \"up\""
+            let source = files[i].content
+            if source.count(table) != 1 || source.count(handler) != 1 {
+                fail plan_problem(path, "Check the page registry and request handler")
+            }
+            files[i].content = source.replace(table, "$ISLAND_ROUTE$table").replace(handler, "$ISLAND_HANDLER$handler")
+            routes = true
+        } else if path == STATIC_EXPORTER {
+            files[i].content = ISLAND_EXPORT.replace("__APP__", app)
+            exporter = true
+        } else if path == "README.md" || path == "AGENTS.md" || path == ".agents/skills/vamp-app/SKILL.md" {
+            let run = if site { "Publish with `vamp build --release` and inspect `dist/` with `vamp preview`." }
+                      else { "Run `vamp db prepare` and `vamp server`. Package the server and its public files with `vamp build --release`." }
+            let notes = "## Archive islands\n\nSet `VAMP_BLOOD_WEB` to a checkout of anomalyco/blood-web at 6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa. The builder verifies the DOM host and its license. $run Open /archive to compare two filters and the summary. Edit the controls in `app/interactions/` and run `vamp test test/archive_filter_tests.blood test/compact_tests.blood`."
+            files[i].content.push("\n\n$notes\n")
+        }
+    }
+    if !config || !routes || !exporter { fail plan_problem(BEHAVIOR_CONFIG, "Restore the fixed page starter") }
+    if !site { files.retain { file => file.path != STATIC_EXPORTER } }
+    for (path, source) in [
+        ("app/interactions/archive_filter.blood", ISLAND_FILTER),
+        ("app/interactions/compact.blood", ISLAND_COMPACT),
+        ("app/pages/archive.blood", ISLAND_VIEW),
+        ("test/archive_filter_tests.blood", ISLAND_FILTER_TEST),
+        ("test/compact_tests.blood", ISLAND_COMPACT_TEST),
+    ] {
+        files.push(Proposal { path: path.clone(), content: source.replace("__APP__", app) })
+    }
+}
+
+priv const ISLAND_REGISTRY: str = r#"
+priv fn registered_islands() -> Vec<vamp_web.IslandBinding> {
+    let islands: Vec<vamp_web.IslandBinding> = []
+    // vamp:begin islands
+    // vamp:key island archive_filter
+    islands.push(archive_filter_island())
+    // vamp:done island archive_filter
+    // vamp:key island compact
+    islands.push(compact_island())
+    // vamp:done island compact
+    // vamp:end islands
+    islands
+}
+"#
+
+priv const ISLAND_ROUTE: str = r#"    for name in archive_routes() {
+        table.routes.push(Route {
+            method: .Get, info: vamp_web.RouteInfo {
+                method: "GET", pattern: "/$name", name: name.clone(),
+                handler: "archive_page", origin: "app/pages/archive.blood", output: "html",
+            },
+        })
+    }
+"#
+
+priv const ISLAND_HANDLER: str = r#"    if info.handler == "archive_page" {
+        let css = config.assets.manifest.url("vamp.css") ?? "/assets/vamp.css"
+        let (view, _) = archive_page(info.name, css, config.assets.islands) ?? return http.Response.status(500)
+        return http.Response.html(200, move view)
+    }
+"#
+
+priv const ISLAND_EXPORT: str = r#"namespace __APP__.site
+
+@derive(std.Json)
+priv struct SiteDocument { path: str, markup: str }
+
+@derive(std.Json)
+priv struct Export { documents: Vec<SiteDocument>, plan: vamp_web.PublicationPlan }
+
+// Set .Some(bytes) to fail the build when any page exceeds its eager budget.
+priv const PAGE_BUDGET: Option<u64> = .None
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 2 { return 2 }
+    let links = vamp_web.read_island_manifest(args[1]) ?? return 1
+    let css = vamp_web.AssetUse { file: (args[0].strip_prefix("/") ?? return 1).clone(), reason: "Stylesheet" }
+    let documents: Vec<SiteDocument> = []
+    let plan = vamp_web.PublicationPlan { origin: "https://soundings.example", pages: [] }
+    for page in __APP__.site_pages() {
+        let view = __APP__.render_site_page(page, args[0]) ?? return 1
+        documents.push(SiteDocument { path: page.path.clone(), markup: view.as_str().to_owned() })
+        plan.pages.push(.{ path: page.path.clone(), view: "app/pages/pages.blood", html_bytes: view.as_str().len(),
+            references: [css.clone()], budget: PAGE_BUDGET })
+    }
+    for name in __APP__.archive_routes() {
+        let (view, assets) = __APP__.archive_page(name, args[0], links) ?? return 1
+        assets.push(css.clone())
+        documents.push(SiteDocument { path: "/$name", markup: view.as_str().to_owned() })
+        plan.pages.push(.{ path: "/$name", view: "app/pages/archive.blood", html_bytes: view.as_str().len(),
+            references: assets, budget: PAGE_BUDGET })
+    }
+    std.sys.Stdio.write_out_no_sigpipe(std.json.encode(Export { documents, plan }))?
+    0
+}
+"#
+
+priv const ISLAND_FILTER: str = r#"namespace __APP__
+
+priv fn archive_filter_island() -> vamp_web.IslandBinding {
+    vamp_web.IslandBinding {
+        name: "archive_filter",
+        module: "archive",
+        owner_view: "app/pages/archive.blood",
+        source: "query",
+        output: "matches",
+        event: .Input,
+        version: 1,
+    }
+}
+
+priv fn archive_titles() -> Vec<str> { ["After the spring tide", "About the journal"] }
+
+priv fn archive_filter_component() -> vamp_web.IslandComponent<vamp_web.IslandValue> {
+    vamp_web.IslandComponent {
+        binding: archive_filter_island(),
+        init: { move value => move value },
+        on: { mut current, move event =>
+            if event is .Input(query) { current = .Text(query.clone()) }
+        },
+        view: { current =>
+            let query = if current is .Text(text) { text.trim().ascii_lower_str() } else { "" }
+            let matches: Vec<str> = []
+            for title in archive_titles() {
+                if title.ascii_lower_str().contains(query) { matches.push(title.clone()) }
+            }
+            let hint = if matches.is_empty() { "No matching titles" } else { std.text.join(matches, " · ") }
+            vamp_web.IslandView { label: "Filter the archive", submit: "Browse all entries",
+                action: "/archive", value: current.clone(), hint }
+        },
+    }
+}
+"#
+
+priv const ISLAND_COMPACT: str = r#"namespace __APP__
+
+priv fn compact_island() -> vamp_web.IslandBinding {
+    vamp_web.IslandBinding {
+        name: "compact",
+        module: "layout",
+        owner_view: "app/pages/archive.blood",
+        source: "compact",
+        output: "summary",
+        event: .Click,
+        version: 1,
+    }
+}
+
+priv fn compact_component() -> vamp_web.IslandComponent<vamp_web.IslandValue> {
+    vamp_web.IslandComponent {
+        binding: compact_island(),
+        init: { move value => move value },
+        on: { mut current, move event =>
+            if event is .Click && current is .Toggle(pressed) { current = .Toggle(!pressed) }
+        },
+        view: { current =>
+            let hint = if current == .Toggle(true) { "2 entries" }
+                else { "Two entries from the coast and the harbour." }
+            vamp_web.IslandView { label: "Archive summary", submit: "Compact summary",
+                action: "/archive", value: current.clone(), hint,
+                activate: .Some(.{ name: "archive_filter", key: "requested" }) }
+        },
+    }
+}
+"#
+
+priv const ISLAND_VIEW: str = r#"namespace __APP__
+
+pub fn archive_routes() -> Vec<str> { ["archive", "browse", "search", "compare"] }
+
+pub fn archive_page(name: str, css: str, manifest: vamp_web.IslandManifest)
+    -> (html.Html, Vec<vamp_web.AssetUse>) fails { html.Error, vamp_web.IslandIssue } {
+    let page = vamp_web.IslandPage.new()
+    let tools = if name == "browse" {
+        html.strict"<details><summary>Archive summary</summary><p>Two entries from the coast and the harbour.</p></details>"?
+    } else if name == "search" {
+        let filter = vamp_web.IslandPage.render(mut page, manifest, archive_filter_component(), "search", .Text(""), .Visible)?
+        let summary = vamp_web.IslandPage.render(mut page, manifest, compact_component(), "summary", .Toggle(false), .Idle)?
+        html.strict"<details><summary>Find an entry</summary>$filter</details>$summary"?
+    } else if name == "compare" {
+        let summary = vamp_web.IslandPage.render(mut page, manifest, compact_component(), "summary", .Toggle(false), .Interaction)?
+        let filter = vamp_web.IslandPage.render(mut page, manifest, archive_filter_component(), "requested", .Text(""), .Explicit)?
+        html.strict"<p>Choose Compact summary to enable live filtering.</p>$summary$filter"?
+    } else {
+        let first = vamp_web.IslandPage.render(mut page, manifest, archive_filter_component(), "primary", .Text(""))?
+        let second = vamp_web.IslandPage.render(mut page, manifest, archive_filter_component(), "comparison", .Text("tide"))?
+        let summary = vamp_web.IslandPage.render(mut page, manifest, compact_component(), "summary", .Toggle(false))?
+        html.strict"""
+            <section><h2>Find an entry</h2>$first</section>
+            <section><h2>Compare results</h2>$second</section>
+            <section><h2>Summary</h2>$summary</section>
+            """?
+    }
+    let host = page.host()?
+    let content = html.strict"""
+        <h1>Archive</h1>
+        <nav><a href="/browse">Browse</a> · <a href="/search">Search</a> · <a href="/compare">Compare</a></nav>
+        $tools
+        <h2>All entries</h2>
+        <ul><li><a href="/">After the spring tide</a></li><li><a href="/about">About the journal</a></li></ul>
+        $host
+        """?
+    (vamp_web.page_layout("Archive", "Soundings", content, css)?, page.references())
+}
+"#
+
+priv const ISLAND_FILTER_TEST: str = r#"namespace __APP__
+
+test "the archive filter keeps native submit and rejects events from its sibling" {
+    let (page, _) = archive_page("archive", "/assets/vamp.css", vamp_web.IslandManifest.empty())?
+    assert !page.as_str().contains("<script") && page.as_str().count("name=\"query\"") == 2
+    let wire = vamp_web.island_input(archive_filter_island(), .Text("tide"))?
+    let root = vamp_web.mount_island(archive_filter_component(), wire)?
+    assert root.current()?.hint == "After the spring tide"
+    assert (try vamp_web.IslandRoot.send(mut root, "compact", .Click)) is .Err(_)
+    assert vamp_web.IslandRoot.send(mut root, "query", .Input("about"))?.hint == "About the journal"
+}
+"#
+
+priv const ISLAND_COMPACT_TEST: str = r#"namespace __APP__
+
+test "the compact summary changes without a network request" {
+    assert registered_islands() == [archive_filter_island(), compact_island()]
+    let wire = vamp_web.island_input(compact_island(), .Toggle(false))?
+    let root = vamp_web.mount_island(compact_component(), wire)?
+    assert vamp_web.IslandRoot.send(mut root, "compact", .Click)?.hint == "2 entries"
+}
+"#

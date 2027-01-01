@@ -55,6 +55,67 @@ test "server defaults are local and editor requires an explicit switch" {
     }
 }
 
+test "TLS is a paired local path option and invalid invocations never echo its arguments" {
+    for name in ["server", "dev"] {
+        let help = immediate(["help", name.clone(), "--json"])
+        assert help.body.data.commands[0].arguments.contains("[--tls-cert PATH --tls-key PATH]")
+        let cases: Vec<Vec<str>> = [
+            ["--tls-cert", "private"], ["--tls-key", "private"], ["--tls-key"],
+            ["--tls-cert", "private", "--tls-key", ""], ["--tls-cert", " ", "--tls-key", "private"],
+            ["--tls-cert", "private\nfile", "--tls-key", "key"], ["--tls-cert", "private", "--tls-key", "-key"],
+            ["--tls-cert", "https://private", "--tls-key", "key"], ["--tls-key=private"],
+            ["--tls-cert", "cert", "--tls-key", "private", "--tls-key", "other"],
+            ["--tls-cert", "cert", "--tls-key", "key", "private"],
+        ]
+        for flags in cases {
+            let args: Vec<str> = [name.clone(), "--json"]
+            for flag in flags { args.push(flag.clone()) }
+            let bad = immediate(args)
+            assert exit_code(bad.status) == 2 && bad.body.errors[0].code == "VAMP_SERVER_TLS"
+            assert !render(bad).contains("private")
+        }
+        assert !render(immediate([name.clone(), "--tls-cert", "private", "--help"])).contains("private")
+    }
+}
+
+test "only TLS-aware apps receive absolute paths and dev rechecks support and files before restart" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let app = Project { root: "/test app", workspace: "/", member: "test app", name: "demo", entry: "demo.main", pin: "0.0.24" }
+        std.sys.Fs.make_dir_all("/test app/tmp")?
+        std.sys.Fs.make_dir_all("/test app/config")?
+        std.sys.write_text("/test app/tmp/development.sqlite3", "fixture")?
+        std.sys.write_text("/test app/tmp/my cert", "certificate contents")?
+        let boot = "/test app/config/boot.blood"
+        for name in ["server", "dev"] {
+            let call = dispatch([name.clone(), "--tls-key", "/secret", "--port", "0", "--tls-cert", "tmp/./my cert", "--workers", "2"])
+            let .Server(request) = call.action else { assert false; return }
+            let options = request.options
+            std.sys.write_text(boot, "// vamp:server tls-disabled\n")?
+            assert (try server_command(app, options)) is .Err(Diagnostic { code: "VAMP_SERVER_TLS_UNSUPPORTED", .. })
+            std.sys.write_text(boot, "namespace demo\n// vamp:server tls\n")?
+            std.sys.Fs.symlink("/test app/tmp/my cert", "/secret")?
+            assert (try server_command(app, options)) is .Err(Diagnostic { code: "VAMP_SERVER_TLS_FILE", .. })
+            std.sys.Fs.remove("/secret")?
+            for path in ["/secret", "/test app/tmp/my cert"] {
+                std.sys.write_text(path, "")?
+                let .Err(problem) = try server_command(app, options) else { assert false; return }
+                assert problem.code == "VAMP_SERVER_TLS_FILE" && !problem.message.contains(path)
+                std.sys.write_text(path, "fictional contents")?
+            }
+            let cmd = server_command(app, options)?
+            let before = cmd.args.clone()
+            assert before == ["server", "--port", "0", "--database", "/test app/tmp/development.sqlite3",
+                "--workers", "2", "--tls-cert", "/test app/tmp/my cert", "--tls-key", "/secret"]
+            assert !std.json.encode(cmd.env).contains("fictional contents")
+            std.sys.Fs.remove("/secret")?
+            assert (try refresh_development(app, options, mut cmd)) is .Err(Diagnostic { code: "VAMP_SERVER_TLS_FILE", .. })
+            std.sys.Fs.remove(boot)?
+            assert (try refresh_development(app, options, mut cmd)) is .Err(Diagnostic { code: "VAMP_SERVER_TLS_UNSUPPORTED", .. })
+            assert cmd.args == before
+        }
+    }
+}
+
 test "a dev snapshot tracks app code and assets but ignores output, locks and the database" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/tmp/bin")?
@@ -133,6 +194,49 @@ test "server controls validate before build and dev forwards only requested flag
     assert exit_code(immediate(["server", "--workers", "5"]).status) == 2
     assert exit_code(immediate(["server", "--drain-ms", "60001"]).status) == 2
     assert exit_code(immediate(["server", "--realtime", "ws"]).status) == 2
+}
+
+test "server and dev accept app capacity when omitted and still require every other control" {
+    for name in ["server", "dev"] {
+        let cases: Vec<Vec<str>> = [[name.clone()], [name.clone(), "--workers", "2"], [name.clone(), "--realtime", "sse"]]
+        for args in cases {
+            let .Server(request) = dispatch(args).action else { assert false; return }
+            let limits = request.limits
+            limits.max_in_flight = 12
+            let ready = vamp_web.server_ready(2345, .Some(limits))
+            verify_controls(request, ready)?
+            ready.workers = .Some(3)
+            assert (try verify_controls(request, ready)) is .Err
+            ready.workers = .Some(limits.workers)
+            ready.drain_ms = .Some(1000)
+            assert (try verify_controls(request, ready)) is .Err
+            ready.drain_ms = .Some(limits.drain_ms)
+            ready.realtime = .Some(if limits.sse { "off" } else { "sse" })
+            assert (try verify_controls(request, ready)) is .Err
+        }
+    }
+}
+
+test "capacity must cover workers, stay within bounds and match an explicit request" {
+    let .Server(request) = dispatch(["server", "--workers", "2"]).action else { assert false; return }
+    let ready = vamp_web.server_ready(2345, .Some(request.limits))
+    for slots in [0u64, 1, 257] {
+        ready.max_in_flight = .Some(slots)
+        assert (try verify_controls(request, ready)) is .Err
+    }
+    for slots in [2u64, 256] {
+        ready.max_in_flight = .Some(slots)
+        verify_controls(request, ready)?
+    }
+    ready.max_in_flight = .None
+    assert (try verify_controls(request, ready)) is .Err
+    let .Server(explicit) = dispatch(["dev", "--max-in-flight", "4"]).action else { assert false; return }
+    let other = vamp_web.server_ready(2345, .Some(.{ max_in_flight: 12 }))
+    assert (try verify_controls(explicit, other)) is .Err
+    let .Server(defaults) = dispatch(["server"]).action else { assert false; return }
+    other.realtime = .None
+    assert (try verify_controls(defaults, other)) is .Err
+    assert (try verify_controls(defaults, vamp_web.ServerReady { event: "ready", port: 2345, max_in_flight: .Some(12) })) is .Err
 }
 
 test "an app with port-only readiness remains usable without server controls" {

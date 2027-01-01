@@ -6,15 +6,16 @@ priv struct StudioOptions {
     @cli.Command(default: "0")
     port: u16
     no_open: bool = false
+    backend: bool = false
     mcp: bool = false
 }
 
 priv fn studio_command() -> Command {
     Command { handler: .Studio, info: CommandInfo {
-        path: "db studio", usage: "vamp db studio [--database PATH|URL] [--port N] [--no-open] [--mcp]",
-        description: "Open Vampiric Studio for a local Hemocortex database. Use the example's development target or storage/databases/development.hcx.",
-        arguments: ["[--database FILE.hcx|hc://127.0.0.1:PORT]", "[--port N]", "[--no-open]", "[--mcp]"],
-        examples: ["vamp db studio", "vamp db studio --database tmp/trial.hcx",
+        path: "db studio", usage: "vamp db studio [--backend | --mcp] [--database PATH|URL] [--port N] [--no-open]",
+        description: "Open Hemocortex Studio for the example's development database or storage/databases/development.hcx. Use --backend for a separate database and data API in tmp/backend.hcx.",
+        arguments: ["[--backend | --mcp]", "[--database FILE.hcx|hc://127.0.0.1:PORT]", "[--port N]", "[--no-open]"],
+        examples: ["vamp db studio", "vamp db studio --backend", "vamp db studio --database tmp/trial.hcx",
                    "vamp db studio --database hc://127.0.0.1:4949 --port 54321 --no-open",
                    "vamp db studio --mcp --database hc://127.0.0.1:4949"],
         mutating: true,
@@ -22,6 +23,10 @@ priv fn studio_command() -> Command {
 }
 
 priv fn parse_studio(move options: StudioOptions) -> Action {
+    if options.mcp && options.backend {
+        return .Print(usage_error("db studio", code: "VAMP_INVALID_ARGUMENT",
+            message: "Choose either --backend for the data API or --mcp for database tools.", next: "vamp help db studio"))
+    }
     if options.mcp && (options.port != 0 || options.no_open) {
         return .Print(usage_error("db studio", code: "VAMP_INVALID_ARGUMENT",
             message: "MCP uses standard input and output. Omit browser options.", next: "vamp help db studio"))
@@ -47,13 +52,20 @@ priv fn studio_program() -> str needs { std.sys.Env, std.sys.Fs } fails { Diagno
     std.sys.which("hc_studio", .BinaryOnly) ?? fail missing
 }
 
-priv fn studio_target(root: str, selected: Option<str>) -> str needs { std.sys.Fs }
+priv fn studio_target(root: str, selected: Option<str>, backend: bool = false) -> str needs { std.sys.Fs }
     fails { std.sys.IoError, Diagnostic } {
     let settings = load_example_targets(root)?
+    // Backend initializes its own schema. Never implicitly reuse an app's file or listener.
     let fallback = if settings is .Some(example) { example.development.clone() } else { "storage/databases/development.hcx" }
     let target = if selected is .Some(path) { path.clone() }
+        else if backend { "tmp/backend.hcx" }
         else if fallback == "storage/databases/development.hcx" { development_file(root, "development.hcx")? }
         else { fallback }
+    if backend && selected is .None && settings is .Some(example) && target == example.development {
+        fail Diagnostic { code: "VAMP_DATABASE_ENVIRONMENT",
+            message: "This example already uses tmp/backend.hcx for development.",
+            hint: .Some("Choose a separate file with vamp db studio --backend --database tmp/reader.hcx.") }
+    }
     let address = if target.starts_with("hc://") { target.clone() } else { std.path.normalize(std.path.join(root, target)) }
     if settings is .Some(example) && (address == example.testing || address == std.path.join(root, example.testing)) {
         fail Diagnostic { code: "VAMP_DATABASE_ENVIRONMENT", message: "The example's test database is reserved for tests." }
@@ -76,13 +88,14 @@ priv fn studio_process(cwd: str, options: StudioOptions, program: str) -> std.sy
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Diagnostic } {
     let root = find_root(cwd, "package.blood")? ?? cwd
     let project = std.path.file_name(root) ?? "Local"
-    let target = studio_target(root, options.database)?
+    let target = studio_target(root, options.database, options.backend)?
     if options.mcp {
         let server = tool_command(root, program, ["--mcp", "--database", target])
         server.timeout_ns = 0
         return server
     }
     let args: Vec<str> = ["--database", target, "--project", project, "--port", "${options.port}"]
+    if options.backend { args.push("--backend") }
     if options.no_open { args.push("--no-open") }
     let cmd = tool_command(root, program, move args)
     cmd.timeout_ns = 0
@@ -98,8 +111,8 @@ priv fn studio_process(cwd: str, options: StudioOptions, program: str) -> std.sy
 
 priv fn studio_exit(status: std.sys.Exit, mcp: bool) -> Reply {
     if mcp && status == .Code(0) { return success("db studio", Data {}) }
-    if status == .Code(0) { return success("db studio", Data { summary: "Vampiric Studio stopped." }) }
-    let error = failure("db studio", Diagnostic { code: "VAMP_STUDIO_EXIT", message: "Vampiric Studio exited with an error.",
+    if status == .Code(0) { return success("db studio", Data { summary: "Hemocortex Studio stopped." }) }
+    let error = failure("db studio", Diagnostic { code: "VAMP_STUDIO_EXIT", message: "Hemocortex Studio exited with an error.",
         hint: .Some("If a server already owns the file, pass its hc://127.0.0.1:PORT address to --database.") })
     if status is .Code(code) { error.body.data.child_status = .Some(code) }
     error
@@ -124,7 +137,7 @@ priv fn run_studio(options: StudioOptions, json: bool) -> Reply
             }
         }
     } catch {
-        std.sys.IoError { path, .. } => failure(name, Diagnostic { code: "VAMP_STUDIO_IO", message: "Vampiric Studio I/O failed at $path." }),
+        std.sys.IoError { path, .. } => failure(name, Diagnostic { code: "VAMP_STUDIO_IO", message: "Hemocortex Studio I/O failed at $path." }),
         diagnostic => failure(name, diagnostic),
     }
 }

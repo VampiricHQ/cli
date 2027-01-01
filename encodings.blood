@@ -1,0 +1,76 @@
+namespace vamp
+
+// Keep the extension local so the CLI itself can still build with the
+// previous Web pin. Only publish it for applications with a matching server.
+@derive(std.Json)
+priv struct ReleaseGzip { file: str, digest: str }
+
+@derive(std.Json)
+priv struct EncodedRelease {
+    version: u8 = 1
+    entries: Vec<vamp_web.AssetEntry>
+    expired: Vec<vamp_web.AssetEntry> = []
+    gzip: Vec<ReleaseGzip>
+}
+
+priv const ENCODING_RUNTIME: str = "framework/vamp_server/assets.blood"
+priv const ASSET_REQUEST: str = "pub fn asset_request("
+
+priv fn install_asset_request(mut files: Vec<Proposal>) {
+    for file in files {
+        if file.path == ENCODING_RUNTIME && file.content.contains(ASSET_REQUEST) { break }
+    } else { return }
+    for i in 0..files.len() {
+        if files[i].path != "config/routes.blood" { continue }
+        files[i].content = files[i].content.replace(r#"vamp_server.asset_response(config.assets, req.param(0) ?? "")"#,
+            r#"vamp_server.asset_request(config.assets, req.param(0) ?? "", req)"#)
+            .replace("\"vamp_server.asset_response\"", "\"vamp_server.asset_request\"")
+    }
+}
+
+// Only the native release gets precompressed representations. Preserve
+// the working asset manifest, expiry history and static export URLs.
+priv fn package_encodings(root: str, payload: str, current: vamp_web.AssetManifest, mut files: Vec<ReleaseFile>) -> str
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
+    let config = "app/assets/encodings.json"
+    if !inspect_path(root, config, false)? { return std.json.encode(current) }
+    let choices = std.json.decode<Vec<str>>(asset_text(root, config)?) ?? fail asset_problem(config, "Expected [\"gzip\"]")
+    if choices != ["gzip"] { fail asset_problem(config, "Expected [\"gzip\"]") }
+    let aware = (context_source(root, "config/routes.blood") ?? "").contains("vamp_server.asset_request(") ||
+                (context_source(root, "config/dispatch.blood") ?? "").contains("vamp_server.asset_request(")
+    if !aware || !(context_source(root, ENCODING_RUNTIME) ?? "").contains(ASSET_REQUEST) {
+        fail asset_problem(config, "Update the vendored server and use vamp_server.asset_request in config/routes.blood or config/dispatch.blood")
+    }
+    let total = 0u64
+    let seen: Vec<str> = []
+    let gzip: Vec<ReleaseGzip> = []
+    for item in current.entries {
+        let plain = std.sys.Fs.read_regular_bounded_nofollow("$payload/public/assets/${item.file}", vamp_web.MAX_ASSET_BYTES)?
+        total += plain.len()
+        if total > vamp_web.MAX_BUNDLE_BYTES { fail vamp_web.AssetError.Limit }
+        if plain.len() < 256 || (!item.file.ends_with(".css") && !item.file.ends_with(".wasm")) { continue }
+        let bytes = std.compress.gzip.compress_level(plain.view_of(), 6)
+        if bytes.len() >= plain.len() { continue }
+        total += bytes.len()
+        if total > vamp_web.MAX_BUNDLE_BYTES { fail vamp_web.AssetError.Limit }
+        let decoded = std.compress.gzip.decompress(bytes, plain.len()) ?? fail asset_problem(config, "Invalid gzip data")
+        if decoded != plain.view_of() { fail asset_problem(config, "Invalid gzip round trip") }
+        let digest = std.enc.hex_str(std.crypto.sha256(bytes))
+        let path = "public/assets/vamp-$digest.gz"
+        if !seen.contains(path) {
+            let fd = std.sys.Fs.open("$payload/$path", .CreateNew)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, bytes)?
+            let saved = digest_file(payload, path)?
+            if saved.sha256 != digest { fail asset_problem(path, "Changed gzip representation") }
+            files.push(saved)
+            seen.push(path)
+        }
+        for existing in gzip { if existing.file == item.file { break } }
+        else { gzip.push(ReleaseGzip { file: item.file.clone(), digest }) }
+    }
+    if gzip.is_empty() { return std.json.encode(current) }
+    let text = std.json.encode(EncodedRelease { entries: current.entries.clone(), gzip })
+    if text.len() > vamp_web.MAX_MANIFEST_BYTES { fail vamp_web.AssetError.Limit }
+    text
+}

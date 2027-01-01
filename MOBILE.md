@@ -17,6 +17,20 @@ The official platform adapters require external SDK and host code. Keep
 application and generator code in Blood. Leave a platform experimental when
 it requires app-owned Objective-C, Java or other non-Blood glue.
 
+## Compare a connected reader
+
+The paired development workspace includes Web's
+[connected reader experiment](https://github.com/VampiricHQ/web/blob/c1baa25e40d164bfc9202bd551f69e1a6188b30f/framework/probes/connected/MOBILE.md).
+It exercises independent mobile HTTP requests, cancellation, retries and
+sign-out on the same loopback service as Chromium. Its
+[host guide](https://github.com/VampiricHQ/web/blob/c1baa25e40d164bfc9202bd551f69e1a6188b30f/framework/probes/connected/clients/ABI.md)
+documents the callback signatures and the remaining platform wiring.
+
+This experiment uses fictional sessions and a fixed story feed. Keep
+those controls in the fixture. Generated readers still fetch the public
+resource API described below. The Linux checks do not establish installed
+iOS or Android support.
+
 ## Prepare the application
 
 After following the [desktop reader guide](NATIVE.md), preview with

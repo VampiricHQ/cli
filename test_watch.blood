@@ -11,7 +11,10 @@ priv fn watch_tests(tool: ToolRequest) -> Reply
         let edits = EditWatch { snapshot: source_snapshot(app)? }
         loop {
             let result = provide { ToolRunner.Watched(signals) } { execute_tool(tool) }
-            if !result.body.errors.is_empty() && result.body.errors[0].code == "VAMP_CANCELLED" { return result }
+            if !result.body.errors.is_empty() {
+                let code = result.body.errors[0].code
+                if code == "VAMP_CANCELLED" || code == "VAMP_TEST_ENV" { return result }
+            }
             std.sys.Stdio.write_err_bytes_no_sigpipe(render(result))?
             std.sys.Stdio.eprintln("Watching for changes. Press Ctrl-C to stop.")
             loop {

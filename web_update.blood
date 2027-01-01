@@ -26,6 +26,17 @@ priv fn plan_web_modules(app: Project, local: str) -> Prepared needs { std.sys.F
         paths.push(path.clone())
     }
     if !paths.contains(manifest) { fail bad }
+    // Keep routing-only sites small. These two Web modules acquired private
+    // helpers since the first subset releases. Snapshot each destination
+    // before planning a create, even when it is absent from the old lock.
+    let additions: Vec<str> = []
+    for (owner, helper) in [("static_media", "avif"), ("assets", "encoding")] {
+        let path = "framework/vamp_web/$helper.blood"
+        if paths.contains("framework/vamp_web/$owner.blood") && !paths.contains(path) {
+            paths.push(path.clone())
+            additions.push(path)
+        }
+    }
     let state = snapshot(app.root, paths)?
     if original(state, WEB_LOCK)? != .Some(original_lock.clone()) { fail bad }
     let installed = runtime_version(original(state, manifest)? ?? fail bad, "vamp_web")?
@@ -57,6 +68,18 @@ priv fn plan_web_modules(app: Project, local: str) -> Prepared needs { std.sys.F
         plan.edits.push(Edit { change: .{ path, operation: "replace", reason: "Refresh Web $target module" },
                                before: .Some(current), after: .Some(next) })
     }
+    for path in additions {
+        if original(state, path)? is .Some {
+            fail plan_problem(path, "New Web dependency would overwrite a local file. Reconcile it before updating")
+        }
+        let relative = path.strip_prefix("framework/vamp_web/") ?? fail bad
+        if !inspect_path(web, relative, false)? { fail plan_problem(path, "Dependency missing from the requested Web release") }
+        let next = std.sys.Fs.read_regular_bounded_nofollow("$web/$relative", 4_194_304)?.to_str() ?? fail bad
+        record.files.push(WebModule { path: path.clone(), sha256: upgrade_digest(next) })
+        plan.edits.push(Edit { change: .{ path: path.clone(), operation: "create", reason: "Include required Web $target module" },
+                               before: .None, after: .Some(next) })
+    }
+    if !additions.is_empty() { record.files.sort_by { a, b => a.path.cmp(b.path) } }
     if !plan.edits.is_empty() {
         plan.edits.push(Edit { change: .{ path: WEB_LOCK, operation: "replace", reason: "Record Web module digests" },
                                before: .Some(original_lock), after: .Some("${std.json.encode(record)}\n") })

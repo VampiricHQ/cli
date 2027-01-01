@@ -2,6 +2,15 @@
 
 We want Vamp CLI to be **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. The CLI has its own releases and brings Blood toolchains, project creation, tests, builds and deployment together under `vamp`. [Vampiric Web](https://github.com/VampiricHQ/web) is the framework for web apps. A Blood library should be able to use the toolchain manager without installing Web or signing into Cloud.
 
+## Development build 0.0.18
+
+- [x] Generate opt-in Wasm islands with `--static --islands` or `--full-stack --islands`. The starter requires the pinned Blood Web DOM host. Plain HTML stays independent.
+- [x] Check publication links, page budgets and mount paths. Verify explicitly declared page reuse and package a paired public tree and native server with the mixed application entry point.
+- [x] Package negotiated gzip representations for native apps that opt in. Keep existing asset fingerprints and ordinary HTML form submissions.
+- [x] Keep a compatible public search field during a local Chromium restart with the opt-in development adapter.
+
+The [Web checklist](https://github.com/VampiricHQ/web/blob/main/ROADMAP.md#work-remaining) tracks browser persistence and installed mobile support separately. The stable installer remains on the published release until the development archive is released.
+
 ## Available in 0.0.5
 
 - Generate pages, actions and data in `app/pages`, `app/actions` and `app/data`. Serve HTML and JSON from the same actions file. Add scoped relationship queries and choose how dependent records are deleted.
@@ -19,9 +28,9 @@ We want Vamp CLI to be **the [Vite+](https://viteplus.dev/guide/) of the Blood e
 3. Use `vamp blood use 0.0.24` for the current shell and `vamp blood pin 0.0.24` for a project. Respect the existing workspace toolchain field. Report conflicts before changing anything.
 4. Make builds reproducible in CI. Test two projects with different pins, offline reuse and removal of an unused version.
 
-## In development · Hemocortex and Vampiric Studio
+## In development · Hemocortex Studio
 
-Vamp CLI 0.0.5 includes [`vamp db studio`](README.md#open-vampiric-studio). It runs a project database in the foreground or attaches to a compatible loopback server. The remaining commands below are proposals. Aim for feature parity with [Supabase local development](https://supabase.com/docs/guides/local-development) and the [hosted platform](https://supabase.com/docs/guides/platform). Use the same Studio interface locally and online, with the project, environment and active role always visible.
+Vamp CLI 0.0.5 includes [`vamp db studio`](README.md#open-hemocortex-studio). It runs a project database in the foreground or attaches to a compatible loopback server. The remaining commands below are proposals. Aim for feature parity with [Supabase local development](https://supabase.com/docs/guides/local-development) and the [hosted platform](https://supabase.com/docs/guides/platform). Use the same Studio interface locally and online, with the project, environment and active role always visible.
 
 ### Local development
 

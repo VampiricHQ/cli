@@ -6,8 +6,9 @@ priv fn index_head(heading: str, name: str, home: bool) -> html.Html {
     seo_head(path, "$heading · $name", summary)
 }
 
-priv fn article_head(post: PublicPost, name: str, content: PostContent, copied: Map<str, str>) -> html.Html {
+priv fn article_head(post: PublicPost, name: str, content: PostContent, copied: Map<str, str>, summary: str = "") -> html.Html {
     let image = ""
     if content.cover_id is .Some(id) && copied.lookup(id) is .Some(path) { image = "/$path" }
-    seo_head("/posts/${post.slug}/", "${post.title} · $name", content.body, true, image, content.cover_alt)
+    let text = if summary.is_empty() { content.body.clone() } else { summary.clone() }
+    seo_head("/posts/${post.slug}/", "${post.title} · $name", text, true, image, content.cover_alt)
 }

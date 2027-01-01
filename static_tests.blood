@@ -240,6 +240,53 @@ priv layer ToolRunner.FeedEntry(expected: str): ToolRunner needs { std.sys.Fs } 
     }
 }
 
+priv layer ToolRunner.RejectedFeed: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.program == "blood" { return ChildReport { status: 0, stdout: r#"{"ok":true}"# } }
+        ChildReport { status: 1, stdout: "private-renderer-output" }
+    }
+}
+
+test "feed failures point to the relative JSON file without exposing story or renderer content" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              ToolRunner.RejectedFeed } {
+        let app = context_app()
+        asset_fixture()?
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.Fs.make_dir_all("/app/content")?
+        std.sys.Fs.make_dir_all("/app/dist")?
+        std.sys.write_text("/app/dist/index.html", "previous")?
+        std.sys.write_text("/app/config/static.blood", "$STATIC_DIRECTORY\n// vamp:feed json site.feed.main\n")?
+        std.sys.write_text("/app/content/posts.json", r#"[{"slug":"lake","title":"private-title","body":"private-body","published":true,"tags":["ice","ice"]}]"#)?
+        for stock in [false, true] {
+            let issue: Option<Diagnostic> = try {
+                if stock {
+                    render_publication(app, "/app/tmp/stock", .None, .Some("/app/content/posts.json"), false)?
+                } else {
+                    let _ = build_site(app, .{}, true, .None, .Some("content/posts.json"))?
+                }
+                .None
+            } catch {
+                std.sys.IoError { .. } => .None,
+                diagnostic => .Some(diagnostic),
+            }
+            let .Some(problem) = issue else { fail std.NotFound {} }
+            assert problem.code == "VAMP_STATIC" && problem.path == .Some("content/posts.json")
+            let hint = problem.hint ?? ""
+            for word in ["published", "slugs", "unique", "tags", "images"] { assert hint.contains(word) }
+            assert !std.json.encode(problem).contains("private-")
+            assert std.sys.Fs.read_text("/app/dist/index.html")? == "previous"
+            assert !std.sys.Fs.exists("/app/tmp/vamp-static")?
+        }
+        let result = try { build_site(app, .{}, true, .None)? } catch {
+            std.sys.IoError { .. } => fail std.NotFound {},
+            diagnostic => failure("build", diagnostic),
+        }
+        assert result.body.errors[0].path == .Some(STATIC_EXPORTER)
+        assert result.body.errors[0].message.contains("entry point")
+    }
+}
+
 test "only a feed build with the separate entry declaration compiles site.feed.main" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
         let app = context_app()

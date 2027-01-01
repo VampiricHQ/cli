@@ -1,0 +1,55 @@
+namespace vamp
+
+test "gzip is a release-only opt in, verified and counted in the file inventory" {
+    provide { std.sys.MemFs, ToolRunner.NoImages } {
+        asset_fixture()?
+        let css = std.text.repeat(".reader{color:navy}", 80)
+        std.sys.write_text("/app/public/assets/vamp.css", css)?
+        let files: Vec<ReleaseFile> = []
+        let _ = package_assets("/app", "/plain", mut files)?
+        let plain = vamp_web.read_asset_manifest(asset_text("/plain", ASSET_MANIFEST)?)?
+        assert !std.json.encode(plain).contains("gzip")
+        std.sys.write_text("/app/app/assets/encodings.json", "[\"gzip\"]")?
+        files = []
+        let unsupported: Option<str> = try package_assets("/app", "/unsupported", mut files)
+        assert unsupported is .None
+        std.sys.Fs.make_dir_all("/app/framework/vamp_server")?
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.write_text("/app/$ENCODING_RUNTIME", ASSET_REQUEST)?
+        std.sys.write_text("/app/config/routes.blood", "vamp_server.asset_request(")?
+        files = []
+        let _ = package_assets("/app", "/release", mut files)?
+        let manifest = std.json.decode<EncodedRelease>(asset_text("/release", ASSET_MANIFEST)?)?
+        assert manifest.entries == plain.entries && manifest.gzip.len() == 1
+        assert !asset_text("/app", ASSET_MANIFEST)?.contains("gzip")
+        let variant = manifest.gzip[0]
+        let path = "/release/public/assets/vamp-${variant.digest}.gz"
+        let stored = std.sys.Fs.read(path)?
+        assert stored.len() < css.len() && std.compress.gzip.decompress(stored.view_of(), css.len())? == std.bytes.of_str(css)
+        assert valid_files("/release", files)
+        std.sys.write_text(path, "changed")?
+        assert !valid_files("/release", files)
+        std.sys.write_text("/app/config/routes.blood", "delegate to dispatch")?
+        std.sys.write_text("/app/config/dispatch.blood", "vamp_server.asset_request(")?
+        files = []
+        let _ = package_assets("/app", "/split", mut files)?
+        assert valid_files("/split", files)
+        assert asset_text("/split", ASSET_MANIFEST)? == asset_text("/release", ASSET_MANIFEST)?
+        std.sys.write_text("/app/app/assets/encodings.json", "[\"br\"]")?
+        let invalid: Option<str> = try package_assets("/app", "/invalid", mut files)
+        assert invalid is .None
+    }
+}
+
+test "new selects the request-aware fingerprint route only for a supporting runtime" {
+    provide { std.sys.MemFs } {
+        local_fixture()?
+        let request = NewRequest { app: "garden", local: "/source/web", dry_run: true }
+        let old = upgrade_file(app_sources("/work", request)?, "config/routes.blood")?
+        assert old.contains("vamp_server.asset_response(") && !old.contains("vamp_server.asset_request(")
+        std.sys.write_text("/source/server/assets.blood", ASSET_REQUEST)?
+        let fresh = upgrade_file(app_sources("/work", request)?, "config/routes.blood")?
+        assert fresh.contains(r#"vamp_server.asset_request(config.assets, req.param(0) ?? "", req)"#)
+        assert fresh.contains("handler: \"vamp_server.asset_request\"") && !fresh.contains("vamp_server.asset_response")
+    }
+}

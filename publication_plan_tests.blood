@@ -1,0 +1,59 @@
+namespace vamp
+
+test "an island URL must stay inside the mount and name a declared module in the actual output" {
+    provide { std.sys.MemFs } {
+        let stage = "/app/tmp/vamp-static"
+        let site = "$stage/site"
+        std.sys.Fs.make_dir_all("$site/assets")?
+        let html = r#"<section data-bw-src="/notes/assets/filter.wasm"></section>"#
+        let plan = vamp_web.PublicationPlan {
+            origin: "https://journal.example", mount: "/notes/",
+            pages: [.{ path: "/", view: "app/pages/archive.blood", html_bytes: html.len() }],
+        }
+        std.sys.write_text("$site/index.html", html)?
+        std.sys.write_text("$stage/publication.json", std.json.encode(plan))?
+        assert publication_refused(stage)
+        std.sys.write_text("$site/assets/filter.wasm", "module")?
+        assert publication_refused(stage)
+        plan.pages[0].references = [.{ file: "assets/filter.wasm" }]
+        std.sys.write_text("$stage/publication.json", std.json.encode(plan))?
+        std.sys.write_text("$site/index.html", html.replace("/notes/", "/other/"))?
+        assert publication_refused(stage)
+        std.sys.write_text("$site/index.html", html)?
+        let _ = publish_site("/app", stage)?
+        assert std.sys.Fs.read_text("/app/dist/assets/filter.wasm")? == "module"
+    }
+}
+
+test "a directory plan verifies real bytes and writes only public discovery files into dist" {
+    provide { std.sys.MemFs } {
+        let stage = "/app/tmp/vamp-static"
+        let site = "$stage/site"
+        std.sys.Fs.make_dir_all("$site/assets")?
+        let page = "<link rel=\"stylesheet\" href=\"/notes/assets/notes.css\"><a href=\"/notes/\">Home</a>"
+        let plan = vamp_web.PublicationPlan {
+            origin: "https://journal.example", mount: "/notes/",
+            pages: [.{ path: "/", view: "app/pages/posts.blood", html_bytes: page.len(),
+                       references: [.{ file: "assets/notes.css" }], budget: .Some(page.len() + 1) }],
+            discovery: .{ sitemap: true, robots: true, headers: true },
+        }
+        std.sys.write_text("$site/index.html", page)?
+        std.sys.write_text("$stage/publication.json", std.json.encode(plan))?
+        assert publication_refused(stage)
+        assert !std.sys.Fs.exists("/app/dist")?
+        std.sys.write_text("$site/assets/notes.css", "ab")?
+        assert publication_refused(stage)
+        std.sys.write_text("$site/assets/notes.css", "a")?
+        let _ = publish_site("/app", stage)?
+        assert std.sys.Fs.read_text("/app/dist/sitemap.xml")?.contains("https://journal.example/notes/")
+        let report = std.sys.Fs.read_text("/app/tmp/static-report.json")?
+        assert report.contains("app/pages/posts.blood") && report.contains("\"css\":1")
+        assert !std.sys.Fs.exists("/app/dist/publication.json")? && !std.sys.Fs.exists("/app/dist/static-report.json")?
+        std.sys.Fs.make_dir_all("$site/assets")?
+        std.sys.write_text("$site/index.html", page)?
+        std.sys.write_text("$site/assets/notes.css", "exceeds budget")?
+        assert publication_refused(stage)
+        assert std.sys.Fs.read_text("/app/dist/assets/notes.css")? == "a"
+        assert std.sys.Fs.read_text("/app/tmp/static-report.json")? == report
+    }
+}

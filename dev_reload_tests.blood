@@ -1,0 +1,47 @@
+namespace vamp
+
+test "development reload compares successful sources across failed edits, removals and shared-type changes" {
+    let style = Source { path: "/app/public/assets/site.css", size: 9, modified: 1 }
+    let island = Source { path: "/app/app/interactions/search.blood", size: 1, modified: 1 }
+    let shared = Source { path: "/app/shared/story.blood", size: 1, modified: 1 }
+    let server = Source { path: "/app/app/data/post.blood", size: 1, modified: 1 }
+    assert development_change("/app", [], [style.clone()]).kind == .Styles
+    assert development_change("/app", [island], []).kind == .Interaction("search")
+    assert development_change("/app", [], [server]).kind == .Server
+    let active = [style.clone(), shared.clone()]
+    shared.modified = 2
+    style.modified = 2
+    let repaired = development_change("/app", active, [style, shared])
+    assert repaired.kind == .Contract && repaired.path == "shared/story.blood"
+}
+
+test "development asset refresh keeps the previous manifest and unrelated public files on a conflict" {
+    provide { std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "dev-islands")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let assets = "$root/public/assets"
+        let stage = "$assets/.vamp-stage"
+        std.sys.Fs.make_dir_all(stage)?
+        let host = vamp_web.island_host_file()
+        let plan = vamp_web.IslandManifest.empty()
+        let data = "${plan.json()}\n"
+        std.sys.write_text("$stage/$host", "matching host")?
+        std.sys.write_text("$stage/$ISLAND_NOTICE", "notice")?
+        std.sys.write_text("$stage/islands.json", data)?
+        std.sys.write_text("$assets/owner.css", "local")?
+        publish_dev_islands(root, stage, plan)?
+        assert std.sys.Fs.read_text("$assets/$host")? == "matching host"
+        assert std.sys.Fs.read_text("$assets/islands.json")? == data
+        std.sys.write_text("$stage/islands.json", data)?
+        publish_dev_islands(root, stage, plan)?
+        std.sys.Fs.remove("$stage/$host")?
+        std.sys.write_text("$stage/$host", "different")?
+        std.sys.write_text("$stage/islands.json", "never installed")?
+        let conflict: Option<()> = try publish_dev_islands(root, stage, plan)
+        assert conflict is .None
+        assert std.sys.Fs.read_text("$assets/islands.json")? == data
+        assert std.sys.Fs.read_text("$assets/$host")? == "matching host"
+        assert std.sys.Fs.read_text("$assets/owner.css")? == "local"
+    }
+}

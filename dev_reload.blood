@@ -1,0 +1,100 @@
+namespace vamp
+
+priv struct DevChange { path: str, kind: vamp_browser.DevEdit }
+
+priv fn classify_edit(path: str) -> vamp_browser.DevEdit {
+    if path.ends_with(".css") { return .Styles }
+    if path.starts_with("shared/") || path.starts_with("config/") || path.starts_with("clients/") ||
+       path == "workspace.blood" || path == "package.blood" { return .Contract }
+    if (try path.strip_prefix("app/interactions/")) is .Ok(file) &&
+       (try file.strip_suffix(".blood")) is .Ok(name) && !name.contains("/") { return .Interaction(name.clone()) }
+    .Server
+}
+
+// Diff against the last process that actually announced readiness, so a
+// failed shared edit cannot be lost when the next save only touches CSS.
+priv fn development_change(root: str, active: [Source], next: [Source]) -> DevChange {
+    let i = 0u64
+    let j = 0u64
+    let result: Option<DevChange> = .None
+    while i < active.len() || j < next.len() {
+        let file = ""
+        if j == next.len() || (i < active.len() && active[i].path < next[j].path) {
+            file = active[i].path.clone()
+            i += 1
+        } else if i == active.len() || next[j].path < active[i].path {
+            file = next[j].path.clone()
+            j += 1
+        } else {
+            if active[i] != next[j] { file = next[j].path.clone() }
+            i += 1
+            j += 1
+        }
+        if file.is_empty() { continue }
+        let path = std.path.relative(root, file)
+        let kind = classify_edit(path)
+        if kind is .Contract { return DevChange { path, kind } }
+        if result is .Some(prior) {
+            if prior.kind == kind { continue }
+            // Mixed impacts require a coordinated refresh.
+            result = .Some(DevChange { path, kind: .Contract })
+        } else { result = .Some(DevChange { path, kind }) }
+    }
+    result ?? DevChange { path: "application", kind: .Server }
+}
+
+priv fn announce_update(edit: DevChange, port: u16) needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let session = std.sys.Env.var("VAMP_DEV_SESSION") ?? return
+    if !vamp_browser.local_driver(session) {
+        std.sys.Stdio.eprintln("Browser update disabled. Use a loopback ChromeDriver session.")
+        return
+    }
+    let outcome = vamp_browser.reload_development(session, port, edit.kind, std.perf.now_ns()) ?? .RefreshRequired
+    let message = match outcome {
+        .StylesApplied => "Updated the stylesheet in place.",
+        .FilterRestored => "Replaced the island and restored its public filter.",
+        .Unchanged => "No browser change outside the local development home page.",
+        .RefreshRequired => "Save any unsaved input and refresh. The new view or data contract needs a fresh page.",
+    }
+    std.sys.Stdio.eprintln("Server restarted. $message")
+}
+
+// A live process has its own asset snapshot. Install only complete files,
+// switch the manifest last, and leave unrelated public assets alone.
+priv fn publish_dev_islands(root: str, stage: str, plan: vamp_web.IslandManifest)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let manifest = "public/assets/islands.json"
+    if inspect_path(root, manifest, false)? {
+        let _ = vamp_web.read_island_manifest(asset_text(root, manifest)?)
+            ?? fail asset_problem(manifest, "Move the unrecognized island manifest aside before rebuilding")
+    }
+    let files = plan.files().to_vec()
+    files.push(vamp_web.island_host_file())
+    files.push(ISLAND_NOTICE.clone())
+    let linked: Vec<str> = []
+    errdefer { for path in linked.clone() { let _ = try std.sys.Fs.remove(path) } }
+    for file in files {
+        let target = "public/assets/$file"
+        if inspect_path(root, target, false)? {
+            let prior = std.sys.Fs.read_regular_bounded_nofollow("$root/$target", vamp_web.MAX_ASSET_BYTES)?
+            let next = std.sys.Fs.read_regular_bounded_nofollow("$stage/$file", vamp_web.MAX_ASSET_BYTES)?
+            if prior.view_of() != next.view_of() { fail asset_problem(target, "Refusing to replace an edited asset") }
+        } else {
+            std.sys.Fs.link_os(std.path.OsPath.from_str("$stage/$file"), std.path.OsPath.from_str("$root/$target"))?
+            linked.push("$root/$target")
+        }
+    }
+    std.sys.Fs.rename("$stage/islands.json", "$root/$manifest")?
+}
+
+priv fn compile_dev_islands(app: Project) needs { std.sys.Env, std.sys.Fs, ToolRunner }
+    fails { Diagnostic, std.sys.IoError } {
+    if island_bindings(app.root)?.is_empty() { return }
+    let folder = "public/assets"
+    if !inspect_path(app.root, folder, true)? { fail asset_problem(folder, "Missing asset directory") }
+    let stage = "${app.root}/$folder/.vamp-stage"
+    std.sys.Fs.create_dir_mode(stage, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(stage) }
+    let plan = stage_islands(app, stage, .Development(app.root.clone()))? ?? return
+    publish_dev_islands(app.root, stage, plan)?
+}

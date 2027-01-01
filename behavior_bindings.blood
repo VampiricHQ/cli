@@ -155,6 +155,6 @@ priv fn behavior_bindings(root: str, check_view: bool = true, only: Option<str> 
         } else if line.starts_with("behaviors.push(") || line.starts_with("// vamp:key behavior ") ||
                   line.starts_with("// vamp:done behavior ") { fail invalid }
     }
-    if !closed { fail invalid }
+    if !closed && (inside || !body.contains("// vamp:begin islands")) { fail invalid }
     registrations
 }

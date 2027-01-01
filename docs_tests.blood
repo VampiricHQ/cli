@@ -118,6 +118,11 @@ test "every runtime extension has an offline, versioned install command with exp
                 assert text.contains("OpenAI") && text.contains("Anthropic") && text.contains("Ollama")
                 assert text.contains("http.Client.Stub") && text.contains("cloud")
             }
+        } else if name == "oidc" {
+            assert text.contains("--caps Clock,Fs,Net,Process,Random,Scheduler --allow-ffi")
+            assert text.contains("Botan 3") && text.contains("OpenID Connect")
+        } else if name == "icons" {
+            assert text.contains("extension_icon") && !text.contains("--caps") && !text.contains("--allow-ffi")
         } else if name == "mcp" {
             assert text.contains("--caps Clock,Fs,Net,Process,Random,Scheduler")
             assert text.contains("denied by default") && text.contains("extension_mcp")
@@ -162,6 +167,7 @@ test "offline guidance describes static promotion and built-in PostgreSQL" {
 test "testing and debugging share one command and the toolkit points to CI" {
     let tests = render(doc_result(["docs", "testing"]))
     assert tests.contains("--watch") && tests.contains("--fail-fast") && tests.contains("--exact")
+    assert tests.contains("--test-env VAMP_TEST_BROWSER_BIN")
     assert render(doc_result(["docs", "debugging"])).contains("vamp context --route")
     let kit = render(doc_result(["docs", "toolkit"]))
     assert kit.contains("vamp check --lint") && kit.contains("vamp ci")

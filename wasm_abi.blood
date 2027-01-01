@@ -30,18 +30,19 @@ priv fn wasm_u32(mut cursor: WasmCursor, bytes: [u8]) -> Option<u64> {
 }
 
 @derive(Copy, Eq)
-priv enum WasmSignature { Void, PairVoid, Value, PairValue, Other }
+priv enum WasmSignature { Void, PairVoid, Value, PairValue, IslandOpen, IslandMount, IslandEvent, IslandNotify, IslandClose, Other }
 
-priv fn wasm_operands(mut cursor: WasmCursor, bytes: [u8], mut all_i32: bool) -> Option<u64> {
+priv fn wasm_operands(mut cursor: WasmCursor, bytes: [u8]) -> Option<Vec<u8>> {
     let count = wasm_u32(mut cursor, bytes) ?? return .None
     if count > 64 { return .None }
+    let types: Vec<u8> = []
     for _ in 0..count {
         let operand = wasm_byte(mut cursor, bytes) ?? return .None
         // Blood emits single-byte numeric value types (v128 through i32).
         if operand < 123 || operand > 127 { return .None }
-        if operand != 127 { all_i32 = false }
+        types.push(operand)
     }
-    .Some(count)
+    .Some(types)
 }
 
 priv fn wasm_types(mut cursor: WasmCursor, bytes: [u8], mut types: Vec<WasmSignature>) -> bool {
@@ -50,12 +51,16 @@ priv fn wasm_types(mut cursor: WasmCursor, bytes: [u8], mut types: Vec<WasmSigna
     for _ in 0..count {
         let form = wasm_byte(mut cursor, bytes) ?? return false
         if form != 96 { return false }
-        let all_i32 = true
-        let params = wasm_operands(mut cursor, bytes, mut all_i32) ?? return false
-        let results = wasm_operands(mut cursor, bytes, mut all_i32) ?? return false
-        if !all_i32 || results > 1 { types.push(.Other) }
-        else if params == 0 { types.push(if results == 0 { .Void } else { .Value }) }
-        else if params == 2 { types.push(if results == 0 { .PairVoid } else { .PairValue }) }
+        let params = wasm_operands(mut cursor, bytes) ?? return false
+        let results = wasm_operands(mut cursor, bytes) ?? return false
+        if params == [127, 127, 127, 127] && results == [126] { types.push(.IslandOpen) }
+        else if params == [126, 127, 127] && results == [127] { types.push(.IslandMount) }
+        else if params == [126, 127, 127, 127, 127, 127] && results == [127] { types.push(.IslandEvent) }
+        else if params == [126, 127, 127, 127, 127, 127, 127] && results == [127] { types.push(.IslandNotify) }
+        else if params == [126] && results.is_empty() { types.push(.IslandClose) }
+        else if !results.is_empty() && results != [127] { types.push(.Other) }
+        else if params.is_empty() { types.push(if results.is_empty() { .Void } else { .Value }) }
+        else if params == [127, 127] { types.push(if results.is_empty() { .PairVoid } else { .PairValue }) }
         else { types.push(.Other) }
     }
     true
@@ -72,9 +77,10 @@ priv fn wasm_memory(mut cursor: WasmCursor, bytes: [u8]) -> bool {
     maximum >= minimum && maximum <= 65536
 }
 
-priv fn wasm_exports(mut cursor: WasmCursor, bytes: [u8], functions: Vec<WasmSignature>) -> bool {
+priv fn wasm_exports(mut cursor: WasmCursor, bytes: [u8], functions: Vec<WasmSignature>, island: bool) -> bool {
     let count = wasm_u32(mut cursor, bytes) ?? return false
-    if count != 7 { return false }
+    // The optional eleventh export is for asynchronous host callbacks.
+    if (island && count != 10 && count != 11) || (!island && count != 7) { return false }
     let seen: Vec<str> = []
     for _ in 0..count {
         let length = wasm_u32(mut cursor, bytes) ?? return false
@@ -92,8 +98,15 @@ priv fn wasm_exports(mut cursor: WasmCursor, bytes: [u8], functions: Vec<WasmSig
             let signature: WasmSignature = match name {
                 "__wasm_call_ctors" => .Void,
                 "blood_free" => .PairVoid,
-                "blood_alloc" | "vamp_title_utf8_v1" => .PairValue,
-                "__blood_last_trap_ptr" | "vamp_client_abi_v1" => .Value,
+                "blood_alloc" => .PairValue,
+                "__blood_last_trap_ptr" => .Value,
+                "vamp_title_utf8_v1" if !island => .PairValue,
+                "vamp_client_abi_v1" if !island => .Value,
+                "bw_open_entry" if island => .IslandOpen,
+                "bw_mount" | "bw_resume" if island => .IslandMount,
+                "bw_event" if island => .IslandEvent,
+                "bw_notify" if island && count == 11 => .IslandNotify,
+                "bw_close" if island => .IslandClose,
                 _ => return false,
             }
             if functions[index] != signature { return false }
@@ -102,7 +115,10 @@ priv fn wasm_exports(mut cursor: WasmCursor, bytes: [u8], functions: Vec<WasmSig
     true
 }
 
-priv fn client_abi(bytes: [u8]) -> bool {
+priv fn client_abi(bytes: [u8]) -> bool { portable_abi(bytes, false) }
+priv fn island_abi(bytes: [u8]) -> bool { portable_abi(bytes, true) }
+
+priv fn portable_abi(bytes: [u8], island: bool) -> bool {
     if bytes.len() < 8 || bytes.len() > vamp_web.MAX_ASSET_BYTES { return false }
     if bytes[0] != 0 || bytes[1] != 97 || bytes[2] != 115 || bytes[3] != 109 ||
        bytes[4] != 1 || bytes[5] != 0 || bytes[6] != 0 || bytes[7] != 0 { return false }
@@ -145,7 +161,7 @@ priv fn client_abi(bytes: [u8]) -> bool {
                 }
             },
             5 => { memory = wasm_memory(mut cursor, bytes) },
-            7 => { exports = wasm_exports(mut cursor, bytes, functions) },
+            7 => { exports = wasm_exports(mut cursor, bytes, functions, island) },
             10 => {
                 let count = wasm_u32(mut cursor, bytes) ?? return false
                 if count != functions.len() { return false }

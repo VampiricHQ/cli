@@ -1,0 +1,144 @@
+namespace vamp
+
+@derive(std.Json)
+priv struct PublicationReport {
+    version: u8 = 1
+    coverage: str = "incomplete"
+    pages: Vec<vamp_web.PageReport> = []
+    @std.Json(omit_empty) rebuild: Option<vamp_web.RebuildReport> = .None
+}
+
+priv fn check_public_link(plan: vamp_web.PublicationPlan, base: str, link: str, view: str,
+                          paths: Map<str, u64>, declared: Set<str>, loaded: bool) fails { Diagnostic } {
+    if link.is_empty() || link.starts_with("#") { return }
+    let url = std.url.resolve("${plan.origin}$base", link)
+        ?? fail site_error(view, "Invalid link in $base.")
+    if !url.text.starts_with("${plan.origin}/") { return }
+    let raw = url.path.strip_prefix(plan.mount)
+        ?? fail site_error(view, "Link in $base escapes the site mount at ${url.path}.")
+    let file = if raw.is_empty() || raw.ends_with("/") { "${raw}index.html" } else { raw.clone() }
+    // The fixed-page starter links to clean paths such as /about.
+    if !loaded && !raw.ends_with("/") && paths.contains("$raw/index.html") { return }
+    if !paths.contains(file) { fail site_error(view, "Missing ${url.path} referenced by $base.") }
+    if loaded && !declared.contains(file) {
+        fail site_error(view, "Declare $file in the page assets for $base.")
+    }
+}
+
+// Check local CSS url() references relative to the stylesheet, not the page.
+// Skip comments and quoted content (for example generated text).
+priv fn check_style_links(plan: vamp_web.PublicationPlan, base: str, css: str, view: str,
+                          paths: Map<str, u64>, declared: Set<str>) fails { Diagnostic } {
+    let i = 0u64
+    while i < css.len() {
+        let c = css.byte(i)
+        if c == '/' && i + 1 < css.len() && css.byte(i + 1) == '*' {
+            i = (css.find_from("*/", i + 2) ?? break) + 2
+            continue
+        }
+        if c == '"' || c == '\'' {
+            i += 1
+            while i < css.len() && css.byte(i) != c {
+                if css.byte(i) == '\\' { i += 1 }
+                i += 1
+            }
+            i += 1
+            continue
+        }
+        if (c != 'u' && c != 'U') || i + 4 > css.len() ||
+            (css.byte(i + 1) != 'r' && css.byte(i + 1) != 'R') ||
+            (css.byte(i + 2) != 'l' && css.byte(i + 2) != 'L') || css.byte(i + 3) != '(' {
+            i += 1
+            continue
+        }
+        i += 4
+        seo_space(css, mut i)
+        if i == css.len() { fail site_error(view, "Invalid url() in $base.") }
+        let quoted = css.byte(i) == '"' || css.byte(i) == '\''
+        let stop = if quoted { css.byte(i) } else { ')' }
+        if quoted { i += 1 }
+        let start = i
+        while i < css.len() && css.byte(i) != stop { i += 1 }
+        if i == css.len() { fail site_error(view, "Invalid url() in $base.") }
+        check_public_link(plan, base, css[start..i].trim(), view, paths, declared, true)?
+        i += 1
+    }
+}
+
+priv fn publication_text(root: str, file: str) -> str needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$file", 16_777_216)?
+    std.text.from_utf8_slice(bytes.view_of()) ?? fail site_error(file, "Expected UTF-8 for page inspection.")
+}
+
+priv fn check_page_links(root: str, plan: vamp_web.PublicationPlan, page: vamp_web.PageReport, paths: Map<str, u64>)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if paths.lookup(page.file) != .Some(page.eager.html) {
+        fail site_error(page.view, "Missing page or wrong HTML size for ${page.file}.")
+    }
+    let declared = Set.new<str>()
+    for item in page.references { let _ = declared.insert(item.file.clone()) }
+    let html = publication_text(root, page.file)?
+    for node in seo_elements(html, true) {
+        if node.name == "base" { fail site_error(page.view, "Use the declared site mount for all URLs.") }
+        let rel = node.attrs.get("rel") ?? ""
+        let loaded = node.name == "link" && rel != "canonical" && rel != "alternate" && rel != "next" && rel != "prev"
+        check_public_link(plan, page.url, node.attrs.get("href") ?? "", page.view, paths, declared, loaded)?
+        for field in ["src", "poster", "data-bw-src"] {
+            check_public_link(plan, page.url, node.attrs.get(field) ?? "", page.view, paths, declared, true)?
+        }
+    }
+    for item in page.references {
+        if item.file.ends_with(".css") {
+            let css = publication_text(root, item.file)?
+            check_style_links(plan, "${plan.mount}${item.file}", css, page.view, paths, declared)?
+        }
+    }
+}
+
+priv fn publication_outputs(plan: vamp_web.PublicationPlan, inventory: SiteInventory)
+    -> (PublicationReport, Vec<vamp_web.PublicationFile>) fails { vamp_web.PublicationError } {
+    let site = vamp_web.SiteMount.new(plan.origin, plan.mount)?
+    let files: Vec<str> = []
+    let assets: Vec<vamp_web.PublicationAsset> = []
+    for entry in inventory.entries {
+        if entry.path.ends_with("/") { continue }
+        files.push(entry.path.clone())
+        if !entry.path.ends_with(".html") {
+            assets.push(.{ file: entry.path.clone(), bytes: entry.bytes, digest: entry.sha256.clone() })
+        }
+    }
+    let pages = vamp_web.publication_report(site, plan.pages, assets)?
+    let generated = vamp_web.publication_files(site, plan.pages, files, plan.discovery)?
+    (PublicationReport { coverage: "declared", pages }, generated)
+}
+
+priv fn stage_report(stage: str, mut inventory: SiteInventory) needs { std.sys.Fs }
+    fails { Diagnostic, std.sys.IoError } {
+    if !inspect_path(stage, "publication.json", false)? {
+        exclusive("$stage/report", std.json.encode(PublicationReport {}))?
+        return
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$stage/publication.json", 16_777_216)?
+    let plan = std.json.decode_bytes<vamp_web.PublicationPlan>(bytes)
+        ?? fail site_error(STATIC_EXPORTER, "Invalid publication.json.")
+    if plan.version != 1 || plan.pages.len() != inventory.pages {
+        fail site_error(STATIC_EXPORTER, "Declare all HTML pages in a version 1 publication plan.")
+    }
+    let (report, outputs) = try { publication_outputs(plan, inventory)? } catch {
+        vamp_web.PublicationError { reason, view, file } =>
+            fail site_error(if view.is_empty() { STATIC_EXPORTER } else { view }, "$reason ($file)"),
+    }
+    let paths = Map.with_capacity<str, u64>(inventory.entries.len())
+    for entry in inventory.entries {
+        if !entry.path.ends_with("/") { paths.insert(entry.path.clone(), entry.bytes) }
+    }
+    for output in outputs { paths.insert(output.file.clone(), output.content.len()) }
+    for page in report.pages { check_page_links("$stage/site", plan, page, paths)? }
+    for output in outputs { exclusive("$stage/site/${output.file}", output.content)? }
+    if !outputs.is_empty() {
+        inventory = SiteInventory {}
+        site_inventory("$stage/site", "", mut inventory)?
+    }
+    report.rebuild = checked_rebuild(stage, inventory)?
+    exclusive("$stage/report", std.json.encode(report))?
+}

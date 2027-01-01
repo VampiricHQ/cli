@@ -1,0 +1,56 @@
+namespace vamp
+
+// Page reuse is independent of the native compiler cache. Even an exporter
+// restored from that cache must match the previous executable byte for byte.
+priv fn rebuild_matches(report: vamp_web.RebuildReport, inventory: SiteInventory) -> bool {
+    if !report.valid() || report.pages.len() != inventory.pages { return false }
+    let files = Map.new<str, str>()
+    for file in inventory.entries {
+        if file.path.ends_with(".html") { files.insert(file.path.clone(), file.sha256.clone()) }
+    }
+    for item in report.pages {
+        if files.lookup(item.file) != .Some(item.digest.clone()) { return false }
+    }
+    true
+}
+
+priv fn prior_rebuild(root: str) -> Option<vamp_web.RebuildReport>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !inspect_path(root, "dist", true)? || !inspect_path(root, "tmp/static.sha256", false)? ||
+       !inspect_path(root, "tmp/static-report.json", false)? { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/tmp/static-report.json", 16_777_216)?
+    let report = std.json.decode_bytes<PublicationReport>(bytes.view_of()) ?? return .None
+    let previous = report.rebuild ?? return .None
+    if report.version != 1 || report.coverage != "declared" { return .None }
+    let old = SiteInventory {}
+    if site_digest("$root/dist", mut old)? != manifest_text("$root/tmp/static.sha256")? ||
+       !rebuild_matches(previous, old) { return .None }
+    .Some(previous.clone())
+}
+
+priv fn prepare_rebuild(app: Project, stage: str, executable: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(executable, 209_715_200)?
+    // A broken cache is a miss. publish_site still refuses to replace an
+    // edited dist/ and checks the receipt again after rendering completes.
+    let prior = prior_rebuild(app.root) ?? .None
+    let context = vamp_web.RebuildContext {
+        root: "${app.root}/dist", renderer: std.enc.hex_32(std.crypto.sha256(bytes.view_of())),
+        toolchain: app.pin.clone(), previous: prior,
+    }
+    exclusive("$stage/rebuild-context.json", std.json.encode(context))?
+}
+
+priv fn checked_rebuild(stage: str, inventory: SiteInventory) -> Option<vamp_web.RebuildReport>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !inspect_path(stage, "rebuild-context.json", false)? { return .None }
+    let invalid = site_error(STATIC_EXPORTER, "Rebuild metadata must match the renderer and every staged HTML file.")
+    if !inspect_path(stage, "rebuild.json", false)? { fail invalid }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("$stage/rebuild-context.json", 16_777_216)?
+    let context = std.json.decode_bytes<vamp_web.RebuildContext>(raw.view_of()) ?? fail invalid
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$stage/rebuild.json", 16_777_216)?
+    let report = std.json.decode_bytes<vamp_web.RebuildReport>(bytes.view_of()) ?? fail invalid
+    if report.renderer != context.renderer || report.toolchain != context.toolchain ||
+       !rebuild_matches(report, inventory) { fail invalid }
+    .Some(report)
+}

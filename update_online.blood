@@ -42,7 +42,7 @@ priv fn run_app_update(root: str, app: Option<Project>, preview: bool) -> Reply
     let cmd = tool_command(project.root, "$root/bin/vamp", move args)
     cmd.timeout_ns = 3_600_000_000_000
     let env = cmd.env ?? []
-    for key in ["BLOOD_JOBS", "LD_LIBRARY_PATH"] {
+    for key in ["BLOOD_JOBS", "LD_LIBRARY_PATH", "VAMP_BLOOD_WEB"] {
         if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
     }
     cmd.env = .Some(env)

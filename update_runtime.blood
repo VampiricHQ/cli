@@ -99,8 +99,42 @@ priv fn runtime_inputs(app: Project, base: Snapshot, receipt: SourceVersion, sou
     state
 }
 
-/// Compose the runtime refresh with any reviewed template edits. Local
-/// workspace libraries do not own entries in the app's extension lockfile.
+// Blood 0.0.24 moves TLS authority from the transitive http grant to the
+// direct Dep edge. Older runtimes still require the generated grant.
+priv fn direct_server_tls(sources: [Proposal]) -> bool fails { Diagnostic } {
+    let server = upgrade_file(sources, "framework/vamp_server/package.blood")?
+    let dep = r#"Dep { name: "tls", source: .Blood, caps: [.Fs] }"#
+    for line in server.lines() {
+        let entry = line.trim()
+        if (entry.strip_suffix(",") ?? entry) == dep { return true }
+    }
+    false
+}
+
+priv fn server_workspace(before: str) -> str fails { Diagnostic } {
+    if !before.contains("\"tls\"") { return before.clone() }
+    let grant = "        Grant { via: [\"http\", \"tls\"], caps: [.Fs] },\n"
+    if before.count("\"tls\"") != 1 || !before.contains("\n$grant") {
+        fail plan_problem("workspace.blood", "Review the http to tls grant. Blood requires tls authority on the direct server dependency")
+    }
+    before.replace(grant, "")
+}
+
+// A direct .Blood dependency also needs the toolchain ref in a frozen lock.
+// Preserve the exact source, commit, hash, capabilities and extension pins.
+priv fn server_lock(before: str) -> str fails { Diagnostic } {
+    let header = "    LockedDep {\n      name: \"tls\"\n      url: \"https://github.com/anomalyco/blood.git\"\n      version: \"0.1.0\"\n"
+    let pinned = "${header}      ref: \"refs/tags/v$VAMP_BLOOD\"\n"
+    if before.count(header) == 1 {
+        if before.contains("${pinned}      commit: ") { return before.clone() }
+        if before.contains("${header}      commit: ") {
+            return before.replace(header, pinned)
+        }
+    }
+    fail plan_problem("package.lock", "Review the locked Blood tls dependency and toolchain pin before refreshing the server")
+}
+
+/// Compose the runtime refresh with any reviewed template edits.
 priv fn plan_runtime(app: Project, local: str, base: Prepared) -> Prepared
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let invalid = plan_problem(UPGRADE_RECEIPT, "Restore this app's original generation receipt")
@@ -108,17 +142,35 @@ priv fn plan_runtime(app: Project, local: str, base: Prepared) -> Prepared
     let before = original(base.state, UPGRADE_RECEIPT)? ?? fail invalid
     let next = before.clone()
     let plan = Plan {}
+    let sources = runtime_sources(local)?
+    let tls = direct_server_tls(sources)?
     for edit in base.plan.edits {
         if edit.change.path == UPGRADE_RECEIPT { next = edit.after.clone() ?? fail invalid }
+        else if tls && edit.change.path == "package.lock" && edit.change.operation == "verify" { continue }
         else if !runtime_path(edit.change.path) { plan.edits.push(edit.clone()) }
     }
     let receipt = std.json.decode<SourceVersion>(next) ?? fail invalid
     if receipt.app != app.name || receipt.version != APP_RECEIPT || receipt.template != APP_TEMPLATE { fail invalid }
-    let sources = runtime_sources(local)?
     let state = runtime_inputs(app, base.state, receipt, sources)?
     let retained: Vec<OutputDigest> = []
     let incoming = proposal_paths(sources)
     let start = plan.edits.len()
+    if tls {
+        for path in ["workspace.blood", "package.lock"] {
+            let current = original(state, path)? ?? fail invalid
+            let workspace = path == "workspace.blood"
+            let updated = if workspace { server_workspace(current)? } else { server_lock(current)? }
+            if updated == current { continue }
+            let reason = if workspace { "Remove the superseded http to tls grant" } else { "Pin the existing tls package to Blood $VAMP_BLOOD" }
+            plan.edits.push(Edit { change: .{ path: path.clone(), operation: "replace", reason },
+                before: .Some(current.clone()), after: .Some(updated.clone()) })
+            let index = original_owner(receipt, path)?
+            // Do not claim ownership of unrelated local edits.
+            if receipt.outputs[index].digest == upgrade_digest(current) {
+                receipt.outputs[index].digest = upgrade_digest(updated)
+            }
+        }
+    }
     for output in receipt.outputs {
         if !runtime_path(output.path) { retained.push(output.clone()); continue }
         let path = output.path

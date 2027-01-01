@@ -3,8 +3,8 @@
 Follow [Build from source](../../../README.md#build-from-source) first. In the temporary workspace, change from `framework/` to `../tools/package_cli/`.
 
 Use Linux x64, Blood 0.0.24, a compatible Clang toolchain, the checked-in lock
-and the local Blood package store. Build the matching release of Vampiric
-Studio from the [Hemocortex](https://github.com/VampiricHQ/hemocortex) checkout
+and the local Blood package store. Build the matching Hemocortex Studio
+release from the [Hemocortex](https://github.com/VampiricHQ/hemocortex) checkout
 with `blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_studio"`.
 The packer requires this file. To use a separate build, set `VAMP_HC_STUDIO`
 to its absolute path. Run these commands in the prepared copy of `tools/package_cli/`.
@@ -14,7 +14,7 @@ blood check
 blood lint
 blood test
 blood run
-blood run -- --verify tmp/vamp-0.0.17-linux-x64.tar
+blood run -- --verify tmp/vamp-0.0.18-linux-x64.tar
 ```
 
 To choose another output directory, use `blood run -- --out DIRECTORY`.
@@ -30,7 +30,7 @@ together when moving the installation.
 ### Verify the built-in publication renderer
 
 The CLI workspace pins the same Hemocortex adapter, engine and SEO
-extension as the generated Studio starter. From the prepared workspace root (the
+extension as the generated static blog starter. From the prepared workspace root (the
 parent of `framework/`), check that the CLI and the generated app use the
 same views, database migrations, feed reader and portable browser module.
 Rebuilding the module requires Blood 0.0.24, Clang with wasm32 support,
@@ -87,7 +87,7 @@ updater performs both checks before installation.
 
 ```sh
 mkdir extracted
-tar -xf tmp/vamp-0.0.17-linux-x64.tar -C extracted
+tar -xf tmp/vamp-0.0.18-linux-x64.tar -C extracted
 extracted/bin/vamp install
 vamp version
 vamp docs db studio
@@ -107,15 +107,19 @@ linker available to the child process. No shell configuration is changed.
 
 From the framework workspace run the [archive tests](../../framework/distribution/archive_tests.blood)
 and [independent installation test](../../framework/test/distribution_smoke_tests.blood).
+The [Studio installation check](../../framework/test/studio_smoke_tests.blood)
+installs the extracted bundle twice in a temporary home. It opens the raw
+catalog and the backend sign-in page with no development overrides, then
+checks that the two modes use separate journals.
 
 ```sh
 blood test --engine native distribution
 VAMP_TEST_STUDIO_BUNDLE="$PWD/../tools/package_cli/extracted" blood test --engine native -k "an extracted bundle installs Vamp"
-VAMP_TEST_STUDIO_CONTENT="$PWD/../tools/package_cli/extracted" blood test --engine native -k "the installed CLI publishes a Studio blog"
+VAMP_TEST_STUDIO_CONTENT="$PWD/../tools/package_cli/extracted" blood test --engine native -k "the installed CLI publishes a static blog"
 blood test --engine native --show-output test/distribution_smoke_tests.blood
 ```
 
-The Studio blog exercise requires the static page and media helpers in the
+The static blog exercise requires the static page and media helpers in the
 bundle, plus access to the pinned Hemocortex Git dependencies. It creates a
 fresh project, links a cover and gallery through Studio and exports the same
 large articles and public media

@@ -27,6 +27,35 @@ test "generated projects refresh Web and Server without applying unrelated chang
     }
 }
 
+test "static media subsets acquire only dependencies and never claim an app-owned file" {
+    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+        let app = runtime_fixture()?
+        let dir = "framework/vamp_web"
+        let files = Vec.new<WebModule>()
+        for leaf in ["package", "assets", "static_media"] {
+            let path = "$dir/$leaf.blood"
+            if leaf != "package" { std.sys.write_text("/garden/$path", "old")? }
+            files.push(WebModule { path: path.clone(), sha256: upgrade_digest(std.sys.Fs.read_text("/garden/$path")?) })
+        }
+        for leaf in ["assets", "static_media", "encoding", "avif"] {
+            std.sys.write_text("/source/web/$leaf.blood", "new $leaf")?
+        }
+        std.sys.write_text("/garden/$WEB_LOCK", std.json.encode(WebLock { format: 1, files }))?
+        let step = plan_web_modules(app, "/source/web")?
+        let clash = "/garden/$dir/avif.blood"
+        std.sys.write_text(clash, "mine")?
+        let collision: Option<Prepared> = try plan_web_modules(app, "/source/web")
+        assert collision is .None
+        assert (try apply_plan(app.root, step)) is .Err
+        assert std.sys.Fs.read_text(clash)? == "mine"
+        std.sys.Fs.remove(clash)?
+        apply_plan(app.root, plan_web_modules(app, "/source/web")?)?
+        assert std.sys.Fs.read_text(clash)? == "new avif"
+        assert std.sys.Fs.read_text("/garden/$dir/encoding.blood")? == "new encoding"
+        assert plan_web_modules(app, "/source/web")?.plan.edits.is_empty()
+    }
+}
+
 test "a static Web subset only replaces pinned files and refuses a missing or changed module" {
     provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
         let app = runtime_fixture()?

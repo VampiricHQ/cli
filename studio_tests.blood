@@ -3,8 +3,8 @@ namespace vamp
 test "db studio is discoverable and validates local targets before launching" {
     let help = immediate(["db", "studio", "--help"])
     assert help.body.ok && !help.body.data.commands[0].requires_app && help.body.data.commands[0].mutating
-    assert help.body.data.commands[0].description.contains("Vampiric Studio")
-    assert render(immediate(["docs", "db", "studio"])).contains("Vampiric Studio")
+    assert help.body.data.commands[0].description.contains("Hemocortex Studio")
+    assert render(immediate(["docs", "db", "studio"])).contains("Hemocortex Studio")
     let plan = dispatch(["db", "studio", "--port", "5130", "--no-open", "--database", "tmp/a b.hcx", "--json"])
     let .Studio(options) = plan.action else { fail std.NotFound {} }
     assert plan.json && options.port == 5130 && options.no_open && options.database == .Some("tmp/a b.hcx")
@@ -16,6 +16,57 @@ test "db studio is discoverable and validates local targets before launching" {
     }
     assert exit_code(immediate(["db", "studio", "--port", "65536"]).status) == 2
     assert exit_code(immediate(["db", "studio", "--environment", "production"]).status) == 2
+}
+
+test "backend Studio is explicit in help and rejects incompatible modes before launching" {
+    let help = immediate(["help", "db", "studio", "--json"])
+    let info = help.body.data.commands[0]
+    assert help.body.ok && info.usage.contains("--backend") && info.description.contains("tmp/backend.hcx")
+    assert info.examples.contains("vamp db studio --backend")
+    let docs = render(immediate(["docs", "db", "studio"]))
+    assert docs.contains("--backend") && docs.contains("tmp/backend.hcx") && docs.contains("data API")
+    for words in [["db", "studio", "--backend", "--mcp"], ["db", "studio", "--mcp", "--backend"]] {
+        let conflict = immediate(words.to_vec())
+        assert exit_code(conflict.status) == 2 && conflict.body.errors[0].code == "VAMP_INVALID_ARGUMENT"
+        assert conflict.body.errors[0].message.contains("--backend") && conflict.body.errors[0].message.contains("--mcp")
+    }
+    let invalid = immediate(["db", "studio", "--backend", "--database", "tmp/example.sqlite3", "--json"])
+    assert invalid.json && exit_code(invalid.status) == 2 && invalid.body.errors[0].code == "VAMP_DATABASE_PATH"
+}
+
+test "backend Studio uses a separate project file and forwards only explicit target overrides" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        component_root()?
+        std.sys.Fs.make_dir_all("/project/.vamp")?
+        std.sys.write_text("/project/$EXAMPLE_RECEIPT", "{}")?
+        std.sys.write_text("/project/$EXAMPLE_MARKER", "namespace demo\n// vamp:database hemocortex\n")?
+        let targets = ExampleTargets { development: "hc://127.0.0.1:4949", testing: "tmp/test.hcx" }
+        std.sys.write_text("/project/$EXAMPLE_DATABASE", std.json.encode(targets))?
+        let plan = dispatch(["db", "studio", "--backend", "--json"])
+        let .Studio(options) = plan.action else { fail std.NotFound {} }
+        assert plan.json && options.database is .None
+        let root = studio_process("/project/config", options, "/bin/hc_studio")?
+        assert root.cwd == "/project" && root.program == "/bin/hc_studio"
+        assert root.args == ["--database", "/project/tmp/backend.hcx", "--project", "project", "--port", "0", "--backend"]
+        std.sys.Fs.create_dir("/standalone")?
+        assert studio_process("/standalone", options, "/bin/hc_studio")?.args[1] == "/standalone/tmp/backend.hcx"
+        for selected in ["tmp/user data.hcx", "hc://127.0.0.1:4949"] {
+            let parsed = dispatch(["db", "studio", "--port", "8111", "--backend", "--database", selected.clone(), "--no-open"])
+            let .Studio(custom) = parsed.action else { fail std.NotFound {} }
+            let cmd = studio_process("/project", custom, "/bin/hc_studio")?
+            let target = if selected.starts_with("hc://") { selected.clone() } else { "/project/$selected" }
+            assert cmd.args == ["--database", target, "--project", "project", "--port", "8111", "--backend", "--no-open"]
+        }
+        let reserved = cli.parse<StudioOptions>(["--backend", "--database", "tmp/test.hcx"])?
+        let refused: Option<std.sys.Command> = try studio_process("/project", reserved, "/bin/hc_studio")
+        assert refused is .None
+        targets.development = "tmp/backend.hcx"
+        std.sys.write_text("/project/$EXAMPLE_DATABASE", std.json.encode(targets))?
+        let collision: Option<std.sys.Command> = try studio_process("/project", options, "/bin/hc_studio")
+        assert collision is .None
+        let separate = cli.parse<StudioOptions>(["--backend", "--database", "tmp/reader.hcx"])?
+        assert studio_process("/project", separate, "/bin/hc_studio")?.args[1] == "/project/tmp/reader.hcx"
+    }
 }
 
 test "studio runs offline from a plain directory with an isolated development path and a desktop session" {

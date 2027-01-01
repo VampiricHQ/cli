@@ -134,6 +134,20 @@ priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
     unknown(entries, path)
 }
 
+priv fn test_env_flags(args: [str]) -> u64 {
+    let count = 0u64
+    for arg in args {
+        if arg == "--test-env" || arg.starts_with("--test-env=") { count += 1 }
+    }
+    count
+}
+
+priv fn test_env_usage(name: str) -> Action {
+    .Print(usage_error(name, code: "VAMP_TEST_ENV",
+        message: "Use --test-env once on a test run without --list. Pass a VAMP_TEST_ name ending in uppercase ASCII letters, digits or underscores. Omit the value.",
+        next: "vamp help test"))
+}
+
 priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
     if words.len() >= 3 && (words[0] == "docs" || words[0] == "help") && words[1] == "plugin" {
         return plugin_action(words.slice(2, words.len()), true)
@@ -164,7 +178,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 .Credentials(name.clone())
             },
             .StaticPreview => .StaticPreview(cli.parse<PreviewOptions>(args)?),
-            .Server => parse_server(name, cli.parse<ServerOptions>(args)?),
+            .Server => parse_server(name, args, cli.parse<ServerOptions>(args)?),
             .Studio => parse_studio(cli.parse<StudioOptions>(args)?),
             .Database => if name == "cache clear" {
                 let opts = cli.parse<CacheOptions>(args)?
@@ -262,7 +276,11 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 let database: Option<str> = .None
                 let feed: Option<str> = .None
                 let options = if name == "test" {
-                    cli.parse<TestOptions>(args)?
+                    let tests = cli.parse<TestOptions>(args)?
+                    if tests.test_env is .Some(key) && (tests.list || !valid_test_env(key) || test_env_flags(args) != 1) {
+                        return test_env_usage(name)
+                    }
+                    tests
                 } else if name == "ci" {
                     let opts = cli.parse<CiOptions>(args)?
                     system = opts.system
@@ -322,6 +340,8 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
         }
     } catch {
         usage => {
+            if command.handler is .Server && tls_options(args) { return tls_usage(name) }
+            if test_env_flags(args) > 0 { return test_env_usage(name) }
             let hint = "vamp help $name"
             let error = match usage.kind {
                 .Error(.UnknownFlag { flag, .. }) => UsageError { code: "VAMP_UNKNOWN_OPTION", message: "Unknown option ${std.json.encode(flag)}.", next: hint },
@@ -362,7 +382,9 @@ priv fn dispatch_with(entries: Vec<Command>, argv: Vec<str>) -> Invocation {
     if words[0] == "--help" { words[0] = "help" }
     if words[words.len() - 1] == "--help" {
         let help: Vec<str> = ["help"]
-        for i in 0..(words.len() - 1) { help.push(words[i].clone()) }
+        if words[0] == "test" && test_env_flags(words) > 0 { help.push("test") }
+        else if (words[0] == "server" || words[0] == "dev") && tls_options(words) { help.push(words[0].clone()) }
+        else { for i in 0..(words.len() - 1) { help.push(words[i].clone()) } }
         words = help
     }
     if json && words == ["credentials", "edit"] {

@@ -21,46 +21,90 @@ ul { list-style:none; padding:0 }
 li { font-size:1.25rem; padding:1rem 0; border-top:1px solid #423858 }
 """
 
-priv fn public_layout(head: html.Html, body: html.Html, name: str, browser: bool) -> html.Html {
+// Only the head and main content vary between pages in one export.
+// Keep the shared fragments typed so every dynamic value is still escaped.
+priv struct PublicationLayout {
+    name: str
+    start: html.Html
+    navigation: html.Html
+    end: html.Html
+}
+
+priv fn public_layout(name: str, browser: bool) -> PublicationLayout {
     let script = if browser { html"""
 <script defer src="/assets/vamp-browser.js"></script>
 """ } else { html.Html.empty() }
-    html"""
+    let start = html"""
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="generator" content="Vampiric Web">
-$head<link rel="stylesheet" href="/assets/vamp.css">
+"""
+    let navigation = html"""
+<link rel="stylesheet" href="/assets/vamp.css">
 $script</head><body>
 <nav><a class="link font-semibold" href="/">$name</a><a class="link" href="/posts/">All posts</a></nav>
-<main>$body</main>
+<main>
+"""
+    let end = html"""
+</main>
 <footer>Built with Vampiric Web</footer>
 </body></html>
 """
+    PublicationLayout { name: name.clone(), start, navigation, end }
 }
 
-priv fn public_index(posts: [PublicPost], home: bool, name: str = "__APP__", browser: bool = PUBLICATION_BROWSER)
+priv fn PublicationLayout.page(layout: PublicationLayout, head: html.Html, body: html.Html) -> html.Html {
+    let page = html.Buffer.with_capacity(head.as_str().len() + body.as_str().len() + 512)
+    page.html(layout.start)
+    page.text("\n")
+    page.html(head)
+    page.html(layout.navigation)
+    page.html(body)
+    page.html(layout.end)
+    page.finish()
+}
+
+priv struct PublicationNote { labels: str = "", summary: str = "" }
+
+priv fn public_tags(labels: str, list: bool) -> html.Html {
+    if labels.is_empty() { return html.Html.empty() }
+    let line = if list { html"<br>" } else { html.Html.empty() }
+    html"""
+$line<small class="post-tags">$labels</small>
+"""
+}
+
+priv fn public_index(posts: [PublicPost], home: bool, layout: PublicationLayout,
+                     notes: [PublicationNote] = [])
     -> html.Html fails { std.sys.IoError } {
+    let name = layout.name
+    if !notes.is_empty() && notes.len() != posts.len() { fail std.sys.io(.Invalid, "missing post metadata") }
     let items = Vec.new<html.Html>()
     for post in posts {
         if home && items.len() == 5 { break }
         let url = html.Url.parse_local("/posts/${post.slug}/") ?? fail std.sys.io(.Invalid, "invalid post URL")
+        let note = if notes.is_empty() { PublicationNote {} } else { notes[items.len()].clone() }
+        let tags = public_tags(note.labels, true)
+        let summary = if note.summary.is_empty() { html.Html.empty() }
+            else { html"<p class=\"post-summary\">${note.summary}</p>" }
         items.push(html"""
-<li><a href="$url">${post.title}</a></li>
+<li><a href="$url">${post.title}</a>$tags$summary</li>
 """)
     }
     if items.is_empty() { items.push(html"<li>No posts published yet.</li>") }
     let heading = if home { "Latest stories" } else { "All posts" }
-    public_layout(index_head(heading, name, home), html"""
+    layout.page(index_head(heading, name, home), html"""
 <small>$name</small><h1>$heading</h1><ul>${html.Html.concat(items)}</ul>
-""", name, browser)
+""")
 }
 
 // Both sources resolve and validate their media before entering the view.
 priv fn public_article(post: PublicPost, content: PostContent, links: [PostImage],
-                       copied: Map<str, str>, name: str = "__APP__",
-                       browser: bool = PUBLICATION_BROWSER) -> html.Html
+                       copied: Map<str, str>, layout: PublicationLayout,
+                       note: PublicationNote = PublicationNote {}) -> html.Html
     fails { std.sys.IoError } {
+    let name = layout.name
     let cover = html.Html.empty()
     if content.cover_id is .Some(id) {
         let path = copied.lookup(id) ?? fail std.sys.io(.Invalid, "missing cover")
@@ -69,10 +113,11 @@ priv fn public_article(post: PublicPost, content: PostContent, links: [PostImage
 <img src="$url" alt="${content.cover_alt}">
 """
     }
-    let paragraphs = Vec.new<html.Html>()
-    for line in content.body.lines() {
-        if !line.trim().is_empty() { paragraphs.push(html"<p>$line</p>") }
+    let paragraphs = html.Buffer.with_capacity(content.body.len() + 32)
+    for line in std.text.lines_views(content.body) {
+        if !line.trim().is_empty() { paragraphs.element("p", [], line) }
     }
+    let text = paragraphs.finish_strict() ?? fail std.sys.io(.Invalid, "article paragraphs")
     let images = Vec.new<html.Html>()
     for image in links {
         if content.cover_id == .Some(image.asset_id.clone()) { continue }
@@ -85,9 +130,9 @@ priv fn public_article(post: PublicPost, content: PostContent, links: [PostImage
     let gallery = if images.is_empty() { html.Html.empty() } else { html"""
 <div class="gallery">${html.Html.concat(images)}</div>
 """ }
-    public_layout(article_head(post, name, content, copied), html"""
-<article><a href="/posts/">← All posts</a><h1>${post.title}</h1>$cover${html.Html.concat(paragraphs)}$gallery</article>
-""", name, browser)
+    layout.page(article_head(post, name, content, copied, note.summary), html"""
+<article><a href="/posts/">← All posts</a><h1>${post.title}</h1>${public_tags(note.labels, false)}$cover$text$gallery</article>
+""")
 }
 
 priv fn publication_route(id: u32, name: str, pattern: str) -> vamp_web.NamedRoute {
@@ -128,8 +173,24 @@ pub fn publish_site(out: str, theme: str = "", name: str = "__APP__", browser: b
 
 priv fn write_page(out: str, page: vamp_web.StaticPage, view: html.Html)
     needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all("$out${page.url}")?
-    std.sys.write_text("$out/${page.file}", view.as_str())?
+    // The archive precedes its stories, so every parent already exists.
+    // Create files exclusively in new directories. The stage is promoted
+    // only after every write and close succeeds.
+    let path = "$out/${page.file}"
+    if page.url != "/" {
+        match try std.sys.Fs.create_dir("$out${page.url}") {
+            .Ok(_) => {
+                let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384u32)?
+                let result = try std.sys.Fs.write_all(fd, view.as_str())
+                std.sys.Fs.close(move fd)?
+                if result is .Err(err) { fail err }
+                return
+            },
+            .Err(err) => if err.kind != .Exists { fail err },
+        }
+    }
+    // Rebuilding in place retains atomic replacement and the file's mode.
+    std.sys.write_text(path, view.as_str())?
 }
 
 priv fn publish_snapshot(out: str, theme: str, name: str, browser: bool)
@@ -142,8 +203,9 @@ priv fn publish_snapshot(out: str, theme: str, name: str, browser: bool)
     let pages = vamp_web.static_pages(routes) ?? fail std.sys.io(.Invalid, "invalid blog routes")
     std.sys.Fs.make_dir_all("$out/assets")?
     std.sys.write_text("$out/assets/vamp.css", "$theme\n$PUBLICATION_STYLE")?
-    write_page(out, pages[0], public_index(posts, true, name, browser)?)?
-    write_page(out, pages[1], public_index(posts, false, name, browser)?)?
+    let layout = public_layout(name, browser)
+    write_page(out, pages[0], public_index(posts, true, layout)?)?
+    write_page(out, pages[1], public_index(posts, false, layout)?)?
     let copied = Map.new<str, str>()
     let first = 0u64
     while first < posts.len() {
@@ -156,7 +218,7 @@ priv fn publish_snapshot(out: str, theme: str, name: str, browser: bool)
             let links = images.take_or(ids[i], [])
             if articles[i].cover_id is .Some(id) { export_image(out, id, mut copied)? }
             for image in links { export_image(out, image.asset_id, mut copied)? }
-            let article = public_article(posts[first+i], articles[i], links, copied, name, browser)?
+            let article = public_article(posts[first+i], articles[i], links, copied, layout)?
             write_page(out, pages[first+i+2], article)?
         }
         first += ids.len()

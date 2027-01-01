@@ -134,7 +134,8 @@ priv fn package_assets(root: str, payload: str, mut files: Vec<ReleaseFile>, cli
         verify_asset_file(payload, item)?
         files.push(digest_file(payload, path)?)
     }
-    exclusive("$payload/$ASSET_MANIFEST", "${std.json.encode(current)}\n")?
+    let encoded = package_encodings(root, payload, current, mut files)?
+    exclusive("$payload/$ASSET_MANIFEST", "$encoded\n")?
     let file = digest_file(payload, ASSET_MANIFEST)?
     let version = file.sha256.clone()
     files.push(file)
@@ -210,6 +211,12 @@ priv fn package_release(app: Project, opts: ReportOptions, requested: Option<str
         let client = compile_client(app)?
         .Some(package_assets(app.root, payload, mut files, client.view_of())?)
     } else { .Some(package_assets(app.root, payload, mut files)?) }
+    if !api && stage_islands(app, "$payload/public/assets", .Release(payload.clone()))? is .Some(links) {
+        for name in links.files() { files.push(digest_file(payload, "public/assets/$name")?) }
+        for name in ["islands.json", ISLAND_NOTICE, vamp_web.island_host_file()] {
+            files.push(digest_file(payload, "public/assets/$name")?)
+        }
+    }
     stage_sources(app.root, sources, "", api)?
     let copy = locate_project(sources)?
     let framework = release_framework(sources)?

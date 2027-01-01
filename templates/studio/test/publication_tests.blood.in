@@ -1,5 +1,33 @@
 namespace __APP__
 
+test "each publication uses its own escaped layout and can replace existing pages" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/public/assets")?
+        std.sys.write_text("/app/public/assets/vamp.css", "body {}")?
+        let site = Publication { root: "/app", out: "/out", name: "Lake & <ice>", browser: true }
+        let feed = "/app/posts.json"
+        std.sys.write_text(feed, r#"[{"slug":"lake","title":"Before","body":"Snow & <ice>\r\n \n\nLake","published":true}]"#)?
+        publish_feed(site, feed)?
+        let story = "/out/posts/lake/index.html"
+        let page = std.sys.Fs.read_text(story)?
+        assert page.contains("<p>Snow &amp; &lt;ice&gt;</p><p>Lake</p>")
+        for path in ["/out/index.html", "/out/posts/index.html", story.clone()] {
+            let text = std.sys.Fs.read_text(path)?
+            assert text.contains("Lake &amp; &lt;ice&gt;") && !text.contains("<ice>")
+            assert text.count("/assets/vamp-browser.js") == 1 && text.contains("Before")
+        }
+        site.name = "New season"
+        site.browser = false
+        std.sys.write_text(feed, r#"[{"slug":"lake","title":"After","body":"Thaw","published":true}]"#)?
+        publish_feed(site, feed)?
+        for path in ["/out/index.html", "/out/posts/index.html", story] {
+            let text = std.sys.Fs.read_text(path)?
+            assert text.contains("New season") && text.contains("After") && !text.contains("Before")
+            assert !text.contains("vamp-browser.js") && !text.contains("Lake &amp;")
+        }
+    }
+}
+
 test "a local feed renders only published media and uses the generated browser setting" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/public/assets")?
@@ -12,16 +40,20 @@ test "a local feed renders only published media and uses the generated browser s
         let sky = std.enc.hex_str(std.crypto.sha256(bytes))
         std.sys.Fs.write("/app/public/media/$sky.webp", bytes)?
         let story = FeedStory { slug: "lake", title: "Lake", body: "Time for <ice>", published: true,
-            cover: cover.clone(), mime: "image/webp", alt: "Ice", gallery: [
+            tags: ["winter", "lake-2"], cover: cover.clone(), mime: "image/webp", alt: "Ice", gallery: [
                 FeedImage { id: cover.clone(), mime: "image/webp", alt: "Repeat cover" },
                 FeedImage { id: sky.clone(), mime: "image/webp", alt: "Sky & snow" },
                 FeedImage { id: sky.clone(), mime: "image/webp", alt: "Repeat gallery" }
             ] }
-        let draft = FeedStory { slug: "draft", title: "Private", body: "Hidden", published: false, cover: "missing" }
+        let draft = FeedStory { slug: "draft", title: "Private", body: "Hidden", published: false,
+            cover: "missing", tags: ["Invalid"] }
         let stories: Vec<FeedStory> = [story.clone(), draft]
         std.sys.write_text("/app/posts.json", std.json.encode(stories))?
         publish_feed(.{ out: "/out", root: "/app", name: "Winter" }, "/app/posts.json")?
         assert !std.sys.Fs.exists("/out/posts/draft")? && std.sys.Fs.list("/out/media")?.len() == 2
+        for path in ["index.html", "posts/index.html", "posts/lake/index.html"] {
+            assert std.sys.Fs.read_text("/out/$path")?.contains(r#"<small class="post-tags">winter · lake-2</small>"#)
+        }
         let page = std.sys.Fs.read_text("/out/posts/lake/index.html")?
         assert page.contains("Time for &lt;ice&gt;") && page.contains("Sky &amp; snow")
         assert page.count("src=\"/media/$cover.webp\"") == 1 && page.count("src=\"/media/$sky.webp\"") == 1
@@ -30,7 +62,8 @@ test "a local feed renders only published media and uses the generated browser s
 
         story.cover = "../other"
         let unsafe_stories: Vec<FeedStory> = [story]
-        for invalid in [std.json.encode(unsafe_stories), r#"[{"slug":"maybe","title":"Maybe","body":"hidden"}]"#] {
+        for invalid in [std.json.encode(unsafe_stories), r#"[{"slug":"maybe","title":"Maybe","body":"hidden"}]"#,
+            r#"[{"slug":"dup","title":"Again","body":"One","published":true,"tags":["ice","ice"]}]"#] {
             std.sys.write_text("/app/posts.json", invalid)?
             assert (try publish_feed(.{ out: "/invalid", root: "/app", name: "Winter" }, "/app/posts.json")) is .Err(_)
         }

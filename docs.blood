@@ -79,7 +79,7 @@ priv fn recipes() -> Vec<Recipe> {
             summary: "The wizard defaults to Hemocortex via vamp_hemocortex with a separate .hcx file or loopback server. Explicit --full-stack and --api use SQLite unless you add --hemocortex. Use Blood sql.pg for PostgreSQL, vamp_mysql for prepared sql.Db calls and vamp_mongodb for keyed documents. An adapter install never converts existing SQLite data or migrations. For blobs keep authorization in the app and bind the S3 provider in a worker.",
             example: "vamp add mysql --dry-run --json", related: ["vamp docs hemocortex", "vamp docs postgres", "vamp docs sqlite", "vamp docs mongodb", "vamp docs s3"] },
         Recipe { name: "testing", command: "test",
-            summary: "Run vamp test once or add --watch to rerun on saves. Select a file, use -k for a name, or copy a full name from --list into -k with --exact. Use --fail-fast to stop a run at the first failure. Press Ctrl-C between runs for the last result.",
+            summary: "Run vamp test once or add --watch to rerun on saves. Select a file, use -k for a name, or copy a full name from --list into -k with --exact. Use --fail-fast to stop a run at the first failure. Pass --test-env VAMP_TEST_BROWSER_BIN to forward one exported test provider setting by name and skip cached verdicts. Press Ctrl-C between runs for the last result.",
             example: "vamp test test/posts_tests.blood --watch",
             related: ["vamp test --failed", "vamp docs test-selection", "vamp docs debugging", "vamp docs toolkit"] },
         Recipe { name: "debugging", command: "context",
@@ -128,8 +128,11 @@ priv fn doc_index(commands: Vec<CommandInfo>, extra: Vec<Recipe>) -> Vec<DocTopi
         names.push(path.clone())
         let example = command.examples.get(0) ?? "vamp help $path"
         let page = DocTopic { name: path.clone(), version: version.clone(), summary: command.description.clone(), example }
+        if path == "server" || path == "dev" {
+            page.summary = "${command.description} Use HTTP by default. For HTTPS, pass --tls-cert PATH and --tls-key PATH together. The app must handle TLS and declare // vamp:server tls in config/boot.blood. Relative paths start at the app root. Keep PEM files out of source control."
+        }
         if path == "db studio" {
-            page.summary = "Vampiric Studio comes with the complete Vamp bundle. Run ./bin/vamp install once after extraction. Open the example's development database or storage/databases/development.hcx. Use --database FILE.hcx or attach to a running server with --database hc://127.0.0.1:PORT. Keep the private browser link and both ports on your machine. Press Ctrl+C to stop Studio."
+            page.summary = "Hemocortex Studio opens the example's development database or storage/databases/development.hcx. Use --backend to manage tables, permissions and the data API in a separate database at tmp/backend.hcx. Choose a dedicated target with --database FILE.hcx or --database hc://127.0.0.1:PORT. Use --mcp separately for database tools. Keep the session link, launch key and both ports private. Press Ctrl+C to stop Studio."
             page.related = ["vamp help db studio", "vamp docs hemocortex", "vamp docs db prepare"]
         }
         if path == "generate channel" {

@@ -2,7 +2,7 @@ namespace vamp
 
 // Keep this offline. Exercise the real generator and the vendored runtime,
 // using the digest of the pinned lock from a clean vamp new --yes.
-priv const FACTORY_TEST_LOCK: str = "1840dcd62fcb235dc72cd5965f580bab195bb05f0c47e5949bb785c65141f759"
+priv const FACTORY_TEST_LOCK: str = "ad6490e3579cdd18cffedb22df98cc350b87de08fd8ad971ab190ea115147c5e"
 
 priv fn factory_test_inputs(parent: str, request: NewRequest) -> Vec<str>
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
@@ -31,7 +31,7 @@ test "factory recognizes only the exact default static publication sources and r
         for browser in [false, true] {
             request.wasm = browser
             let files = factory_test_inputs(temp.path(), request)?
-            std.r#test.assert_eq("locked runtime", factory_runtime_key(files), FACTORY_RUNTIME)
+            assert factory_runtime_matches(factory_runtime_key(files))
             assert factory_project(app, files)
             let feed = app.clone()
             feed.entry = "post.site.feed.main"
@@ -100,7 +100,7 @@ test "factory release pins match a freshly generated local publication" {
         let digest = std.enc.hex_32(std.crypto.sha256(lock.view_of()))
         std.sys.Stdio.eprintln("FACTORY_RUNTIME=$key\nFACTORY_TEST_LOCK=$digest")
         assert digest == FACTORY_TEST_LOCK
-        assert key == FACTORY_RUNTIME
+        assert factory_runtime_matches(key)
         for line in lock.to_str()?.lines() {
             if (try line.trim().strip_prefix("name: ")) is .Ok(literal) {
                 assert !factory_name(std.json.decode<str>(literal)?)

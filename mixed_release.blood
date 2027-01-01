@@ -1,0 +1,78 @@
+namespace vamp
+
+priv const MIXED_CONFIG: str = "config/mixed.blood"
+priv const MIXED_OUTPUT: str = "tmp/releases/mixed"
+
+priv fn mixed_mode(root: str) -> Option<str> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !inspect_path(root, MIXED_CONFIG, false)? { return .None }
+    let config = manifest_text("$root/$MIXED_CONFIG")?
+    let selected: Option<str> = .None
+    for line in config.lines() {
+        if !line.starts_with("// vamp:mixed ") { continue }
+        let mode = line.strip_prefix("// vamp:mixed v1 ") ?? ""
+        if selected is .Some || (mode != "live" && mode != "static") {
+            fail site_error(MIXED_CONFIG, "Choose one delivery marker, // vamp:mixed v1 static or // vamp:mixed v1 live.")
+        }
+        selected = .Some(mode.clone())
+    }
+    selected
+}
+
+priv fn promote_mixed(root: str, stage: str, mode: str, at: i64)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let pair = vamp_web.read_mixed_bundle("$stage/bundle") ?? fail release_error("The mixed release is incomplete or inconsistent.")
+    if pair.delivery != mode || pair.at != at || pair.server != vamp_web.mixed_digest("$stage/server")? {
+        fail release_error("The public snapshot does not match this server build.")
+    }
+    if inspect_path(root, MIXED_OUTPUT, true)? {
+        let _ = vamp_web.read_mixed_bundle("$root/$MIXED_OUTPUT")
+            ?? fail release_error("The previous mixed release was edited. Move it aside before rebuilding.")
+        std.sys.Fs.exchange("$stage/bundle", "$root/$MIXED_OUTPUT")?
+    } else { std.sys.Fs.rename("$stage/bundle", "$root/$MIXED_OUTPUT")? }
+}
+
+// Local proof only. Build a single frozen host executable. That same
+// executable owns both the snapshot query and the request-time routes.
+priv fn build_mixed(app: Project, options: ReportOptions, mode: str) -> Reply
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if !server_bundle(host_spelling()) { fail release_error("The local mixed release requires a Linux host.") }
+    let db = development_file(app.root, "development.sqlite3")?
+    if !inspect_path(app.root, db, false)? { fail site_error(db, "Prepare the SQLite development database first.") }
+    if !inspect_path(app.root, "tmp", true)? { std.sys.Fs.create_dir("${app.root}/tmp")? }
+    let parent = "${app.root}/tmp/releases"
+    if !inspect_path(app.root, "tmp/releases", true)? { std.sys.Fs.create_dir(parent)? }
+    let temp = std.r#test.TempDir.new_in(parent, "mixed-build")?
+    defer temp.close_quiet()
+    let stage = temp.path()
+    let target = app.clone()
+    target.entry = "${app.name}.mixed.main"
+    let result = compile_app(target, "$stage/server", options, true, false)?
+    if !result.body.ok { return result }
+    let at = std.sys.Clock.wall().ns / 1_000_000_000
+    let command = tool_command(app.root, "$stage/server", ["package", "${app.root}/$db", "$at", "$stage/bundle", mode.clone()])
+    if ToolRunner.run(command)?.status != 0 { fail release_error("Mixed publication failed before promotion.") }
+    promote_mixed(app.root, stage, mode, at)?
+    success("build", Data { summary: "Packaged $MIXED_OUTPUT at Unix time $at ($mode detail).",
+        binary: "$MIXED_OUTPUT/bin/server", files: ["$MIXED_OUTPUT/mixed.json"] })
+}
+
+priv fn preview_pair() -> Option<vamp_web.MixedBundle> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let mode = mixed_mode(".")? ?? return .None
+    if !inspect_path(".", MIXED_OUTPUT, true)? { fail release_error("Build the mixed release first.") }
+    let pair = vamp_web.read_mixed_bundle(MIXED_OUTPUT)?
+    if pair.delivery != mode { fail release_error("Rebuild after changing the delivery mode.") }
+    .Some(pair)
+}
+
+// Preview only the public projection. No filesystem fallback can turn a
+// dynamic or denied request into a successful static response.
+priv fn mixed_preview_file(pair: vamp_web.MixedBundle, url: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    for item in pair.files {
+        if item.url != url { continue }
+        let path = "$MIXED_OUTPUT/public/${item.file}"
+        if (vamp_web.mixed_digest(path) ?? "") != item.digest { return http.Response.status(503) }
+        return http.serve_file(std.path.OsPath.from_str("$MIXED_OUTPUT/public"), "/${item.file}", req,
+            .{ cache_control: .Some("no-store") })
+    }
+    http.Response.status(404)
+}
