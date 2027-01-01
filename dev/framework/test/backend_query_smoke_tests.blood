@@ -1,0 +1,77 @@
+namespace vamp_test
+
+@timeout(ms: 120_000)
+test "db query reads only public rows and counts from the registered Studio app" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_SCHEMA_STUDIO to a Studio build supporting db query") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cli = stage_studio(root, binary ?? fail std.NotFound {})?
+        std.sys.write_text("$root/package.blood", "Package {}")?
+        let child = studio_launch(cli, root, .None, true)?
+        defer child.abort()
+        let (origin, launch) = schema_notice(mut child)?
+        let cookie = studio_owner_cookie(origin, launch)?
+        let base = "$origin/backends/2"
+        let page = http.ClientRequest.get("$base/clients").with_header("Cookie", cookie)?
+        let proof = token(http.Client.execute(page)?.text()?)?
+        for (path, fields) in [
+            ("clients", "name=Notes&origin=http%3A%2F%2Flocalhost%3A3000"),
+            ("tables/new", "name=notes&kind=text&policy=public"),
+            ("columns/1", "name=score&kind=number"),
+            ("exposure/1", "id=1&policy=public&access=api"),
+            ("rows/1", "id=0&version=0&title=Estuary&body=Open&field_1_1=-2"),
+            ("rows/1", "id=0&version=0&title=Marsh&body=River&field_1_1=10"),
+            ("tables/new", "name=diary&kind=text&policy=owner"),
+            ("rows/2", "id=0&version=0&title=PrivateNote&body=HiddenBody")
+        ] {
+            let form = http.ClientRequest.post("$base/$path").with_text_body("token=$proof&$fields")
+                .with_header("Origin", origin)?.with_header("Cookie", cookie)?
+                .with_header("Content-Type", "application/x-www-form-urlencoded")?
+            std.r#test.assert_eq(path, http.Client.execute(form)?.status, 303)
+        }
+
+        let args: Vec<str> = ["db", "query", "--origin", origin.clone(), "--project", "2", "--client", "1",
+                              "--app-origin", "http://localhost:3000", "--table", "notes", "--json"]
+        let rows = machine_call(cli, root, args, 0)?.data.get("query")?
+        assert rows.len() == 2 && rows.at(0)?.get("title")? == .Str("Estuary")
+        let single = args.clone()
+        single.push("--row")
+        single.push("2")
+        let row = machine_call(cli, root, single, 0)?.data.get("query")?
+        assert row == rows.at(1)? && row.get("title")? == .Str("Marsh")
+        let range = "field=score&gte=-2&lt=10"
+        args.push("--query")
+        args.push(range.clone())
+        let filtered = machine_call(cli, root, args, 0)?.data.get("query")?
+        assert filtered.len() == 1 && filtered.at(0)? == rows.at(0)?
+
+        // An invalid bearer would also break the public request if inherited.
+        for name in ["notes", "diary"] {
+            let cmd = std.sys.command(cli)
+            cmd.cwd = root.clone()
+            cmd.timeout_ns = 20_000_000_000
+            cmd.env = .Some(["HEMOCORTEX_URL=$origin/api/v1/2", "HEMOCORTEX_CLIENT_ID=1",
+                "HEMOCORTEX_APP_ORIGIN=http://localhost:3000", "HEMOCORTEX_TOKEN=fixture-payload",
+                "VAMP_SCHEMA_KEY=unused-schema-key"])
+            cmd.args = ["db", "query", "--from-env", "--table", name.clone(), "--json"]
+            if name == "notes" { cmd.args.push("--count"); cmd.args.push("--query"); cmd.args.push(range.clone()) }
+            let result = std.sys.Process.run_status(cmd)?
+            assert result.stderr.is_empty() && !result.stdout.contains("fixture-payload") && !result.stdout.contains("unused-schema-key")
+            assert !result.stdout.contains(launch) && !result.stdout.contains("PrivateNote") && !result.stdout.contains("HiddenBody")
+            let reply = std.json.decode<CliResponse>(result.stdout)?
+            if name == "notes" {
+                assert result.status == .Code(0) && reply.ok
+                assert reply.data.get("query")?.get("count")?.as_u64() == .Some(1)
+            } else {
+                assert result.status == .Code(1) && !reply.ok && !reply.errors.is_empty()
+                assert (reply.data.get("query") ?? .Null) == .Null
+            }
+        }
+        stop(mut child)?
+    }
+}

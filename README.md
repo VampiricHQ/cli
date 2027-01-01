@@ -3370,6 +3370,20 @@ Explicit registration flags create `.env.local` for Next.js or `.env.hemocortex`
 
 Vamp verifies the registration and app-visible schema before creating files. Matching files stay unchanged. A conflict stops the entire setup. Run `--types`, `--output` and `--check` separately. With `--json`, inspect `data.changes` and `data.connection`. Setup omits file contents. Exit 1 indicates a registration, schema or filesystem failure. Invalid setup options exit 2.
 
+### Query public app data
+
+In the development Studio, open **API clients → Explore**, choose a public table and preview a request. Copy the Vamp command from **HTTP request**. It uses the registered project, client and browser origin. You can also export the three server settings from [db connect](#verify-a-hemocortex-app-registration) and run the same reads from an app directory.
+
+```sh
+vamp db query --from-env --table weather --query 'field=height&gte=-2&lt=10&order=asc&limit=2'
+vamp db query --from-env --table weather --count --query 'field=height&is_null=true' --json
+vamp db query --from-env --table weather --row 42
+```
+
+Use `--query` with a URL-encoded query string up to 2,304 bytes. Omit the leading question mark and quote the argument so the shell preserves ampersands. Lists accept `order`, `limit` and `after`. Counts accept the same filters without page controls. A single row ID takes no filters. For a local TLS rehearsal add `--ca PATH`.
+
+The command only sends the public registration. Studio, user and schema credentials in the environment stay out of the request. Use an app SDK with a signed-in user to read private data. On success, `--json` returns the list, single row or count object in `data.query`. An invalid command exits 2. A refused request, network failure or invalid response exits 1. Keep public results and any filter values out of logs when appropriate.
+
 ### Generate live app types
 
 After exporting all three settings, the development CLI can reuse your app’s registration. Run the verification and the check for your language in CI.
@@ -3395,6 +3409,20 @@ vamp db schema types --lang ruby > hemocortex_schema.rb
 ```
 
 Both commands accept `--file PATH` and work outside a Blood project. TypeScript is the default. Use the generated Database type with @vampiric/hemocortex. For the hemocortex-rails 0.9.0 preview, put the Ruby file in `app/models/hemocortex_schema.rb` and pass `schema: HemocortexSchema` to the client. Offline generation includes every definition in its input. Keep full deployment exports private because they contain hidden names. Neither command connects to a server or modifies the database.
+
+### Check an access file and generate app types
+
+With a development Studio build, use **Schema → Download schema** and **Transfer API access → Download access** from the same project. Both files can contain private names. Keep them out of public assets and logs.
+
+```sh
+vamp db schema check --file hemocortex.json --access hemocortex-access.json --json
+vamp db schema types --file hemocortex.json --access hemocortex-access.json > database.d.ts
+vamp db schema types --file hemocortex.json --access hemocortex-access.json --lang ruby > hemocortex_schema.rb
+```
+
+The CLI requires matching complete sets of tables and fields, including hidden ones. Ordering follows the schema. With `--access`, the types include only owner and public tables and exposed fields. A malformed access document returns `VAMP_BACKEND_ACCESS`. A mismatch returns `VAMP_ACCESS_MISMATCH`. Neither produces types. Use fresh output paths for shell redirection.
+
+Deploy definitions separately. In the destination Studio, the backend owner reviews the file, checks who gains access to existing rows and confirms the changes. A schema deployment grant cannot apply access files. The destination may have additional tables, so regenerate from its own exports or check the registered app with `vamp db connect --from-env --types typescript --check database.d.ts`. Type checks cannot tell public and owner-only access apart.
 
 ### Push a reviewed backend schema
 

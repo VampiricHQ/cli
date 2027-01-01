@@ -1,0 +1,116 @@
+namespace vamp
+
+test "db query dispatches only credential-free requests for the selected registration" {
+    let help = immediate(["help", "db", "query"])
+    assert help.body.ok && !help.body.data.commands[0].mutating && !help.body.data.commands[0].requires_app
+    let plan = dispatch(["db", "query", "--origin", "https://cloud.test", "--project", "2",
+        "--client", "7", "--app-origin", "http://localhost:3000", "--table", "notes", "--ca", "test.pem", "--json"])
+    let .DbQuery(flags) = plan.action else { fail std.NotFound {} }
+    assert plan.json && flags.ca == .Some("test.pem")
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEMOCORTEX_TOKEN", "unused")
+        std.sys.Env.Test.set("VAMP_SCHEMA_KEY", "unused")
+        let request = db_query_request(flags)?
+        assert request.method is .Get && request.url == "https://cloud.test/api/v1/2/tables/notes"
+        assert request.headers.get("Origin") == .Some("http://localhost:3000")
+        assert request.headers.get("X-Client-Id") == .Some("7")
+        assert request.headers.get("Authorization") is .None && request.headers.get("Cookie") is .None
+        assert request.timeout.total_ms == 10000 && request.max_response_bytes == 4_194_304
+        let .DbQuery(env) = dispatch(["db", "query", "--from-env", "--table", "notes", "--count",
+            "--query", "field=score&gte=-2&lt=10"]).action else { fail std.NotFound {} }
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "http://127.0.0.1:4181/api/v1/3")
+        std.sys.Env.Test.set("HEMOCORTEX_APP_ORIGIN", "https://app.test")
+        std.sys.Env.Test.set("HEMOCORTEX_CLIENT_ID", "4")
+        let count = db_query_request(env)?
+        assert count.url == "http://127.0.0.1:4181/api/v1/3/counts/notes?field=score&gte=-2&lt=10"
+        assert count.headers.get("Origin") == .Some("https://app.test") && count.headers.get("X-Client-Id") == .Some("4")
+        assert count.headers.get("Authorization") is .None && count.headers.get("Cookie") is .None
+        let .DbQuery(row) = dispatch(["db", "query", "--from-env", "--table", "notes", "--row", "42"]).action else { fail std.NotFound {} }
+        assert db_query_request(row)?.url == "http://127.0.0.1:4181/api/v1/3/tables/notes/42"
+    }
+}
+
+priv fn db_query_rejected(args: DbQueryOptions) -> bool needs { std.sys.Env } {
+    let _ = db_query_request(args) ?? return true
+    false
+}
+
+test "db query refuses unsafe registrations, paths and incompatible modes before GET" {
+    let .DbQuery(flags) = dispatch(["db", "query", "--origin", "http://localhost:4181", "--project", "2",
+        "--client", "1", "--app-origin", "http://localhost:3000", "--table", "notes"]).action else { fail std.NotFound {} }
+    provide { std.sys.Env.Test } {
+        for table in ["", "../notes", "notes#x", "notes?limit=1", "notes/3", "%2e%2e", "Notes", "https://cloud.test"] {
+            flags.table = table.clone()
+            assert db_query_rejected(flags)
+        }
+        flags.table = "notes"
+        for origin in ["http://external.test", "https://cloud.test/path", "https://u@cloud.test", "https://cloud.test#x"] {
+            flags.origin = .Some(origin.clone())
+            assert db_query_rejected(flags)
+        }
+        flags.origin = .Some("http://localhost:4181")
+        flags.from_env = true
+        assert db_query_rejected(flags)
+        flags.from_env = false
+        flags.ca = .Some("test.pem")
+        assert db_query_rejected(flags)
+        flags.ca = .None
+        flags.row = .Some(0)
+        assert db_query_rejected(flags)
+        flags.row = .Some(1)
+        flags.count = true
+        assert db_query_rejected(flags)
+        flags.count = false
+        flags.query = .Some("title=Test")
+        assert db_query_rejected(flags)
+        flags.row = .None
+        flags.query = .Some("title=Sea+%26+sky&limit=2&after=3&order=desc")
+        assert db_query_request(flags)?.url == "http://localhost:4181/api/v1/2/tables/notes?title=Sea+%26+sky&limit=2&after=3&order=desc"
+    }
+}
+
+test "db query checks encoded filters, duplicate decoded keys and list-only paging" {
+    for filter in ["field=done&is_null=false", "field=score&gt=-4&lte=10", "field=label&equals=",
+        "field=label&equals=%E2%98%80%26%3D%25", "title=Maple+leaf", "title=A%20B"] {
+        assert db_query_filters(filter, false) && db_query_filters(filter, true)
+    }
+    for paging in ["limit=1", "after=2", "order=desc"] {
+        assert db_query_filters(paging, false) && !db_query_filters(paging, true)
+    }
+    for bad in ["", "?title=x", "title=x#y", "title=é", "title=two words", "title=/path", "title=a\\b", "title=one=two",
+        "title=x\r\n", "title=x%0D", "title=x%0a", "title=%00", "title=%ff", "title=%a", "title=%xz", "title=%",
+        "title", "title=x&", "&title=x", "title=x&&limit=1", "title=x&title=y", "title=x&%74itle=y", "token=x",
+        "unknown=1", "limit=1&limit=2", "title=${std.text.repeat("a", 2299)}"] {
+        assert !db_query_filters(bad, false)
+    }
+    assert db_query_filters("title=${std.text.repeat("a", 2298)}", false)
+}
+
+test "db query validates rows and counts before rendering native JSON" {
+    let .DbQuery(args) = dispatch(["db", "query", "--from-env", "--table", "notes"]).action else { fail std.NotFound {} }
+    let row = r#"{"id":42,"title":"Rain","body":true,"version":1,"fields":{"score":-2,"label":"Wet"}}"#
+    let rows = "[$row]"
+    let reply = db_query_reply(args, rows)
+    assert reply.body.ok && render(reply) == "$rows\n"
+    reply.json = true
+    let envelope = std.json.Value.parse(render(reply))?
+    assert envelope.get("data")?.get("query")? == std.json.Value.parse(rows)?
+    assert render(reply).count("Rain") == 1
+    assert db_query_reply(args, "[]").body.data.query is .Some
+    for bad in ["", "{}", row.clone(), "[null]", "[1]", "[${row.replace("true", "null")}]",
+        "[${row.replace("-2", "1.2")}]", "[${row.replace("-2", "{}")}]", "[${row.replace("42", "0")}]",
+        "[${row.replace("score", "label")}]", "[${row.replace("fields", "secret")}]", "[$row,{}]"] {
+        let result = db_query_reply(args, bad)
+        assert !result.body.ok && result.body.data.query is .None && !std.json.encode(result.body).contains("Rain")
+    }
+    args.row = .Some(42)
+    assert db_query_reply(args, row).body.ok && !db_query_reply(args, rows).body.ok
+    assert !db_query_reply(args, row.replace("42", "43")).body.ok
+    args.row = .None
+    args.count = true
+    let count = r#"{"count":0}"#
+    assert db_query_reply(args, count).body.data.query == .Some(std.json.Value.parse(count)?)
+    for bad in [rows.clone(), row.clone(), r#"{"count":-1}"#, r#"{"count":false}"#, r#"{"count":1,"secret":1}"#] {
+        assert !db_query_reply(args, bad).body.ok
+    }
+}

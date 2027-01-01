@@ -135,3 +135,84 @@ test "schema types emits Rails definitions and rejects unsupported targets" {
         assert !bad.body.ok && bad.body.data.summary.is_empty()
     }
 }
+
+priv const APP_SCHEMA_FIXTURE: str = r#"{"format":"hemocortex-schema","version":1,"tables":[
+    {"name":"notes","kind":"text","columns":[{"name":"done","kind":"boolean"},{"name":"internal_memo","kind":"text"}]},
+    {"name":"articles","kind":"text","columns":[{"name":"rank","kind":"number"}]},
+    {"name":"private_ledger","kind":"number","columns":[]}
+]}"#
+
+priv const APP_ACCESS_FIXTURE: str = r#"{"format":"hemocortex-access","version":1,"tables":[
+    {"name":"articles","kind":"text","policy":"public","columns":[{"name":"rank","kind":"number","exposed":true}]},
+    {"name":"notes","kind":"text","policy":"owner","columns":[
+        {"name":"internal_memo","kind":"text","exposed":false},{"name":"done","kind":"boolean","exposed":true}]},
+    {"name":"private_ledger","kind":"number","policy":"closed","columns":[]}
+]}"#
+
+test "schema check counts app definitions and schema types projects only visible fields with explicit access" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let file = temp.join("full.json")?
+        let rules = temp.join("access.json")?
+        std.sys.write_text(file, APP_SCHEMA_FIXTURE)?
+        std.sys.write_text(rules, APP_ACCESS_FIXTURE)?
+        let plan = dispatch(["db", "schema", "check", "--file", file.clone(), "--access", rules.clone()])
+        let .BackendSchema(name, options) = plan.action else { fail std.NotFound {} }
+        let checked = run_backend_schema(name, options)
+        assert checked.body.ok && checked.body.data.summary.contains("2 of 3 tables and 2 exposed fields")
+        let report = std.json.encode(checked.body)
+        assert !report.contains("notes") && !report.contains("private_ledger") && !report.contains("internal_memo")
+        for lang in ["typescript", "ruby"] {
+            let args = dispatch(["db", "schema", "types", "--file", file.clone(), "--access", rules.clone(), "--lang", lang.clone()])
+            let .BackendSchema(command, config) = args.action else { fail std.NotFound {} }
+            let output = run_backend_schema(command, config)
+            let types = output.body.data.summary
+            assert output.body.ok && types.contains("notes") && types.contains("articles")
+            assert !types.contains("private_ledger") && !types.contains("internal_memo")
+            if lang == "ruby" {
+                assert types.contains("\"done\" => :boolean") && types.contains("\"rank\" => :number")
+            } else {
+                assert types.contains("done?: boolean | null") && types.contains("rank?: number | null")
+            }
+            let full = backend_schema_result(command, APP_SCHEMA_FIXTURE, lang)?
+            assert full.contains("private_ledger") && full.contains("internal_memo")
+        }
+        let closed = APP_ACCESS_FIXTURE.replace("public", "closed").replace("owner", "closed")
+        assert backend_schema_result("db schema types", APP_SCHEMA_FIXTURE, "typescript", .Some(closed))? == "export type Database = {\n}"
+    }
+}
+
+test "schema access rejects missing, unreadable or mismatched exports without leaking private names" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let file = temp.join("full.json")?
+        let rules = temp.join("access.json")?
+        let link = temp.join("link.json")?
+        std.sys.write_text(file, APP_SCHEMA_FIXTURE)?
+        std.sys.Fs.symlink(rules, link)?
+        for verb in ["check", "types"] {
+            assert exit_code(immediate(["db", "schema", verb.clone(), "--access"]).status) == 2
+            let name = "db schema $verb"
+            let config = BackendSchemaOptions { file: file.clone(), lang: .None, access: .Some(rules.clone()) }
+            assert !run_backend_schema(name, config).body.ok
+            std.sys.write_text(rules, APP_ACCESS_FIXTURE)?
+            let linked = BackendSchemaOptions { file: file.clone(), lang: .None, access: .Some(link.clone()) }
+            assert !run_backend_schema(name, linked).body.ok
+            for (input, code) in [
+                (APP_ACCESS_FIXTURE.replace("owner", "invalid"), "VAMP_BACKEND_ACCESS"),
+                ("$APP_ACCESS_FIXTURE${std.text.repeat(" ", hc_schema.MAX_ACCESS_BYTES)}", "VAMP_BACKEND_ACCESS"),
+                (APP_ACCESS_FIXTURE.replace("internal_memo", "renamed"), "VAMP_ACCESS_MISMATCH"),
+                (APP_ACCESS_FIXTURE.replace("boolean", "number"), "VAMP_ACCESS_MISMATCH"),
+            ] {
+                std.sys.write_text(rules, input)?
+                let output = run_backend_schema(name, config)
+                let report = std.json.encode(output.body)
+                assert !output.body.ok && output.body.data.summary.is_empty() && report.contains(code)
+                assert !report.contains("private_ledger") && !report.contains("internal_memo")
+            }
+            std.sys.Fs.remove(rules)?
+        }
+    }
+}

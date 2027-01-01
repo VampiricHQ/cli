@@ -1,0 +1,152 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct DbQueryOptions {
+    ca: Option<str>
+    from_env: bool = false
+    origin: Option<str>
+    project: Option<u64>
+    client: Option<u64>
+    app_origin: Option<str>
+    table: str
+    count: bool = false
+    row: Option<i64>
+    query: Option<str>
+}
+
+priv fn db_query_command() -> Command {
+    Command { handler: .DbQuery, info: CommandInfo {
+        path: "db query",
+        usage: "vamp db query (--from-env | --origin URL --project ID --client ID --app-origin URL) --table NAME [--count | --row ID] [--query FILTERS] [--ca PATH]",
+        description: "Read public rows, one row or a count using an app registration without credentials. Use URL-encoded filters without a leading ? for lists and counts. Paging applies to lists only.",
+        arguments: ["--from-env | --origin URL --project ID --client ID --app-origin URL", "--table NAME", "[--count | --row ID]", "[--query FILTERS]", "[--ca PATH]"],
+        examples: ["vamp db query --from-env --table notes --query 'field=score&gte=-2&lt=10'",
+                   "vamp db query --from-env --table notes --count --query 'field=done&is_null=true' --json",
+                   "vamp db query --origin http://127.0.0.1:4181 --project 2 --client 1 --app-origin http://localhost:3000 --table notes --row 42"],
+    } }
+}
+
+priv fn db_query_problem(message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_DB_QUERY", message: message.clone() }
+}
+
+// Preserve the encoded bytes. Check the decoded names and values with the
+// same parser as Studio, leaving field comparisons and policy to the backend.
+priv fn db_query_filters(raw: str, count: bool) -> bool {
+    if raw.is_empty() || raw.len() > 2304 { return false }
+    let equals = false
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c == '&' {
+            if !equals { return false }
+            equals = false
+        } else if c == '=' {
+            if equals { return false }
+            equals = true
+        } else if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') &&
+            c != '-' && c != '_' && c != '.' && c != '~' && c != '*' && c != '+' && c != '%' { return false }
+    }
+    if !equals { return false }
+    let pairs = http.parse_query_pairs(raw) ?? return false
+    let seen: Vec<str> = []
+    for (key, value) in pairs {
+        match key {
+            "title" | "field" | "equals" | "is_null" | "gt" | "gte" | "lt" | "lte" => (),
+            "after" | "limit" | "order" => { if count { return false } },
+            _ => return false,
+        }
+        if seen.contains(key) { return false }
+        seen.push(key.clone())
+        for i in 0..value.len() {
+            if value.byte(i) < 32 || value.byte(i) == 127 { return false }
+        }
+    }
+    true
+}
+
+priv fn db_query_request(args: DbQueryOptions) -> http.ClientRequest needs { std.sys.Env } fails { Diagnostic } {
+    if !hc_schema.identifier(args.table) { fail db_query_problem("Use a Hemocortex table name with --table.") }
+    let path = if args.count { "counts/${args.table}" } else { "tables/${args.table}" }
+    if args.row is .Some(id) {
+        if id < 1 || args.count || args.query is .Some {
+            fail db_query_problem("Use a positive --row ID without --count or --query.")
+        }
+        path.push("/$id")
+    }
+    if args.query is .Some(raw) {
+        if !db_query_filters(raw, args.count) {
+            fail db_query_problem("Use URL-encoded filters up to 2304 bytes without a leading ? or repeated keys. Only lists support paging.")
+        }
+        path.push("?$raw")
+    }
+    let target = connect_target(DbConnectOptions {
+        from_env: args.from_env, origin: args.origin.clone(), project: args.project, client: args.client,
+        app_origin: args.app_origin.clone(), ca: args.ca.clone(), types: .None, output: .None, check: .None, setup: .None,
+    }) ?? fail db_query_problem("Supply all four registration flags or use --from-env alone with HEMOCORTEX_URL, HEMOCORTEX_CLIENT_ID and HEMOCORTEX_APP_ORIGIN.")
+    if target.project == 0 || target.client == 0 || !connect_origin(target.origin) || !connect_origin(target.app_origin) {
+        fail db_query_problem("Use positive IDs and canonical HTTPS or loopback HTTP origins without a path or trailing slash.")
+    }
+    if !db_ca_valid(target.origin, args.ca) { fail db_query_problem("Use --ca PATH with an HTTPS backend.") }
+    // A page may contain 50 rows with a 4 KiB body and 12 fields each,
+    // including characters that expand to six bytes when escaped in JSON.
+    let request = http.ClientRequest.get("${target.origin}/api/v1/${target.project}/$path")
+        .with_max_response_bytes(4_194_304).with_timeout(.{ total_ms: 10000 })
+    request.headers.append("Origin", target.app_origin) ?? fail db_query_problem("Invalid app origin.")
+    request.headers.append("X-Client-Id", "${target.client}") ?? fail db_query_problem("Invalid client ID.")
+    request
+}
+
+priv fn db_query_scalar(value: std.json.Value, max_bytes: u64) -> bool {
+    if value is .Str { return value.len() <= max_bytes }
+    value is .Bool || value.as_i64() is .Some
+}
+
+priv fn db_query_row(row: std.json.Value, expected: Option<i64>) -> bool {
+    let id = (row.get("id") ?? return false).as_i64() ?? return false
+    let version = (row.get("version") ?? return false).as_i64() ?? return false
+    let title = (row.get("title") ?? return false).as_str() ?? return false
+    if id <= 0 || (expected ?? id) != id || version <= 0 || title.trim().is_empty() || title.len() > 160 ||
+        !db_query_scalar(row.get("body") ?? return false, 4096) { return false }
+    let fields = row.get("fields") ?? return row.len() == 4
+    let .Object { keys, values } = fields else { return false }
+    if row.len() != 5 || keys.len() > 12 { return false }
+    let seen: Vec<str> = []
+    for i in 0..keys.len() {
+        if !hc_schema.identifier(keys[i]) || seen.contains(keys[i]) || !db_query_scalar(values[i], 512) { return false }
+        seen.push(keys[i].clone())
+    }
+    true
+}
+
+priv fn db_query_result(args: DbQueryOptions, value: std.json.Value) -> bool {
+    if args.count {
+        let count = (value.get("count") ?? return false).as_i64() ?? return false
+        return value.len() == 1 && count >= 0
+    }
+    if args.row is .Some { return db_query_row(value, args.row) }
+    let .List { items } = value else { return false }
+    if items.len() > 50 { return false }
+    for i in 0..items.len() {
+        if !db_query_row(items[i], .None) { return false }
+    }
+    true
+}
+
+priv fn db_query_reply(args: DbQueryOptions, body: str) -> Reply {
+    let value = std.json.Value.parse(body) ?? .Null
+    if !db_query_result(args, value) {
+        return failure("db query", db_query_problem("The backend returned an invalid query result."))
+    }
+    success("db query", Data { query: .Some(move value) })
+}
+
+priv fn run_db_query(args: DbQueryOptions) -> Reply needs { std.sys.Env, http.Client } {
+    let request = try { db_query_request(args)? } catch {
+        issue => return usage_error("db query", code: "VAMP_DB_QUERY_INPUT", message: issue.message, next: "vamp help db query"),
+    }
+    let response = http.Client.execute(request) ?? return failure("db query", db_query_problem("The backend did not reply."))
+    if response.status != 200 {
+        return failure("db query", db_query_problem("The backend returned HTTP ${response.status}. Check the registration, table access and filters."))
+    }
+    db_query_reply(args, response.text() ?? "")
+}
