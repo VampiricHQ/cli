@@ -1,0 +1,43 @@
+namespace vamp
+
+priv fn base_commands() -> Vec<Command> {
+    let entries: Vec<Command> = []
+    for (path, purpose) in [
+        ("run", "Run a package or script. Put program arguments after --."),
+        ("bench", "Run benchmarks."),
+        ("profile", "Profile a program or compiler invocation."),
+        ("map", "Explore the workspace and module dependencies."),
+        ("show", "Inspect a symbol and its callers."),
+        ("pkg", "Manage package dependencies."),
+        ("guide", "Read the Blood language and standard library guides."),
+        ("rewrite", "Migrate Blood source code."),
+        ("toolchain", "Manage Blood toolchains directly."),
+        ("blood new", "Create a plain Blood project."),
+        ("blood test", "Run tests with native Blood options."),
+        ("blood check", "Check sources with native Blood options."),
+        ("blood lint", "Lint sources with native Blood options."),
+        ("blood build", "Compile with native Blood options."),
+    ] {
+        let verb = path.strip_prefix("blood ") ?? path
+        entries.push(Command { handler: .NativeBlood, info: CommandInfo {
+            path: path.clone(), usage: "vamp $path [ARGS...]", arguments: ["[ARGS...]"],
+            description: "$purpose Runs blood $verb with native output and exit status.",
+            examples: ["vamp $path -h"], mutating: verb != "guide" && verb != "map" && verb != "show",
+        } })
+    }
+    entries
+}
+
+priv fn native_blood(args: Vec<str>) -> u8
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic } {
+    let root = std.sys.Fs.resolve(".") ?? fail blood_issue("Cannot resolve the current directory.")
+    let selection = if blood_project_pin(root)? is .Some(pin) {
+        pin.version.clone()
+    } else { std.sys.Env.var("BLOOD_TOOLCHAIN") ?? "" }
+    let cmd = blood_command(root, args, selection)
+    cmd.timeout_ns = 0
+    let child = std.sys.spawn_io(cmd, stdin: .Inherit, stdout: .Inherit, stderr: .Inherit,
+        own_group: false, reset_sigpipe: true) ?? fail blood_issue("Cannot start Blood. Check your PATH.")
+    let status = child.wait() ?? fail blood_issue("Could not wait for Blood.")
+    if status is .Code(code) { code } else { 1 }
+}

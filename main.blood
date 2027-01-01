@@ -7,6 +7,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         provide { std.sys.Tty.Live } { .Some(terminal_columns()) }
     } else { .None }
     let reply = match plan.action {
+        .NativeBlood(args) => match try native_blood(args) {
+            .Ok(status) => return status,
+            .Err(issue) => failure("blood", issue),
+        },
         .Deploy(request) => execute_deploy_plan(request),
         .DbService(name) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live } { run_db_service(name) },
         .Blood(request) => provide { ToolRunner.Local } { execute_blood(request) },
