@@ -132,7 +132,11 @@ Place [Nightwire](https://github.com/VampiricHQ/nightwire),
 [Fangmates](https://github.com/VampiricHQ/fangmates) in sibling directories
 named `nightwire`, `coven` and `fangmates`. Restore the packages in their
 locks first if the local Blood store is empty. Record the revisions with
-`git rev-parse HEAD` in each checkout.
+`git rev-parse HEAD` in each checkout. Install both Blood 0.0.30 for
+the runner and 0.0.24 for the three trusted exports. The opt-in runner
+checks the shared workspace digest before selecting 0.0.24 for each child,
+including the standalone database build. By default it looks in
+`~/.blood/toolchains`. Set `VAMP_TEST_BLOOD_STORE` for a different store.
 
 ```sh
 export VAMP_TEST_EXAMPLES="$HOME/Work"
@@ -144,11 +148,16 @@ each committed tree into a new directory and checks that its lock is
 unchanged after the tests. Uncommitted files stay out of the exercise.
 All three cases must pass with **zero skips**. Without the environment
 variable the opt-in checks skip. For one app, run
-`blood test --frozen --engine native test/tutorial_tests.blood` in its
+`BLOOD_TOOLCHAIN=0.0.24 blood test --frozen --engine native test/tutorial_tests.blood` in its
 checkout. The three apps below use vendored Web and Server 0.0.19 and
 Hemocortex 0.0.1. These source checkouts are independent of the catalog
 installations above. Keep each tutorial on its own compiler and dependency
 pins.
+
+On 2027-01-01 the Blood 0.0.30 runner passed all three cases on Linux x64
+with Blood 0.0.24 in the application processes. Nightwire `a0ff3e1`,
+Coven `e27bdff` and Fangmates `42156b9` passed all five underlying checks
+across the two database modes. All three lockfiles stayed byte-identical.
 
 ### Nightwire
 

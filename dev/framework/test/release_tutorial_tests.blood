@@ -23,7 +23,24 @@ priv fn release_tutorial(app: str, expected: [str])
     let _ = scaffold_ok("git", repo, ["archive", "--format=tar", "--output", tar.clone(), commit.clone()])?
     let _ = scaffold_ok("tar", dir, ["-xf", tar.clone()])?
     let lock = std.sys.Fs.read("$dir/package.lock")?
-    let cmd = fixture_command("blood")
+    // These opt-in tutorial exports still share the reviewed 0.0.24
+    // workspace. Keep compiler selection private to their test processes.
+    let workspace = std.sys.Fs.read("$dir/workspace.blood")?
+    assert std.enc.hex_32(std.crypto.sha256(workspace.view_of())) == "dd1d83d59dea6333495fc1c2d6946c8fe3cd5f09fcfd7f71645ee893abc3cc97"
+    // These tests invoke blood again to build the standalone database.
+    // A second launcher can inherit ACTIVE and skip toolchain dispatch.
+    let home = std.sys.Env.var("HOME") ?? ""
+    let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? "$home/.blood/toolchains"
+    let compiler = std.sys.Fs.resolve("$store/v0.0.24")?
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let cmd = std.sys.command("$compiler/blood")
+    let env: Vec<str> = ["PATH=$compiler:$path", "BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+    for (key, value) in std.sys.Env.vars() {
+        if key != "PATH" && key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" && key != "BLOOD_TOOLCHAIN_ACTIVE" {
+            env.push("$key=$value")
+        }
+    }
+    cmd.env = .Some(env)
     cmd.args = ["--json", "test", "test/tutorial_tests.blood", "--engine", "native", "--frozen", "--slot", "$app-release"]
     cmd.cwd = dir.clone()
     cmd.timeout_ns = 1_500_000_000_000

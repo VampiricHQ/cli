@@ -143,6 +143,8 @@ The community trial also passed with an author's example package beside the publ
 
 **Catalog on Blood 0.0.30 · 2027-01-01** — The [live installation test](generate/examples_live_tests.blood) passed for Nightwire, Coven and Fangmates. Each archive kept its Blood 0.0.24 pin, Web and Server 0.0.19 files and original lock. Installation and local tutorial commands require [explicit compiler selection](README.md#generate-one-of-the-three-database-examples). The CLI refused implicit selection before download, applied four migrations per app and zero on repeat, read the routes and rejected a changed runtime even after its receipt was rewritten. The [starter CI run](https://github.com/VampiricHQ/cli/actions/runs/53176162924) also passed.
 
+**Application restarts · 2027-01-01** — The Blood 0.0.30 [tutorial runner](dev/framework/test/release_tutorial_tests.blood) passed 3/3 clean Git exports and all five underlying checks with no skips. It selects 0.0.24 for the tutorial and its nested database build. Nightwire kept one vote, Coven enforced post visibility and Fangmates kept one match across embedded and standalone restarts. Each app retained its original lock. The [catalog CI job](https://github.com/VampiricHQ/cli/actions/runs/53176659101) passed separately.
+
 ## Architecture checks for existing and new features
 
 Review every command family, including completed roadmap items. Fix gaps in the owning component, add regression tests and record the tested versions and results. Keep these checks open until the existing workflows have been verified.
@@ -431,6 +433,8 @@ Canvas uses the editor's site MCP tools. The [hosting account and project tests]
 - [ ] Promote the reviewed artifact to staging, then production. Test domain ownership, certificate readiness and rollback separately. Destroy the disposable preview and verify removal of its credentials and data.
 
 Keep hosted actions disabled until the corresponding service and disposable-project tests are available.
+
+**Service dependency · 2027-01-01** — Cloud still lists the hosted deployment, event, promotion, rollback and domain endpoints as proposed. The local editor's release checks cover a fixed fixture. They do not establish that a hosted process restarted, that public traffic switched or that a certificate is ready. Verify the five hosted actions below against a disposable project before enabling them.
 
 **Local recovery · 2027-01-01** — The [rollback preview](docs/cloud-operations.md#recover-an-earlier-edition) now shows the selected release and the proposed target together. Automation can compare both with the operation and lock digest in `data.cloud_review`. The [executable test](dev/framework/test/cloud_follow_smoke_tests.blood) reviewed a rollback from check 7 to check 4 with no approval, then verified read-only reconnects. [Unit tests](cloud_follow_tests.blood) rejected a failed target, an already selected check and a missing ID inside the visible history. The editor decides whether an older release is still retained.
 
