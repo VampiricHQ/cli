@@ -1,5 +1,23 @@
 namespace __APP__
 
+// No manifest is passed in these tests. A registered island still renders
+// its native form, while only the archive asks for the toggle script.
+priv fn check_archive_scripts(out: str, slug: str)
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let archive = std.sys.Fs.read_text("$out/posts/index.html")?
+    let tap = "/assets/${vamp_web.tap_file()}"
+    assert archive.count(tap) == (if PUBLICATION_AUTOMATIC { 1 } else { 0 })
+    assert archive.contains("aria-controls=\"archive_details\"") == PUBLICATION_AUTOMATIC
+    if PUBLICATION_AUTOMATIC {
+        assert archive.contains("<p id=\"archive_details\">1 published story, newest first.")
+        assert archive.count("<script") == 1 && !archive.contains(".wasm")
+        for path in ["index.html", "posts/$slug/index.html"] {
+            let page = std.sys.Fs.read_text("$out/$path")?
+            assert !page.contains("<script") && !page.contains(".wasm")
+        }
+    }
+}
+
 test "each publication uses its own escaped layout and can replace existing pages" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/public/assets")?
@@ -50,6 +68,7 @@ test "a local feed renders only published media and uses the generated browser s
         let stories: Vec<FeedStory> = [story.clone(), draft]
         std.sys.write_text("/app/posts.json", std.json.encode(stories))?
         publish_feed(.{ out: "/out", root: "/app", name: "Winter" }, "/app/posts.json")?
+        check_archive_scripts("/out", "lake")?
         assert !std.sys.Fs.exists("/out/posts/draft")? && std.sys.Fs.list("/out/media")?.len() == 2
         for path in ["index.html", "posts/index.html", "posts/lake/index.html"] {
             assert std.sys.Fs.read_text("/out/$path")?.contains(r#"<small class="post-tags">winter · lake-2</small>"#)
@@ -163,6 +182,7 @@ test "the publication exports visible posts only and escapes article content" {
         }
         let _ = sql"UPDATE posts SET body = '<draft & notes>' WHERE slug = 'first-frost'".exec()?
         publish_site("/site")?
+        check_archive_scripts("/site", "first-frost")?
         assert std.sys.Fs.read_text("/site/index.html")?.contains("/posts/first-frost/")
         assert !std.sys.Fs.read_text("/site/posts/index.html")?.contains("field-draft")
         assert !std.sys.Fs.exists("/site/posts/field-draft/index.html")?

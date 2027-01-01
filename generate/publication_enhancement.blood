@@ -1,0 +1,135 @@
+namespace vamp
+
+// The application and the CLI read the same keyed registry. Nothing is
+// compiled for a new automatic application until it declares a component.
+priv fn island_registry(keys: [str]) -> str {
+    let body = r#"
+priv fn registered_islands() -> Vec<vamp_web.IslandBinding> {
+    let islands: Vec<vamp_web.IslandBinding> = []
+    // vamp:begin islands
+"#
+    for key in keys {
+        body.push("    // vamp:key island $key\n")
+        body.push("    islands.push(${key}_island())\n")
+        body.push("    // vamp:done island $key\n")
+    }
+    body.push(r#"    // vamp:end islands
+    islands
+}
+"#)
+    body
+}
+
+priv fn install_publication_enhancement(app: str, explicit: bool, mut files: Vec<Proposal>) fails { Diagnostic } {
+    let config = false
+    let view = false
+    for i in 0..files.len() {
+        let path = files[i].path
+        if path == BEHAVIOR_CONFIG {
+            let keys: Vec<str> = if explicit { ["reading_goal"] } else { [] }
+            files[i].content.push(island_registry(keys))
+            config = true
+        } else if path == "app/pages/publication.blood" {
+            let setting = "const PUBLICATION_AUTOMATIC: bool = false"
+            let controls = "    let controls = html.Html.empty()"
+            if files[i].content.count(setting) != 1 || files[i].content.count(controls) != 1 {
+                fail plan_problem(path, "Check the archive controls and automatic setting")
+            }
+            files[i].content = files[i].content.replace(setting, "const PUBLICATION_AUTOMATIC: bool = true")
+            if explicit { files[i].content = files[i].content.replace(controls, READING_CONTROL) }
+            view = true
+        } else if path == "README.md" || path == "AGENTS.md" || path == ".agents/skills/vamp-app/SKILL.md" {
+            files[i].content.push(ARCHIVE_GUIDE)
+            if explicit { files[i].content.push(READING_GUIDE) }
+        }
+    }
+    if !config || !view { fail plan_problem(BEHAVIOR_CONFIG, "Restore the publication starter") }
+    if explicit {
+        files.push(Proposal { path: "app/interactions/reading_goal.blood", content: READING_GOAL.replace("__APP__", app) })
+        files.push(Proposal { path: "test/reading_goal_tests.blood", content: READING_TEST.replace("__APP__", app) })
+    }
+}
+
+priv const ARCHIVE_GUIDE: str = r#"
+## Archive controls
+
+Home and individual stories ship no browser scripts. On `/posts/`, the
+**Archive details** button toggles an initially visible paragraph. Edit
+`archive_tools` in `app/pages/publication.blood` to change the controls.
+Each page requests only the scripts its controls use. The list of published
+stories stays readable without scripting. The same view serves database
+and JSON feed exports.
+"#
+
+priv const READING_GUIDE: str = r#"
+Set a reading goal in the archive. The form works as a link back to the
+full list even if the Wasm download fails. Edit the four-week calculation
+in `app/interactions/reading_goal.blood`, registered in
+`config/interactions.blood`. Run `vamp test test/reading_goal_tests.blood`
+and `vamp doctor --browser` before rebuilding.
+"#
+
+priv const READING_CONTROL: str = r#"    let controls = vamp_web.IslandPage.render(mut page, site.islands()?,
+        reading_goal_component(), "planner", .Text("3")) ?? fail std.sys.io(.Invalid, "reading goal")"#
+
+priv const READING_GOAL: str = r#"namespace __APP__
+
+priv fn reading_goal_island() -> vamp_web.IslandBinding {
+    vamp_web.IslandBinding {
+        name: "reading_goal",
+        module: "reading",
+        owner_view: "app/pages/publication.blood",
+        source: "weekly",
+        output: "goal",
+        event: .Input,
+        version: 1,
+    }
+}
+
+priv fn reading_goal_component() -> vamp_web.IslandComponent<vamp_web.IslandValue> {
+    vamp_web.IslandComponent {
+        binding: reading_goal_island(),
+        init: { move value => move value },
+        on: { mut current, move event =>
+            if event is .Input(text) { current = .Text(text.clone()) }
+        },
+        view: { current =>
+            let weekly = if current is .Text(text) { std.num.parse_u64(text.trim()) ?? 0u64 } else { 0u64 }
+            let hint = if weekly < 1 || weekly > 100 { "Choose 1 to 100 stories a week." }
+                else { "${weekly * 4} stories in four weeks." }
+            vamp_web.IslandView { label: "Stories per week", submit: "Browse all stories",
+                action: "/posts/", value: current.clone(), hint }
+        },
+    }
+}
+"#
+
+priv const READING_TEST: str = r#"namespace __APP__
+
+test "a reading goal is local to the archive and still has a native GET fallback" {
+    assert registered_islands() == [reading_goal_island()]
+    let wire = vamp_web.island_input(reading_goal_island(), .Text("3"))?
+    let root = vamp_web.mount_island(reading_goal_component(), wire)?
+    assert root.current()?.hint == "12 stories in four weeks."
+    assert vamp_web.IslandRoot.send(mut root, "weekly", .Input("5"))?.hint == "20 stories in four weeks."
+    for invalid in ["", "0", "-3", "101", "18446744073709551616"] {
+        assert vamp_web.IslandRoot.send(mut root, "weekly", .Input(invalid.clone()))?.hint.starts_with("Choose")
+    }
+    let site = Publication { out: "/out" }
+    let archive = archive_tools(site, 2)?
+    assert archive.as_str().contains("method=\"get\" action=\"/posts/\"")
+    assert !archive.as_str().contains("data-bw-island")
+    // Supply a checked manifest shape without requiring a browser toolchain
+    // for this rendering test. Release builds verify the real Wasm ABI.
+    let module = vamp_web.IslandModule { name: "reading", bytes: [0, 97, 115, 109, 1, 0, 0, 0] }
+    let plan = vamp_web.plan_islands(registered_islands(), [module], { bytes => bytes.len() == 8 })?
+    site.manifest = .Some(plan.json())
+    let enhanced = archive_tools(site, 2)?
+    assert enhanced.as_str().count(vamp_web.tap_file()) == 1
+    assert enhanced.as_str().count(vamp_web.island_host_file()) == 1
+    assert enhanced.as_str().count(plan.files()[0]) == 1
+    assert enhanced.as_str().contains("12 stories in four weeks.")
+    site.manifest = .Some("invalid")
+    assert (try archive_tools(site, 2)) is .Err(_)
+}
+"#

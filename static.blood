@@ -308,9 +308,9 @@ priv fn feed_error(root: str, path: str) -> Diagnostic {
 
 // Generated from the same Blood views, migration registry and data readers
 // as the standalone app. Always read the current source into a fresh stage.
-priv fn render_publication(app: Project, site: str, database: Option<str>, feed: Option<str>, browser: bool)
+priv fn render_publication(app: Project, site: str, database: Option<str>, feed: Option<str>, browser: bool, automatic: bool = false)
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
-    let publication = vamp_publication.Publication { out: site.clone(), root: app.root.clone(), name: app.name.clone(), browser }
+    let publication = vamp_publication.Publication { out: site.clone(), root: app.root.clone(), name: app.name.clone(), browser, automatic }
     if feed is .Some(path) {
         vamp_publication.publish_feed(publication, path)
             ?? fail feed_error(app.root, path)
@@ -369,13 +369,23 @@ priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: O
     }
     std.sys.Fs.create_dir("$stage/site")?
     let images = if directory { stage_directory_images(app.root, "$stage/site")? } else { vamp_web.AssetManifest {} }
+    let automatic = directory && enhancement_registry(app.root)?
+    let links: Option<vamp_web.IslandManifest> = if automatic {
+        std.sys.Fs.make_dir_all("$stage/site/assets")?
+        stage_islands(app, "$stage/site/assets", .Static, true)?
+    } else { .None }
     if stock {
-        render_publication(app, "$stage/site", database, feed, browser)?
+        render_publication(app, "$stage/site", database, feed, browser, automatic)?
     } else if directory {
         // Existing Blood sites can emit binary assets and large documents
         // directly. They share the starter's validation and publication.
         if config.lines().contains("// vamp:rebuild v1") { prepare_rebuild(app, stage, executable)? }
         let render = site_command(app.root, executable, "$stage/site", database, feed)
+        if links is .Some(plan) {
+            let env = render.env ?? []
+            env.push("VAMP_ISLAND_MANIFEST=${plan.json()}")
+            render.env = .Some(env)
+        }
         render.timeout_ns = 600_000_000_000
         if ToolRunner.run(render)?.status != 0 {
             if feed is .Some(path) { fail feed_error(app.root, path) }
@@ -454,12 +464,19 @@ priv fn render_site_pages(app: Project, executable: str, stage: str, database: O
     let rendered = ToolRunner.run(render)?
     let invalid = site_error(STATIC_EXPORTER, "Could not render static pages. Check site_pages and render_site_page.")
     if rendered.status != 0 { fail invalid }
-    if islands is .Some {
+    let pages = if islands is .Some && !manifest_text("${app.root}/$STATIC_EXPORTER")?.lines().contains(STATIC_AUTO) {
         let output = std.json.decode<IslandExport>(rendered.stdout) ?? fail invalid
-        write_site_pages("$stage/site", output.documents)?
         exclusive("$stage/publication.json", std.json.encode(output.plan))?
+        output.documents
     } else {
-        let pages = std.json.decode<Vec<SiteDocument>>(rendered.stdout) ?? fail invalid
-        write_site_pages("$stage/site", pages)?
+        std.json.decode<Vec<SiteDocument>>(rendered.stdout) ?? fail invalid
     }
+    let script = "/assets/${vamp_web.tap_file()}"
+    for page in pages {
+        if page.markup.contains(script) {
+            stage_tap(assets, islands is .Some)?
+            break
+        }
+    }
+    write_site_pages("$stage/site", pages)?
 }

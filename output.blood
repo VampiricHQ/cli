@@ -233,8 +233,8 @@ priv fn render_terminal(reply: Reply, color: bool) -> str {
     }
     if body.data.browser is .Some(info) {
         text.push("wasm-ld  ${info.linker}\nwasm-validate  ${info.validator}\nProbe module  ${info.probe_module}\nLocal browser  ${info.local_browser}\n")
-        text.push("Reference  ${info.reference.browser}  ${info.reference.startup}\n")
-        text.push("DOM  ${info.reference.dom}\n")
+        text.push("Tap controls  ${info.tap_host}\nWasm islands  ${info.island_host}\n")
+        text.push("Historical direct-module test  ${info.reference.browser}  ${info.reference.startup}  DOM ${info.reference.dom}\n")
         text.push("Dedicated host  ${info.opt_in_host.browser}  ${info.opt_in_host.startup}  DOM ${info.opt_in_host.dom}\n")
         text.push("Use ordinary HTML forms and refresh links.\n")
     }

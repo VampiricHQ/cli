@@ -4,7 +4,8 @@
 
 `vamp new journal` asks for mode, database, frontend and styling in an
 interactive terminal. JSON API asks for a database and skips frontend and styling.
-Four Enters select `--static --hemocortex --wasm --style daisyui`. Choosing
+Four Enters select `--static --hemocortex --style daisyui` with automatic
+enhancement on each page. Choosing
 2 throughout selects `--full-stack --preact --style tailwind` with SQLite.
 See the [project wizard](../README.md#create-an-independent-app) for all choices.
 
@@ -19,7 +20,7 @@ vamp new garden --full-stack --preact --style tailwind --dry-run --json
 A bare, noninteractive invocation uses `--yes` unless given `--local WEB`,
 which preserves the legacy HTML server profile. Spell out the mode in
 automation. `--static` alone uses fixed pages and `--full-stack` alone
-includes SQLite and the Blood browser package.
+includes SQLite. Both modes use automatic enhancement by default.
 
 Static and full-stack templates pin `vamp_seo` and include the same
 editable `app/pages/vamp_seo.blood` as `vamp add seo`. Pass `--no-seo`
@@ -34,9 +35,14 @@ adds the database adapter and publication files to the server template.
 Its migrations create `studio_assets`, `posts` and the ordered `post_images`
 links. Generation prepares and seeds a private `storage/databases/development.hcx`.
 
-The frontend step adds the Blood client (`--wasm`) or local Preact scripts
-(`--preact`). A static Blood client also receives `clients/browser/start.js`.
-Use `--no-wasm` for plain HTML and CSS. The optional `--style tailwind`
+With the default frontend, plain pages load no scripts. Pages with simple
+controls can use a small script. Pages with registered Blood components
+load their Wasm islands. To start with an island example, choose
+`--static --islands` or `--full-stack --islands`. Both accept `--hemocortex`.
+
+You can also choose the original Blood client (`--wasm`), local Preact scripts
+(`--preact`) or plain HTML and CSS (`--no-wasm`). The original static Blood
+client includes `clients/browser/start.js`. The optional `--style tailwind`
 step runs last so it can update classes in generated views and controls
 along with the stylesheet recipe and precompiled CSS.
 

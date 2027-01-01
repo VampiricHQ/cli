@@ -92,10 +92,14 @@ Vamp forwards this exact version to Blood commands, including `vamp check`,
 vamp new journal
 ```
 
-Press Enter four times for a static blog with Hemocortex, Studio, Blood
-WebAssembly and daisyUI. This path needs the [browser toolchain](#package-the-blood-client)
-and access to the pinned Hemocortex packages. Choose **HTML and CSS** at
-the frontend prompt to skip WebAssembly.
+The published 0.0.18 installer defaults to a static Hemocortex blog with
+Studio, Blood WebAssembly and daisyUI. Choose **HTML and CSS** to skip the
+[browser toolchain](#package-the-blood-client). Both need access to the
+pinned Hemocortex packages.
+
+In the **0.0.19 source build**, four Enters pick [automatic enhancement](#create-an-independent-app).
+The blog loads one small script on the archive and none on home or article
+pages. No Wasm tools are needed until you add a Blood island.
 
 ## Coming soon
 
@@ -103,7 +107,7 @@ Explore the plans with `vamp blood` and `vamp cloud`. Blood version management, 
 
 ## Build from source
 
-Use Blood 0.0.24 and the matching 0.0.18 tags of [VampiricHQ/cli](https://github.com/VampiricHQ/cli/tree/v0.0.18) and [VampiricHQ/web](https://github.com/VampiricHQ/web/tree/v0.0.18). Start in the CLI checkout with the Web checkout next to it as `../vampiric-web`, or set `WEB_ROOT` to its path. The CLI supplies its own workspace manifest, lockfile, [release tools](dev/tools/package_cli/README.md) and source.
+Use Blood 0.0.24 and matching 0.0.19 sources from [VampiricHQ/cli](https://github.com/VampiricHQ/cli) and [VampiricHQ/web](https://github.com/VampiricHQ/web). To reproduce the published 0.0.18 installer, check out `v0.0.18` in both repositories. Start in the CLI checkout with the Web checkout next to it as `../vampiric-web`, or set `WEB_ROOT` to its path. The CLI supplies its own workspace manifest, lockfile, [release tools](dev/tools/package_cli/README.md) and source.
 
 ```sh
 work=$(mktemp -d)
@@ -137,7 +141,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.18-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.19-linux-x64.tar -C tmp/extracted
 VAMP_TEST_STUDIO_BUNDLE="$PWD/tmp/extracted" blood test --frozen --engine native \
   -k "an extracted bundle installs Vamp" test/studio_smoke_tests.blood
 tmp/extracted/bin/vamp install
@@ -731,13 +735,16 @@ an asset. Use `--browser` and `--target NAME` in separate invocations.
 | `data.browser.validator` | Whether `wasm-validate` was found on PATH |
 | `data.browser.probe_module` | `inspected`, `invalid` or `not_built` for the disposable module |
 | `data.browser.local_browser` | `unknown` because this command does no browser testing |
+| `data.browser.tap_host`, `data.browser.island_host` | `bundled` when the embedded script and MIT license match their pins, otherwise `invalid` |
 | `data.browser.reference` | The dated [Chromium observation](https://github.com/VampiricHQ/web/blob/main/framework/probes/wasm/README.md#chromium-host-probe) on one Linux host |
 | `data.browser.opt_in_host` | The dated [dedicated WebKitGTK test](https://github.com/VampiricHQ/web/blob/main/tools/webkit/README.md) with a native Blood extension on Linux x86-64 |
 
-Exit 0 means the compiler probe passed. Check `enhancement_enabled`
-before planning client work. The browser binding remains disabled. Keep
-ordinary forms and refresh links. To test the actual loader, run the
-separate host probe linked above. From `framework/`, use
+Exit 0 means the compiler probe passed and the validator was found.
+The historical `reference.startup` and `enhancement_enabled` fields apply
+only to the direct-module experiment. Use `tap_host` and `island_host` to
+check the bundled scripts. Keep ordinary forms and refresh links available
+without scripting. To test generated pages in Chromium, see the
+[packaging checks](dev/tools/package_cli/README.md). From `framework/`, use
 `VAMP_TEST_WASM=1 blood test --engine native vamp/wasm_tests.blood test/target_smoke_tests.blood`
 with [the Wasm tools](https://github.com/VampiricHQ/web/blob/main/framework/probes/wasm/README.md) active.
 
@@ -1044,16 +1051,17 @@ change. The generator leaves edited files in place.
 
 ## Create an independent app
 
-Run `vamp new journal` in a terminal. Press Enter to accept the first
+These choices describe the 0.0.19 source build. Run `vamp new journal`
+in a terminal. Press Enter to accept the first
 choice at each step or type a number. JSON API asks for a database and
 skips the two browser questions.
 
-| Prompt | 1 · Enter | 2 | 3 |
-| --- | --- | --- | --- |
-| Mode | Static site | Server (full stack) | JSON API |
-| Database | Hemocortex + Studio | Pages in code for static sites, SQLite for servers | |
-| Frontend | Blood WASM (WebAssembly) | Preact | HTML and CSS |
-| Styling | daisyUI with Tailwind | Tailwind only | |
+| Prompt | 1 · Enter | 2 | 3 | 4 | 5 |
+| --- | --- | --- | --- | --- | --- |
+| Mode | Static site | Server (full stack) | JSON API | | |
+| Database | Hemocortex + Studio | Pages in code for static sites, SQLite for servers | | | |
+| Frontend | Automatic | Preact | HTML and CSS | Wasm islands | Blood Wasm v1 |
+| Styling | daisyUI with Tailwind | Tailwind only | | | |
 
 Four Enters give the same project as `vamp new journal --yes`. Choosing
 2 at every prompt gives `vamp new journal --full-stack --preact --style tailwind`.
@@ -1064,17 +1072,31 @@ already omit them. Downloaded `--example` projects keep their pinned source.
 
 | Choice | Command for CI and agents | Output |
 | --- | --- | --- |
-| Wizard defaults | `vamp new journal --yes` | Same as `--static --hemocortex --wasm --style daisyui` |
+| Wizard defaults | `vamp new journal --yes` | Same as `--static --hemocortex --style daisyui` |
 | [Static site](STATIC.md) | `vamp new coast --static` | Fixed pages in Blood, HTML and CSS in `dist/` |
 | [Preview the export](STATIC.md#preview-the-exported-files) | `vamp preview [--port PORT]` | Serve `dist/` locally after a build |
 | [Static blog starter](STATIC.md#build-from-hemocortex) | `vamp new myblog --static --hemocortex` | HTML, CSS and published posts with covers and galleries |
-| Full stack | `vamp new garden --full-stack` | Server, SQLite and a Blood WebAssembly package |
+| Full stack | `vamp new garden --full-stack` | Server, SQLite and automatic enhancement |
 | Full stack with Hemocortex | `vamp new garden --full-stack --hemocortex` | The same server backed by Hemocortex |
 | JSON API with Hemocortex | `vamp new catalog --api --hemocortex` | Hemocortex and a JSON service without browser dependencies |
 | JSON API | `vamp new catalog --api` | SQLite service for independently managed clients |
 
-For a site or full-stack app, choose one of `--wasm`, `--preact` or
-`--no-wasm` (HTML and CSS). Preact adds an editable reading control in
+For a site or full-stack app, omit the frontend flag for
+[automatic enhancement](https://github.com/VampiricHQ/web/blob/main/framework/web/ISLANDS.md).
+Plain pages load no scripts. Typed toggle and copy controls share a small
+Blood Web tap script. The CLI discovers portable components in
+`app/interactions/NAME.blood` with a matching `NAME_island()` binding and
+`test/NAME_tests.blood`. Render the component and call `page.host()?` once in
+the view. Only pages that mount a component request its Wasm group.
+
+Choose `--islands` to start with working examples. Try
+`vamp new reading --static --hemocortex --islands` for an archive reading
+goal or `vamp new garden --full-stack --hemocortex --islands` for a server.
+The CLI carries the pinned Blood Web scripts and their MIT license. Use
+`vamp doctor --browser` to check the Wasm tools before building islands.
+
+Use `--wasm` for the original Blood client, `--no-wasm` for HTML and CSS
+or `--preact` for Preact. Preact adds an editable reading control in
 `public/frontend/application.js`. Choose `--style tailwind` for Tailwind
 alone or keep the precompiled daisyUI and Tailwind default. The optional
 `vamp add daisyui` extension adds typed components.

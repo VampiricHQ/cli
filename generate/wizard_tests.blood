@@ -16,15 +16,17 @@ test "new prompts only for interactive choices and treats EOF as cancellation" {
         std.sys.Stdio.Capture.feed_text("unknown\n\n\n\n\n2\n2\n2\n2\n3\n\napi\nsqlite\n")
         let args: Vec<str> = ["new", "field_notes", "--local", "/source/web"]
         let .New(site) = startup(args).action else { fail std.NotFound {} }
-        assert site.static && !site.api && site.hemocortex && site.wasm && !site.preact && !site.tailwind
+        assert site.static && !site.api && site.hemocortex && site.automatic && !site.tailwind
+        assert !site.wasm && !site.islands && !site.preact
         let .New(app) = startup(args).action else { fail std.NotFound {} }
-        assert !app.static && !app.api && !app.hemocortex && app.preact && !app.wasm && app.tailwind
+        assert !app.static && !app.api && !app.hemocortex && app.preact && !app.automatic && app.tailwind
         let .New(service) = startup(args).action else { fail std.NotFound {} }
-        assert !service.static && service.api && service.hemocortex && !service.wasm
+        assert !service.static && service.api && service.hemocortex && !service.wasm && !service.automatic
         let .New(sqlite) = startup(args).action else { fail std.NotFound {} }
         assert sqlite.api && !sqlite.hemocortex && !sqlite.wasm && !sqlite.preact
         let .Print(cancel) = startup(args).action else { fail std.NotFound {} }
-        assert !cancel.body.ok && std.sys.Stdio.Capture.stdout_text()?.contains("WebAssembly")
+        assert !cancel.body.ok && std.sys.Stdio.Capture.stdout_text()?.contains("[1] Automatic per page")
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("4 Blood Wasm islands")
         assert std.sys.Stdio.Capture.stdout_text()?.contains("daisyUI (Tailwind)")
     }
 }
@@ -38,10 +40,12 @@ test "automation has explicit modes, deterministic defaults and silent stdin" {
             let .New(request) = plan.action else { fail std.NotFound {} }
             assert request.static == (mode == "--static")
             assert request.api == (mode == "--api")
-            assert request.wasm == (mode == "--full-stack" || mode == "--wasm")
+            assert request.automatic == (mode == "--full-stack" || mode == "--static")
+            assert request.wasm == (mode == "--wasm")
         }
         std.sys.Stdio.Capture.set_tty(false)
-        assert startup(["new", "garden", "--local", "/work/web"]).action is .New(_)
+        let .New(legacy) = startup(["new", "garden", "--local", "/work/web"]).action else { fail std.NotFound {} }
+        assert !legacy.automatic && !legacy.static && !legacy.wasm && !legacy.islands
         assert std.sys.Stdio.Capture.stdin_left() == 2 && std.sys.Stdio.Capture.stdout_text()? == ""
     }
     for pair in [["--api", "--static"], ["--api", "--wasm"], ["--api", "--full-stack"],
@@ -62,7 +66,8 @@ test "new default profile works unattended and never consumes CI input" {
         let cases: Vec<Vec<str>> = [["new", "blog"], ["new", "blog", "--yes"], ["new", "blog", "--dry-run", "--json"]]
         for args in cases {
             let .New(site) = startup(args).action else { fail std.NotFound {} }
-            assert site.hemocortex && site.static && site.wasm && !site.tailwind && !site.preact
+            assert site.hemocortex && site.static && site.automatic && !site.tailwind && !site.preact
+            assert !site.islands && !site.wasm
         }
         assert std.sys.Stdio.Capture.stdin_left() == 2 && std.sys.Stdio.Capture.stdout_text()? == ""
     }
@@ -75,12 +80,35 @@ test "new offers typed choices with retry and treats a partial line as cancellat
         let args: Vec<str> = ["new", "notes", "--local", "/source/web"]
         let .New(site) = startup(args).action else { fail std.NotFound {} }
         assert site.static && !site.api && !site.hemocortex && !site.wasm && !site.preact && site.tailwind
+        assert !site.automatic && !site.islands
         let .New(server) = startup(args).action else { fail std.NotFound {} }
-        assert !server.static && !server.api && server.hemocortex && server.wasm && !server.tailwind
+        assert !server.static && !server.api && server.hemocortex && server.wasm && !server.tailwind && !server.automatic
         let .Print(cancel) = startup(args).action else { fail std.NotFound {} }
         assert !cancel.body.ok
     }
     for args in [["--static", "--style", "unknown"], ["--api", "--style", "tailwind"]] {
         assert dispatch(["new", "notes", args[0].clone(), args[1].clone(), args[2].clone()]).action is .Print
+    }
+}
+
+test "the wizard offers automatic enhancement, explicit islands and the original client with either database" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("VAMP_WEB", "/source/web")
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("server\n\n\n\nserver\nsqlite\nauto\n\nstatic\n\n4\n\nserver\n\nislands\n\nstatic\nnone\n5\n\n")
+        let args: Vec<str> = ["new", "garden"]
+        for database in [true, false] {
+            let .New(server) = startup(args).action else { fail std.NotFound {} }
+            assert !server.static && !server.api && server.hemocortex == database
+            assert server.automatic && !server.wasm && !server.islands && !server.preact
+        }
+        for site in [true, false] {
+            let .New(request) = startup(args).action else { fail std.NotFound {} }
+            assert request.static == site && request.hemocortex && request.islands
+            assert !request.automatic && !request.wasm && !request.preact
+        }
+        let .New(client) = startup(args).action else { fail std.NotFound {} }
+        assert client.static && !client.hemocortex && client.wasm && !client.automatic && !client.islands
+        assert std.sys.Stdio.Capture.stdin_left() == 0
     }
 }

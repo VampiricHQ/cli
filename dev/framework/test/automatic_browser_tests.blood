@@ -1,0 +1,126 @@
+namespace vamp_test
+
+// Observe rendered text and Chrome's transfer log, without executing test
+// scripts in the page. A working toggle must never require the Wasm host.
+priv fn automatic_publication(session: str, origin: str, scripts: bool, islands: bool)
+    needs { std.r#test.Asserts, http.Client, std.sys.Clock }
+    fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = island_cdp(session, "Network.enable")?
+    let _ = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"performance"}"#)?
+    let story = "a[href='/posts/first-frost/']"
+    if scripts {
+        for path in ["/", "/posts/first-frost/"] {
+            let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin$path\"}")?
+            let selector = if path == "/" { "a[href='/posts/first-frost/']" } else { "article h1" }
+            live_text(session, selector, "First frost")?
+            island_transfers(session, [])?
+        }
+    }
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/posts/\"}")?
+    let button = "button[data-bw-tap='toggle'][aria-controls='archive_details']"
+    let target = "#archive_details"
+    let details = "1 published story, newest first. The home page shows up to five."
+    live_text(session, story, "First frost")?
+    live_text(session, target, details)?
+    assert island_attribute(session, button, "aria-expanded")? == "true"
+    if !scripts {
+        island_transfers(session, [])?
+        return
+    }
+    let tap = island_attribute(session, "script[type='module']", "src")?
+    assert tap.starts_with("/assets/vamp-") && tap.ends_with(".js")
+    if islands {
+        let root = "[data-vamp-key='planner']"
+        let _ = vamp_browser.element(session, "$root[data-bw-hydrated]")?
+        let module = island_attribute(session, root, "data-bw-src")?
+        let host = island_attribute(session, "script[type='module']:last-of-type", "src")?
+        assert host != tap && module.ends_with(".wasm")
+        island_transfers(session, ["$origin$tap", "$origin$host", "$origin$module"])?
+        let input = vamp_browser.element(session, "$root input")?
+        let _ = vamp_browser.webdriver("POST", "$session/element/$input/clear")?
+        behavior_input_key(session, "$root input", "5")?
+        live_text(session, "$root output", "20 stories in four weeks.")?
+    } else {
+        island_transfers(session, ["$origin$tap"])?
+    }
+    let id = vamp_browser.element(session, button)?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$id/click")?
+    live_text(session, target, "")?
+    assert island_attribute(session, button, "aria-expanded")? == "false"
+    live_text(session, story, "First frost")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$id/click")?
+    live_text(session, target, details)?
+    assert island_attribute(session, button, "aria-expanded")? == "true"
+    island_transfers(session, [])?
+}
+
+@timeout(ms: 1_500_000)
+test "the default Hemocortex blog sends one small script only on its interactive archive" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        check_publication_browser(false)?
+    }
+}
+
+@timeout(ms: 1_500_000)
+test "the Hemocortex islands profile runs both archive controls without enhancing articles" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        check_publication_browser(true)?
+    }
+}
+
+priv fn check_publication_browser(islands: bool)
+    needs { std.r#test.Asserts, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client }
+    fails { std.sys.IoError, std.json.Bad, std.NotFound, http.ClientError, vamp_browser.BrowserError } {
+    let binary = std.sys.Env.var("VAMP_TEST_AUTO_CLI") ?? ""
+    if binary.is_empty() { std.r#test.skip("Set VAMP_TEST_AUTO_CLI with Chromium and ChromeDriver on PATH") }
+    let cli = std.sys.Fs.resolve(binary)?
+    let browser = std.sys.which("chromium", .BinaryOnly) ?? fail std.NotFound {}
+    let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? fail std.NotFound {}
+    let temp = std.r#test.TempDir.new_in("/tmp", "vamp-auto")?
+    defer temp.close_quiet()
+    let root = temp.path()
+    let app = temp.join("daybook")?
+    let web = std.sys.Fs.resolve("web")?
+    let flags: Vec<str> = if islands {
+        ["new", "daybook", "--static", "--hemocortex", "--islands", "--local", web.clone()]
+    } else { ["new", "daybook", "--yes", "--local", web.clone()] }
+    let _ = scaffold_ok(cli, root, flags)?
+    let _ = scaffold_ok(cli, app, ["build", "--release"])?
+    let preview = std.sys.command(cli)
+    preview.args = ["preview", "--port", "0", "--json"]
+    preview.cwd = app.clone()
+    preview.timeout_ns = 120_000_000_000
+    let process = std.sys.spawn_io(preview, .{ stdin: .Null, stdout: .Capture, stderr: .Capture,
+        own_group: true, reset_sigpipe: true })?
+    defer process.abort()
+    let port = island_preview(mut process)?
+    for path in ["/", "/posts/first-frost/", "/posts/"] {
+        let body = fetch(port, path, 200)?
+        let archive = path == "/posts/"
+        assert body.count("<script") == (if !archive { 0 } else if islands { 2 } else { 1 })
+        assert body.contains(".wasm") == (islands && archive)
+        assert !body.contains("field-draft")
+    }
+    let (driver, endpoint) = vamp_browser.start_driver(driver_path, root)?
+    defer driver.abort()
+    for scripts in [true, false] {
+        let mode = if scripts { vamp_browser.SessionMode.MeasureScripts } else { vamp_browser.SessionMode.Measure }
+        let session = vamp_browser.open_session(endpoint, browser, "$root/profile-$scripts", mode)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        try { automatic_publication(session, "http://127.0.0.1:$port", scripts, islands)? } catch {
+            vamp_browser.BrowserError.Request(reason) | vamp_browser.BrowserError.Unexpected(reason) =>
+                std.r#test.fail_msg(reason),
+            _ => ?,
+        }
+    }
+}

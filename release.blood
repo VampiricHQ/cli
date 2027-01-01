@@ -211,11 +211,17 @@ priv fn package_release(app: Project, opts: ReportOptions, requested: Option<str
         let client = compile_client(app)?
         .Some(package_assets(app.root, payload, mut files, client.view_of())?)
     } else { .Some(package_assets(app.root, payload, mut files)?) }
-    if !api && stage_islands(app, "$payload/public/assets", .Release(payload.clone()))? is .Some(links) {
-        for name in links.files() { files.push(digest_file(payload, "public/assets/$name")?) }
-        for name in ["islands.json", ISLAND_NOTICE, vamp_web.island_host_file()] {
-            files.push(digest_file(payload, "public/assets/$name")?)
+    if !api {
+        let tap = enhancement_registry(app.root)?
+        let links = stage_islands(app, "$payload/public/assets", .Release(payload.clone()), tap)?
+        if links is .Some(plan) {
+            for name in plan.files() { files.push(digest_file(payload, "public/assets/$name")?) }
+            for name in ["islands.json", vamp_web.island_host_file()] {
+                files.push(digest_file(payload, "public/assets/$name")?)
+            }
         }
+        if tap { files.push(digest_file(payload, "public/assets/${vamp_web.tap_file()}")?) }
+        if tap || links is .Some { files.push(digest_file(payload, "public/assets/$ISLAND_NOTICE")?) }
     }
     stage_sources(app.root, sources, "", api)?
     let copy = locate_project(sources)?

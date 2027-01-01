@@ -125,10 +125,10 @@ pub fn publish_feed(site: Publication, path: str)
     let pages = vamp_web.static_pages(routes) ?? fail std.sys.io(.Invalid, "invalid blog routes")
     let theme = std.sys.Fs.read_text("${site.root}/public/assets/vamp.css") ?? fail std.sys.io(.Invalid, "check stylesheet")
     std.sys.Fs.make_dir_all("$out/assets")?
-    std.sys.write_text("$out/assets/vamp.css", "$theme\n$PUBLICATION_STYLE")?
+    std.sys.write_text("$out/assets/vamp.css", publication_sheet(site, theme))?
     let layout = public_layout(site.name, site.browser)
-    write_page(out, pages[0], public_index(posts, true, layout, notes)?)?
-    write_page(out, pages[1], public_index(posts, false, layout, notes)?)?
+    write_page(out, pages[0], public_index(site, posts, true, layout, notes)?)?
+    write_page(out, pages[1], public_index(site, posts, false, layout, notes)?)?
     let copied = Map.new<str, str>()
     for i in 0..posts.len() {
         let post = posts[i]

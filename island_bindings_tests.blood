@@ -33,6 +33,20 @@ test "island inspection finds editable sources without running the component or 
         assert entries.len() == 1 && entries[0].binding.module == "archive"
         assert entries[0].declaration == "app/interactions/archive_filter.blood"
         assert entries[0].focused_test == "test/archive_filter_tests.blood"
+
+        // Only generated automatic profiles opt into discovery. Explicit
+        // registrations win and ordinary interactions remain independent.
+        let empty = island_registry([])
+        std.sys.write_text(registry, empty)?
+        assert island_bindings("/site")?.is_empty()
+        std.sys.write_text("/site/app/interactions/helper.blood", "namespace site\n// priv fn helper_island()")?
+        assert !enhancement_registry("/site")?
+        std.sys.write_text(registry, "$empty\n$STATIC_AUTO\n")?
+        assert enhancement_registry("/site")?
+        assert island_bindings("/site")? == entries
+        std.sys.write_text(registry, "$code\n$STATIC_AUTO\n")?
+        assert island_bindings("/site")? == entries
+        std.sys.write_text(registry, code)?
         for broken in [declaration.replace("version: 1", "version: 2"), declaration.replace("matches", "query"),
                        declaration.replace(".Input", ".Blur"), declaration.replace("posts.blood", "../posts.blood")] {
             std.sys.write_text(source, broken)?

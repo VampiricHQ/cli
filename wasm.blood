@@ -18,7 +18,10 @@ priv struct BrowserPreflight {
     validator: str
     probe_module: str
     local_browser: str = "unknown"
+    // Kept for consumers of the original direct-module probe.
     enhancement_enabled: bool = false
+    tap_host: str
+    island_host: str
     reference: BrowserObservation = .{}
     opt_in_host: BrowserObservation = .{
         browser: "WebKitGTK 2.54.3 on Linux x86-64",
@@ -33,6 +36,8 @@ priv struct BrowserPreflight {
 priv fn browser_reply(report: TargetReport, linker_found: bool, validator_found: bool) -> Reply {
     let built = report.state == "built"
     let info = BrowserPreflight {
+        tap_host: if bundled_tap_valid() { "bundled" } else { "invalid" },
+        island_host: if bundled_dom_valid() { "bundled" } else { "invalid" },
         linker: if linker_found { "found" } else { "missing" },
         validator: if validator_found { "found" } else { "missing" },
         probe_module: if built { "inspected" } else if report.state == "invalid_artifact" { "invalid" } else { "not_built" },

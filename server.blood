@@ -383,7 +383,8 @@ priv fn compile_server(app: Project, signals: std.sys.SignalWatcher, watching: b
     needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process } fails { std.sys.IoError, Diagnostic } {
     provide { ToolRunner.Watched(signals) } {
         let result = build_app(app)?
-        if result.body.ok && watching && vamp_browser.local_driver(std.sys.Env.var("VAMP_DEV_SESSION") ?? "") {
+        if result.body.ok && (enhancement_registry(app.root)? ||
+             (watching && vamp_browser.local_driver(std.sys.Env.var("VAMP_DEV_SESSION") ?? ""))) {
             try { compile_dev_islands(app)? } catch {
                 std.sys.IoError { path, .. } => fail island_problem(path, "Could not prepare development modules."),
                 _ => ?,

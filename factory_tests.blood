@@ -31,7 +31,8 @@ test "factory recognizes only the exact default static publication sources and r
         for browser in [false, true] {
             request.wasm = browser
             let files = factory_test_inputs(temp.path(), request)?
-            assert factory_runtime_matches(factory_runtime_key(files))
+            let key = factory_runtime_key(files)
+            std.r#test.assert_eq("Recheck FACTORY_RUNTIME=$key against a fresh project.", key, FACTORY_RUNTIME)
             assert factory_project(app, files)
             let feed = app.clone()
             feed.entry = "post.site.feed.main"
@@ -69,6 +70,10 @@ test "factory recognizes only the exact default static publication sources and r
             assert !factory_project(renamed, files)
         }
         request.wasm = false
+        request.automatic = true
+        let enhanced = factory_test_inputs(temp.path(), request)?
+        assert factory_project(app, enhanced)
+        request.automatic = false
         request.preact = true
         assert !factory_project(app, factory_test_inputs(temp.path(), request)?)
         request.preact = false

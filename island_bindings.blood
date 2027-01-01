@@ -75,5 +75,27 @@ priv fn island_bindings(root: str) -> Vec<IslandInfo> needs { std.sys.Fs } fails
             line.starts_with("// vamp:done island ") { fail invalid }
     }
     if inside { fail invalid }
+    if lines.contains(STATIC_AUTO) {
+        if !closed { fail invalid }
+        // Only a portable component named after its file participates.
+        // Leave ordinary interactions and explicit registrations alone.
+        let dir = "app/interactions"
+        if !(inspect_path(root, dir, true) ?? fail invalid) { return registrations }
+        let names: Vec<str> = []
+        for item in std.sys.Fs.list("$root/$dir") ?? fail invalid {
+            let key = item.name.strip_suffix(".blood") ?? continue
+            if !valid_identifier(key) || seen.contains(key) { continue }
+            let file = "$dir/${item.name}"
+            let source = context_source(root, file) ?? fail binding_error(file, "Expected a regular interaction source.")
+            for line in source.lines() {
+                if line.trim().starts_with("priv fn ${key}_island()") {
+                    names.push(key.clone())
+                    break
+                }
+            }
+        }
+        names.sort_by { a, b => a.cmp(b) }
+        for name in names { registrations.push(read_island(root, name)?) }
+    }
     registrations
 }
