@@ -13,6 +13,7 @@ priv struct CommandInfo {
 
 @derive(Copy)
 priv enum Handler {
+    Trial,
     NativeBlood, Workspace, PkgReview, PkgChange, PkgRehearse, PkgPublish, StandaloneTool, Performance, ProjectSetup, Cloud, DbService, Blood, Run, Preview, Explain,
     Add, ExtensionChange, Settings, Install, Update, Upgrade, ReleaseRehearsal, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview,
     Server, Database, DbBackup, DbRecovery, DbPg, DbHistory, DbProtection, DbContent, DbWorker, DbExplain, SchemaPush, SchemaPull, SchemaDiff, DbConnect, DbQuery, BackendSchema, Studio, Inspect, SeoAudit,
@@ -47,6 +48,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     for command in move base_commands() { entries.push(command) }
     entries.push(project_setup_command())
     entries.push(workspace_command())
+    entries.push(trial_command())
     for command in move pkg_review_commands() { entries.push(command) }
     for command in move pkg_change_commands() { entries.push(command) }
     entries.push(pkg_rehearse_command())
@@ -142,6 +144,7 @@ priv struct HelpArgs {
 priv struct NoArgs {}
 
 priv enum Action {
+    Trial(TrialOptions),
     NativeBlood(Vec<str>), CiReview(CiOptions), PkgRehearse(PackageOptions), Upgrade(UpgradeOptions),
     ReleaseRehearsal(ReleaseOptions), PkgPublish(PublishOptions), StandaloneTool(StandaloneRequest),
     Workspace(WorkspaceOptions), PkgReview(PkgReviewOptions), PkgChange(PkgChangeOptions), Performance(PerformanceRequest),
@@ -221,6 +224,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .Blood => parse_blood(name, args),
             .ProjectSetup => .ProjectSetup(cli.parse<ProjectSetupOptions>(args)?),
             .Workspace => parse_workspace(args),
+            .Trial => parse_trial(cli.parse<TrialOptions>(args)?),
             .PkgReview => parse_pkg_review(name, args),
             .PkgChange => parse_pkg_change(name, args),
             .PkgRehearse => parse_pkg_rehearse(args),

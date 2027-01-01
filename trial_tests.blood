@@ -1,0 +1,24 @@
+namespace vamp
+
+test "trial requires a local input and a bounded application test selection" {
+    assert dispatch(["trial", "--web", "/dev/web", "--test-path", "test/profile_tests.blood", "--json"]).action is .Trial
+    for args in [TrialOptions {}, TrialOptions { web: .Some("") },
+        TrialOptions { studio: .Some("studio"), test_path: .Some("test/../app_tests.blood") },
+        TrialOptions { extension: .Some("checkout"), test_path: .Some("app/main.blood") }] {
+        assert parse_trial(args) is .Print(reply) && reply.status is .Usage
+    }
+}
+
+test "local workspace trials replace one reviewed source and preserve unrelated locks and grants" {
+    let item = find_extension("seo") ?? fail std.NotFound {}
+    let manifest = "Package {\n    deps: [\n        Dep { name: \"vamp_seo\", source: .Git { url: \"https://github.com/VampiricHQ/vamp_seo.git\", tag: \"v0.0.1\" } },\n    ]\n}"
+    let workspace = "Workspace {\n    members: [\".\", \"other\"]\n    grants: []\n}"
+    let lock = "Lock {\n  deps: [\n    LockedDep {\n      name: \"vamp_seo\"\n      url: \"https://github.com/VampiricHQ/vamp_seo.git\"\n      version: \"0.0.1\"\n      ref: \"refs/tags/v0.0.1\"\n    }\n    LockedDep {\n      name: \"other\"\n    }\n  ]\n}"
+    let (local, members, resolved) = trial_member(manifest, workspace, lock, item)?
+    assert local.contains("Dep { name: \"vamp_seo\" }") && !local.contains("source: .Git")
+    assert members.contains("\"vendor/vamp_seo\"") && members.contains("\"other\"") && members.contains("grants: []")
+    assert resolved.contains("name: \"other\"") && !resolved.contains("vamp_seo")
+    assert (try trial_member(manifest, members, lock, item)) is .Err
+    assert (try trial_member(manifest, workspace, lock.replace("0.0.1", "0.0.2"), item)) is .Err
+    assert (try trial_member(manifest.replace(" } },", " }, caps: [.Fs] },"), workspace, lock, item)) is .Err
+}

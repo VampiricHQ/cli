@@ -1,0 +1,103 @@
+namespace vamp
+
+// For an installed Git dependency, replace just its source with a workspace
+// member in the trial. Preserve the exact direct caps and transitive pins.
+priv fn trial_member(manifest: str, workspace: str, lock: str, item: Extension) -> (str, str, str) fails { Diagnostic } {
+    let name = "vamp_${item.name}"
+    let invalid = trial_error("Install the matching reviewed $name release before trying this checkout.")
+    if !installed_extension(item, manifest, lock)? { fail invalid }
+    let marker = "    members: ["
+    let member = "vendor/$name"
+    if workspace.count(marker) != 1 || workspace.contains(member) { fail invalid }
+    let updated = workspace.replace(marker, "$marker\"$member\", ")
+    let pair = manifest.split_once("Dep { name: \"$name\", source: .Git { ") ?? fail invalid
+    let rest = pair.after.split_once(" }") ?? fail invalid
+    let local = "${pair.before}Dep { name: \"$name\"${rest.after}"
+    let block = lock.split_once("    LockedDep {\n      name: \"$name\"\n") ?? fail invalid
+    let next = block.after.split_once("    }\n") ?? fail invalid
+    if next.before.contains("LockedDep") { fail invalid }
+    (local, updated, "${block.before}${next.after}")
+}
+
+priv fn trial_extension(local: str, pinned: str, dir: str, mut report: TrialReport)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let pkg = manifest_text("$dir/package.blood")?
+    let name = string_field(pkg, "package.blood", "name")?
+    let invalid = trial_error("Select a local vamp_NAME library matching the installed extension and toolchain.")
+    let slug = name.strip_prefix("vamp_") ?? fail invalid
+    if !valid_identifier(slug) || slug == "web" || slug == "server" || slug == "public" { fail invalid }
+    let version = runtime_version(pkg, name)?
+    let target = "vendor/$name"
+    if inspect_path(dir, "workspace.blood", false)? {
+        if string_field(manifest_text("$dir/workspace.blood")?, "workspace.blood", "toolchain")? != report.blood { fail invalid }
+    }
+    let files: Vec<Proposal> = []
+    vendor_files(dir, target, mut files)?
+    let manifest = manifest_text("$local/package.blood")?
+    let workspace = manifest_text("$local/workspace.blood")?
+    if inspect_path(local, target, true)? {
+        if !workspace.contains("\"$target\"") || !manifest.contains("Dep { name: \"$name\"") ||
+            runtime_version(manifest_text("$local/$target/package.blood")?, name)? != version { fail invalid }
+        let descriptor = "vamp.extension.json"
+        if !inspect_path(local, "$target/$descriptor", false)? ||
+            manifest_text("$dir/$descriptor")? != manifest_text("$local/$target/$descriptor")? { fail invalid }
+        report.pinned.push(trial_component(pinned, .{ component: target.clone(), source: target.clone(), version: version.clone() })?)
+        std.sys.Fs.remove_tree("$local/$target")?
+    } else {
+        let item = find_extension(slug) ?? fail invalid
+        if version != item.version { fail invalid }
+        let lock = manifest_text("$local/package.lock")?
+        let (pkg_local, members, resolved) = trial_member(manifest, workspace, lock, item)?
+        std.sys.write_text("$local/package.blood", pkg_local)?
+        std.sys.write_text("$local/workspace.blood", members)?
+        std.sys.write_text("$local/package.lock", resolved)?
+        report.pinned.push(.{ component: name.clone(), source: extension_pin(item), version: version.clone(), sha256: report.lock_sha256.clone() })
+    }
+    for file in files {
+        if file.path == "$target/workspace.blood" { continue }
+        if file.path.ends_with("/package.blood") && file.path != "$target/package.blood" { fail invalid }
+        let path = "$local/${file.path}"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? fail invalid)?
+        exclusive(path, file.content)?
+    }
+    if manifest_text("$local/$target/package.blood")? != pkg { fail invalid }
+    report.local.push(trial_component(local, .{ component: target, source: dir.clone(), version })?)
+}
+
+@derive(std.Json)
+priv struct TrialStudioHello { jsonrpc: str, id: u64, result: TrialStudioResult }
+@derive(std.Json)
+priv struct TrialStudioResult { protocolVersion: str, serverInfo: TrialStudioServer }
+@derive(std.Json)
+priv struct TrialStudioServer { name: str, version: str }
+
+// Exercise the same stdio protocol in each copy, with a new empty database.
+// No running instance, login or production file participates.
+priv fn trial_studio(root: str, binary: str) -> TrialInput
+    needs { std.sys.Fs, std.sys.Process } fails { Diagnostic, std.sys.IoError } {
+    let invalid = trial_error("Expected a compatible Studio MCP handshake and a clean exit.")
+    let folder = std.path.parent(binary) ?? fail invalid
+    let file = std.path.file_name(binary) ?? fail invalid
+    let digest = digest_file(folder, file)?.sha256
+    std.sys.Fs.make_dir_all("$root/tmp")?
+    let cmd = std.sys.command(binary)
+    cmd.cwd = root.clone()
+    cmd.env = .Some(["HOME=$root/tmp", "PATH=/absent"])
+    cmd.args = ["--mcp", "--database", "$root/tmp/trial.hcx"]
+    cmd.timeout_ns = 20_000_000_000
+    let child = std.sys.spawn_io(cmd, .{ stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    defer child.abort()
+    let input = std.bytes.Bytes.new()
+    input.push_str(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"vamp","version":"1"},"capabilities":{}}}"#)
+    input.push_str("\n")
+    child.write_all(input.view_of())?
+    child.close_stdin()
+    let output = std.bytes.Bytes.new()
+    while child.read_stdout_within(mut output, 10_000_000_000)? > 0 { if output.len() > 65536 { fail invalid } }
+    if child.wait_within(5_000_000_000)? != .Some(.Code(0)) { fail invalid }
+    let hello = std.json.decode_bytes<TrialStudioHello>(output.view_of()) ?? fail invalid
+    if hello.id != 1 || hello.jsonrpc != "2.0" || hello.result.protocolVersion != "2025-11-25" ||
+        hello.result.serverInfo.name != "vampiric-studio" || !vamp_distribution.valid_version(hello.result.serverInfo.version) ||
+        digest_file(folder, file)?.sha256 != digest { fail invalid }
+    TrialInput { component: "hc_studio", source: binary.clone(), version: hello.result.serverInfo.version, sha256: digest }
+}

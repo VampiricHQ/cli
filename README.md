@@ -2898,6 +2898,10 @@ package pins stay unchanged. The update leaves HTTP as the default.
 
 ## Upgrade a generated application
 
+To [try local Web, Server, extension or Studio changes](docs/trial.md)
+first, use `vamp trial`. It repeats the selected tests on the original
+pins in a second disposable app.
+
 In a development build, [`vamp upgrade`](docs/upgrade.md) previews
 project changes against your installed distribution. It can also stage
 a Blood rewrite and verify the candidate with frozen CI and a release

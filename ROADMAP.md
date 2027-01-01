@@ -82,10 +82,10 @@ Follow the [Rails CLI](https://guides.rubyonrails.org/command_line.html) pattern
 
 ### 6. Develop across repositories
 
-- [ ] **Try local components.** Run a real app against local Web and Server sources, an extension checkout or a Studio build in a disposable workspace. Report exact inputs and refuse incompatible versions.
-- [ ] **Return to release pins.** Run the same check on a fresh copy using committed dependencies before packaging. Keep checkout paths and experimental builds out of the source app and its lockfile.
+- [x] **Try local components.** Run a real app against local Web and Server sources, an extension checkout or a Studio build in a disposable workspace. Report exact inputs and refuse incompatible versions.
+- [x] **Return to release pins.** Run the same check on a fresh copy using committed dependencies before packaging. Keep checkout paths and experimental builds out of the source app and its lockfile.
 
-**Acceptance test** — Exercise a local change, detect an incompatible checkout and prove the original sources, database and lockfile are unchanged after the pinned run.
+**Passed on Linux x64 · 2027-01-01** — The [trial test](dev/framework/test/trial_smoke_tests.blood) refused a mismatched SEO version, then ran a changed checkout with paired Web, Server and Studio. The same tests passed on the original pins. The app manifests, database and lock stayed unchanged. [Try a checkout](docs/trial.md).
 
 ### 7. Developer tooling for people, editors and agents
 
