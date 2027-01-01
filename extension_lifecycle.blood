@@ -128,8 +128,10 @@ priv fn image_change(app: Project, item: Extension, removing: bool) -> Prepared 
             image_edit(state, file.path, .Some(file.content.clone()), "restore reviewed Image starter", mut plan)?
         }
     }
-    if removing { image_edit(state, IMAGE_RECEIPT, .None, "retire Image receipt", mut plan)? }
-    else { record_image(state, item, starters, mut plan)? }
+    if removing {
+        plan_companion_grants(state, item.name, manifest, mut plan, true)?
+        image_edit(state, IMAGE_RECEIPT, .None, "retire Image receipt", mut plan)?
+    } else { record_image(state, item, starters, mut plan)? }
     if removing || installed.version != item.version {
         for path in ["package.blood", "package.lock"] {
             let before = original(state, path)?

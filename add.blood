@@ -149,7 +149,8 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
         fail plan_problem("framework/vamp_web", "Use a generated Vampiric app")
     }
     if (original(state, "config/api_only.blood")? ?? "").contains("priv const API_ONLY: bool = true") &&
-        (item.name == "admin" || item.name == "markdown" || item.name == "daisyui" || item.name == "image" || item.name == "seo" || item.name == "icons") {
+        (item.name == "admin" || item.name == "markdown" || item.name == "daisyui" || item.name == "image" ||
+         item.name == "seo" || item.name == "icons" || item.name == "theme" || item.name == "job_dashboard") {
         fail plan_problem("config/api_only.blood", "This starter requires an HTML application")
     }
     let manifest = original(state, "package.blood")? ?? fail plan_problem("package.blood", "Restore the package")
@@ -169,6 +170,7 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
             } else if !installed { fail plan_problem(file.path, "Move the existing image file before installing") }
         }
     }
+    plan_companion_grants(state, item.name, manifest, mut plan)?
     if item.name == "postgres" || item.name == "hemocortex" {
         let before = original(state, "workspace.blood")? ?? fail plan_problem("workspace.blood", "Restore the app workspace")
         let after = if item.name == "postgres" { postgres_workspace(before)? } else { hemocortex_workspace(before)? }

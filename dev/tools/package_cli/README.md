@@ -74,12 +74,16 @@ VAMP_TEST_FACTORY_APP=/absolute/path/to/sample \
   blood test --frozen --engine native --show-output vamp/factory_tests.blood
 VAMP_TEST_AUTO_CLI=/absolute/path/to/extracted/bin/vamp \
   blood test --frozen --engine native test/automatic_browser_tests.blood
+VAMP_TEST_EXTENSION_CLI=/absolute/path/to/extracted/bin/vamp \
+  blood test --frozen --engine native --show-output test/extension_install_smoke_tests.blood
 VAMP_TEST_LIGHTHOUSE_CLI=/absolute/path/to/extracted/bin/vamp \
   blood test --frozen --engine native test/lighthouse_smoke_tests.blood
 VAMP_TEST_PREVIOUS_CLI=/absolute/path/to/previous/bin/vamp \
   VAMP_TEST_UPGRADE_CLI=/absolute/path/to/extracted/bin/vamp \
   blood test --frozen --engine native test/publication_upgrade_smoke_tests.blood
 ```
+
+The extension test checks all 25 starters added in 0.0.22. It needs Git access to the published tags and Botan 3 for linked sign-in. It tests a preview, installation in an independent app, the resolved lock entry and reinstallation over an edited starter. Set `VAMP_TEST_EXTENSION_NAME=cart` to focus on one case or use a comma-separated list.
 
 The browser test needs matching Chromium and ChromeDriver executables.
 Use the two complete distributions for the publication upgrade test. It checks

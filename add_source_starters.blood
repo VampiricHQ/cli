@@ -1,0 +1,182 @@
+namespace vamp
+
+// Keep route registration, migration numbers and provider choices in the app.
+priv fn source_extension_starter(name: str) -> str {
+    match name {
+        "analytics" => r#"// Keep one store per tenant. Request a permit only after checking the visitor's consent.
+priv fn extension_analytics(app: str, tenant: u64) -> vamp_analytics.Store fails { vamp_analytics.Invalid } {
+    vamp_analytics.Store.new(app, tenant, [.Opened, .Completed], 7 * 86_400)?
+}
+"#,
+        "audit" => r#"// Add vamp_audit.schema() in a migration. Bind Store to the current membership and row policy.
+priv fn extension_audit_history(tx: sql.Tx, run: i64, tenant: i64, reviewer: i64) -> vamp_audit.History
+    needs { sql.Db, vamp_audit.Store } fails { sql.Error } {
+    vamp_audit.history(tx, run, tenant, reviewer)?
+}
+"#,
+        "billing" => r#"// Add vamp_billing.schema() in a migration. Reconcile sandbox snapshots before checking access.
+// This example gives an authorized order access during a trial or a paid period.
+priv fn extension_billing_active(tx: sql.Tx, tenant: i64, order: i64, now: i64) -> bool
+    needs { sql.Db } fails { sql.Error } {
+    let period = vamp_billing.as_of(tx, tenant, order, now)? ?? return false
+    now < period.through && (period.phase == .Trial || period.phase == .Paid)
+}
+"#,
+        "cart" => r#"// Add vamp_cart.schema() in a migration. Build the cart and expiry on the server.
+// Bind Pricing to the shop's catalog and require confirmation before reserving the quote.
+priv fn extension_cart_quote(tx: sql.Tx, cart: vamp_cart.Cart, items: [vamp_cart.Line], expires: i64)
+    -> vamp_cart.Quote needs { sql.Db, vamp_cart.Pricing } fails { sql.Error, vamp_cart.Issue } {
+    vamp_cart.quote(tx, cart, items, expires)?
+}
+"#,
+        "cms" => r#"// Point to a private directory populated by Channel.sync. Keep preview snapshots separate.
+priv fn extension_cms_stories(directory: str, source: str) -> Vec<vamp_cms.Entry>
+    needs { std.sys.Fs } fails { vamp_cms.Issue } {
+    let channel = vamp_cms.Channel { directory: directory.clone(), source: source.clone(), preview: false }
+    let edition = channel.offline()?
+    edition.published()?
+}
+"#,
+        "content" => r#"// Load public Markdown and author data with Source.read. Supply fingerprinted public assets.
+priv fn extension_content(documents: [vamp_content.Source], authors: vamp_content.Source, assets: [vamp_content.Asset])
+    -> vamp_content.Site fails { vamp_content.Issues } {
+    vamp_content.compile(documents, authors, assets, vamp_content.component)?
+}
+"#,
+        "feeds" => r#"// Use public routes before mounting. Keep article keys stable when a slug changes.
+priv fn extension_feeds(site: vamp_feeds.Site, routes: [vamp_feeds.Route], posts: [vamp_feeds.Article])
+    -> vamp_feeds.Edition fails { vamp_feeds.Issue } {
+    vamp_feeds.publish(site, routes, posts)?
+}
+"#,
+        "flags" => r#"// Configure one pilot per tenant. Resolve once per request after checking access.
+// Updating 500 basis points selects five percent of eligible viewers.
+priv fn extension_flags_pilot(app: str, tenant: u64) -> vamp_flags.Flag fails { vamp_flags.Invalid } {
+    let pilot = vamp_flags.Flag.new(app, tenant, "new_search")?
+    pilot.update(1, 500)?
+    pilot
+}
+"#,
+        "graphql" => r#"// Bind a public projection with vamp_graphql.bind. Plan before reading any rows.
+// Apply the caller's scope to both the parent and child queries.
+priv fn extension_graphql_plan(reader: vamp_graphql.Reader, document: str)
+    -> vamp_graphql.Plan fails { vamp_graphql.Issue } {
+    reader.plan(document, .{ page_size: 20, rows: 200, queries: 2 })?
+}
+"#,
+        "job_dashboard" => r#"// Bind Queue to an authorized operator. The default provider hides every job.
+// Check the form token, session and origin again before calling confirm on a POST.
+priv fn extension_job_dashboard(request: i64, job: i64, token: str)
+    -> Option<html.Html> needs { vamp_job_dashboard.Queue } {
+    vamp_job_dashboard.preview(request, job, token)
+}
+"#,
+        "mail_ingress" => r#"// Verify the delivery signature first. Resolve current conversation grants on the server.
+// Keep rejected mail and unreviewed attachments outside the public tree.
+priv fn extension_mail_ingress(envelope: vamp_mail_ingress.Envelope, grants: [vamp_mail_ingress.Grant])
+    -> vamp_mail_ingress.Routed fails { vamp_mail_ingress.Quarantine } {
+    vamp_mail_ingress.route(envelope, grants)?
+}
+"#,
+        "maps" => r#"// Project only authorized public venues with approximate coordinates.
+// Reuse this directory for both the accessible list and the map.
+priv fn extension_maps_nearby(venues: [vamp_maps.Venue], places: [vamp_maps.Location], pairs: [(str, str)])
+    -> vamp_maps.Directory fails { vamp_maps.Issue } {
+    vamp_maps.nearby(venues, |venue| .Some(venue.clone()), places, pairs, 20)?
+}
+"#,
+        "media" => r#"// Reopen a server-issued upload plan and bind Parts to private storage.
+// Ask for missing indexes before retrying. Completion still requires review.
+priv fn extension_media_resume(plan: vamp_media.Plan, tenant: i64, actor: i64, now: i64)
+    -> Vec<u64> needs { vamp_media.Parts } fails { vamp_media.Issue } {
+    plan.missing(.{ tenant, actor }, now)?
+}
+"#,
+        "notifications" => r#"// Add vamp_notifications.schema() in a migration and bind Directory to active memberships.
+// Resolve the recipient from the current session. Only the cursor comes from the page.
+priv fn extension_notifications_inbox(tx: sql.Tx, tenant: i64, recipient: i64, before: Option<i64> = .None)
+    -> vamp_notifications.Inbox needs { sql.Db, vamp_notifications.Directory } fails { sql.Error } {
+    vamp_notifications.inbox(tx, .{ tenant, recipient }, before, 25)?
+}
+"#,
+        "openapi" => r#"// Read the private schema from vamp api schema and list only approved public operations.
+// Distribute the returned specification and reference page.
+priv fn extension_openapi(schema: str, title: str, operations: [vamp_openapi.Publish])
+    -> vamp_openapi.Reference fails { vamp_openapi.Issue } {
+    vamp_openapi.publish(schema, title, "1", operations)?
+}
+"#,
+        "otel" => r#"// Call on the event consumer with nanosecond timing. Bind Collector explicitly to export.
+// Keep query text, parameters and exception messages out of the span.
+priv fn extension_otel_query(mut exporter: vamp_otel.Exporter, request: u64, ok: bool, end_ns: u64, elapsed_ns: u64)
+    needs { vamp_otel.Collector } {
+    let result = if ok { vamp_otel.Result.Succeeded } else { vamp_otel.Result.Failed }
+    exporter.span(request, .Query, result, end_ns, elapsed_ns)
+}
+"#,
+        "presence" => r#"// Bind Directory to current membership and display rules. Use the room's monotonic clock.
+priv fn extension_presence_summary(mut room: vamp_presence.Room, viewer: vamp_presence.Visit, now_ms: u64)
+    -> str needs { vamp_presence.Directory } fails { vamp_presence.Issue } {
+    vamp_presence.summary(room.read(viewer, now_ms)?)
+}
+"#,
+        "recurrence" => r#"// Authorize the series before export. Choose explicit gap and fold policies for the venue.
+priv fn extension_recurrence_calendar(series: vamp_recurrence.Series, updated: std.time.Timestamp)
+    -> str needs { std.sys.Fs } fails { vamp_recurrence.Issue } {
+    series.calendar(updated)?
+}
+"#,
+        "redis" => r#"// Supply a trusted loopback binding and the digest of a public cache key.
+// Render from the authoritative source on either Miss or Bypass.
+priv fn extension_redis_read(binding: vamp_redis.Binding, digest: str)
+    -> vamp_redis.Read needs { std.sys.Clock, std.sys.Net } {
+    let fragments = vamp_redis.Fragments { binding: binding.clone() }
+    fragments.get(digest)
+}
+"#,
+        "reports" => r#"// Map the reviewed CSV headings to writable fields. Resolve the actor and tenant before approval.
+priv fn extension_reports_inventory(csv: str) -> vamp_reports.Preview fails { vamp_reports.Error } {
+    vamp_reports.preview(csv, [
+        .{ heading: "Label", field: "title", kind: .Text(64) },
+        .{ heading: "Count", field: "units", kind: .Integer(0, 100_000) },
+    ])?
+}
+"#,
+        "retrieval" => r#"// Rank authorized documents first. Bind Reader to recheck access for each revision.
+// Leave tool access disabled and show a fallback on NoEvidence.
+priv fn extension_retrieval_answer(viewer: vamp_retrieval.Viewer, question: str, ranked: [vamp_retrieval.Source])
+    -> vamp_retrieval.Answer needs { vamp_retrieval.Reader } fails { vamp_retrieval.Issue } {
+    vamp_retrieval.prepare(viewer, question, ranked, false)?
+}
+"#,
+        "search" => r#"// Load the index for the current locale. Only public documents belong in this file.
+priv fn extension_search(encoded: str, query: str) -> Vec<vamp_search.Hit> fails { vamp_search.Issue } {
+    let index = vamp_search.read_public(encoded)?
+    index.find(query)?
+}
+"#,
+        "signin" => r#"// Add vamp_signin.schema() in a migration. Bind Accounts to active members and session revocation.
+// Accept the trusted issuer only through an authorized organization administration action.
+// A change retires existing links and revokes affected sessions in the same transaction.
+priv fn extension_signin_issuer(tx: sql.Tx, tenant: i64, issuer: str)
+    needs { sql.Db, vamp_signin.Accounts } fails { sql.Error } {
+    vamp_signin.configure(tx, tenant, issuer)?
+}
+"#,
+        "theme" => r#"// Include the selected theme's stylesheets in the asset build. Pass only authorized navigation links.
+priv fn extension_theme(layers: [vamp_theme.Layer], brand: str, page: vamp_theme.Page, manifest: vamp_web.AssetManifest)
+    -> html.Html fails { vamp_theme.Issue } {
+    let theme = vamp_theme.resolve(layers, brand)?
+    theme.render(page, |logical| manifest.url(logical))?
+}
+"#,
+        "webhooks" => r#"// Add vamp_webhooks.schema in a migration. Register the destination in server configuration.
+// Queue a public projection in the business transaction. Retain the event ID on replay.
+priv fn extension_webhooks_schedule(tx: sql.Tx, account: str, destination: str, event: vamp_webhooks.Notification)
+    -> i64 needs { sql.Db } fails { sql.Error, vamp_webhooks.Issue } {
+    vamp_webhooks.schedule(tx, account, destination, event)?
+}
+"#,
+        _ => "",
+    }
+}

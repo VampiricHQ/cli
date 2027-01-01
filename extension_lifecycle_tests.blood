@@ -55,6 +55,19 @@ test "interrupted Image removal restores every displaced file and a retry retain
     }
 }
 
+test "Image removal restores one transitive grant for remaining users" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let app = managed_fixture()?
+        let item = find_extension("image") ?? fail std.NotFound {}
+        let manifest = std.sys.Fs.read_text("/garden/package.blood")?
+        std.sys.write_text("/garden/package.blood", "$manifest\nDep { name: \"vamp_content\", caps: [.Fs, .Process] }\nDep { name: \"vamp_media\", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }\n")?
+        let removal = image_change(app, item, true)?
+        apply_plan(app.root, removal)?
+        let workspace = std.sys.Fs.read_text("/garden/workspace.blood")?
+        assert workspace.contains(extension_grants("content")[0]) && workspace.count("\"vamp_image\"") == 1
+    }
+}
+
 test "manual package installations without an Image receipt stay outside removal" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
         let app = managed_fixture()?
