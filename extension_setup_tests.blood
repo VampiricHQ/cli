@@ -13,6 +13,7 @@ priv layer ToolRunner.ImageInstall(mode: str): ToolRunner needs { std.sys.Fs } {
         if cmd.program != "blood" { fail unexpected }
         if root != "/garden" {
             if cmd.args == extension_arguments(item) {
+                if mode == "repair" { fail unexpected }
                 let manifest = std.sys.Fs.read_text("$root/package.blood") ?? fail unexpected
                 let grants = if item.caps.is_empty() { "" } else { ", caps: [.${std.text.join(item.caps.split(","), ", .")}]" }
                 let dep = "Dep { name: \"vamp_image\", source: .Git { url: \"$url\", tag: \"$tag\" }$grants }"
@@ -76,6 +77,29 @@ test "interactive add prompts after installation, accepts Enter and preserves ed
         std.sys.write_text("/garden/app/pages/vamp_image.blood", "edited")?
         assert add_to(app, options).body.ok && std.sys.Stdio.Capture.stdin_left() == 2
         assert std.sys.Fs.read_text("/garden/app/pages/vamp_image.blood")? == "edited"
+    }
+}
+
+test "a missing starter is checked against the installed graph without resolving dependencies again" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null } {
+        let app = setup_app()?
+        let options = AddOptions { name: "image", no_setup: true }
+        provide { ToolRunner.ImageInstall("skip") } { assert add_to(app, options).body.ok }
+        let manifest = std.sys.Fs.read_text("/garden/package.blood")?
+        let lock = std.sys.Fs.read_text("/garden/package.lock")?
+        let path = "/garden/config/image_worker.blood"
+        let before = std.sys.Fs.read_text(path)?
+        std.sys.Fs.remove(path)?
+        provide { ToolRunner.ImageInstall("check") } {
+            assert !add_to(app, options).body.ok && !std.sys.Fs.exists(path)?
+        }
+        provide { ToolRunner.ImageInstall("repair") } {
+            let reply = add_to(app, options)
+            assert reply.body.ok && reply.body.data.changes.len() == 1
+            assert std.sys.Fs.read_text(path)? == before
+        }
+        assert std.sys.Fs.read_text("/garden/package.blood")? == manifest
+        assert std.sys.Fs.read_text("/garden/package.lock")? == lock
     }
 }
 

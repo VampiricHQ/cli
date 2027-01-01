@@ -188,7 +188,10 @@ priv fn package_release(app: Project, opts: ReportOptions, requested: Option<str
         fail release_error("Use a generated application workspace on a Linux x64 or arm64 host.")
     }
     let tools = doctor(app)
-    if app.pin != "0.0.24" || !tools.body.ok { fail release_error("Check the pinned compiler and linker with vamp doctor.") }
+    if !tools.body.ok {
+        if !tools.body.errors.is_empty() { fail tools.body.errors[0].clone() }
+        fail release_error("Check the pinned compiler and linker with vamp doctor.")
+    }
     let lock = digest_file(app.root, "package.lock")?
     let manifest = manifest_text("${app.root}/package.blood")?
     let version = string_field(manifest, "package.blood", "version")?

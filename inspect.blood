@@ -18,6 +18,8 @@ priv struct RoutesOptions {
     resource: Option<str>
     @cli.Command(default: "25")
     limit: u64
+    @cli.Command(default: "0")
+    offset: u64
 }
 
 priv struct InspectRequest {
@@ -29,6 +31,7 @@ priv struct InspectRequest {
     resource: Option<str> = .None
     route: Option<str> = .None
     limit: u64 = 25
+    offset: u64 = 0
 }
 
 @derive(std.Json, Eq, Copy)
@@ -43,9 +46,10 @@ priv fn inspect_commands() -> Vec<Command> {
             examples: ["vamp context Post --json", "vamp context --route 'GET /posts/42'"],
         } },
         Command { handler: .Inspect, info: CommandInfo {
-            path: "routes", usage: "vamp routes [--resource NAME] [--limit N]",
-            description: "List registered app routes.", requires_app: true,
-            arguments: ["[--resource NAME]", "[--limit N]"], examples: ["vamp routes --resource Post"],
+            path: "routes", usage: "vamp routes [--resource NAME] [--limit N] [--offset N]",
+            description: "List registered app routes. Offset skips matching routes in declaration order.", requires_app: true,
+            arguments: ["[--resource NAME]", "[--limit N]", "[--offset N]"],
+            examples: ["vamp routes --resource Post", "vamp routes --limit 100 --offset 100 --json"],
         } },
         Command { handler: .Inspect, info: CommandInfo {
             path: "middleware", usage: "vamp middleware", description: "List request middleware in entry order.",
@@ -141,9 +145,17 @@ priv fn inspect_reply(req: InspectRequest, index: vamp_web.Metadata) -> Reply {
     for row in index.routes {
         if resource is .Some(name) && !std.text.eq_ignore_ascii_case(row.resource, name) { continue }
         total += 1
-        if total <= req.limit { result.body.data.routes.push(row.clone()) }
+        if total > req.offset && total - req.offset <= req.limit { result.body.data.routes.push(row.clone()) }
     }
-    if total > req.limit { result.body.data.truncated = .Some(total - req.limit) }
+    if total > req.offset && total - req.offset > req.limit {
+        result.body.data.truncated = .Some(total - req.offset - req.limit)
+        if req.name == "routes" {
+            let command = "vamp routes --limit ${req.limit} --offset ${req.offset + req.limit}"
+            if resource is .Some(name) {
+                if safe_token(name) && !name.starts_with("-") { result.body.next = ["$command --resource $name"] }
+            } else { result.body.next = [command] }
+        }
+    }
     if req.name == "context" && std.json.encode(result.body).len() + 1 > 2048 {
         result.body.data.routes = []
         result.body.data.truncated = .Some(total)
@@ -228,7 +240,7 @@ priv fn read_context(app: Project, req: InspectRequest) -> Reply
 priv fn execute_inspect(req: InspectRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
     try {
         if req.command is .Some(name) { return command_focus(std.sys.Fs.resolve(".")?, name)? }
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let app = compatible_project(std.sys.Fs.resolve(".")?)?
         if req.name == "about" {
             return success(req.name, Data { version: vamp_web.version(), summary: "${app.name}  Blood ${app.pin}" })
         }

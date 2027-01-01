@@ -1,0 +1,58 @@
+namespace vamp
+
+test "schema pull validates the project and limits CI output on drift" {
+    let path = "db schema pull"
+    let help = immediate(["help", "db", "schema", "pull"])
+    assert help.body.ok && !help.body.data.commands[0].mutating
+    let args = dispatch(["db", "schema", "pull", "--origin", "https://cloud.test", "--project", "2", "--check", "base.json"])
+    let .SchemaPull(options) = args.action else { fail std.NotFound {} }
+    assert options.project == 2 && options.check == .Some("base.json")
+    let raw = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"notes","kind":"text","columns":[]}]}"#
+    let file = pulled_schema(2, "2", raw, .None)
+    assert file.body.ok && file.body.command == path && file.body.data.summary == raw
+    assert pulled_schema(2, "2", " $raw ", .Some(raw.clone())).body.ok
+    assert !pulled_schema(2, "3", raw, .None).body.ok
+    assert !pulled_schema(2, "", raw, .None).body.ok
+    assert !pulled_schema(2, "2", "{}", .None).body.ok
+    let drift = pulled_schema(2, "2", raw.replace("text", "number"), .Some(raw.clone()))
+    assert !drift.body.ok && !std.json.encode(drift.body).contains("notes")
+    assert std.json.encode(drift.body).contains("VAMP_SCHEMA_DRIFT")
+}
+
+test "Studio schemas produce SDK types and reject private exports and unsafe names" {
+    let raw = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"notes","kind":"text","columns":[{"name":"done","kind":"boolean"}]}]}"#
+    let types = backend_schema_result("db schema types", raw)?
+    assert types.contains("notes: { title: string, body: string") && types.contains("done?: boolean | null")
+    for bad in ["notes;", "title", "notes\n"] {
+        assert (try backend_schema_result("db schema check", raw.replace("done", bad))) is .Err
+    }
+    assert (try backend_schema_result("db schema check", raw.replace("schema", "database"))) is .Err
+    assert immediate(["help", "db", "schema", "types"]).body.ok
+}
+
+test "schema push requires an explicit destination and a matching review response" {
+    let help = immediate(["help", "db", "schema", "push"])
+    assert help.body.ok && help.body.data.commands[0].mutating
+    for bad in ["http://cloud.test", "https://user@cloud.test", "https://cloud.test/path", "https://cloud.test?key=abc"] {
+        assert schema_origin(bad) is .None
+    }
+    let origin = "http://127.0.0.1:4181"
+    assert schema_origin(origin) == .Some(origin.clone())
+    assert schema_origin("https://cloud.test") is .Some
+    let args = dispatch(["db", "schema", "push", "--origin", origin.clone(), "--project", "2"])
+    let .SchemaPush(options) = args.action else { fail std.NotFound {} }
+    assert options.apply is .None && options.project == 2
+    let approval = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let report = SchemaPushReport { project: 2, name: "Garden", state: "review",
+        additions: ["Create weather"], conflicts: [], approval }
+    let result = schema_push_report(origin, options, report)
+    assert result.body.data.schema_push == .Some(report.clone())
+    assert result.body.ok && result.body.data.summary.contains("--apply") && result.body.data.summary.contains("Create weather")
+    report.project = 3
+    assert !schema_push_report(origin, options, report).body.ok
+    report.project = 2
+    report.state = "conflict"
+    assert !schema_push_report(origin, options, report).body.ok
+    report.state = "applied"
+    assert !schema_push_report(origin, options, report).body.ok
+}

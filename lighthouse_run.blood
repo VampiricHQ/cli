@@ -112,7 +112,7 @@ priv fn lighthouse_project(options: LighthouseOptions) -> Reply
         for path in audit_live_paths(options.paths, options.from_dist)? { targets.push(.{ path: path.clone() }) }
         return lighthouse_run(options, tools, origin, targets)
     }
-    let app = locate_project(std.sys.Fs.resolve(".")?)?
+    let app = compatible_project(std.sys.Fs.resolve(".")?)?
     if inspect_path(app.root, STATIC_EXPORTER, false)? {
         return lighthouse_static(app, options, tools)?
     }

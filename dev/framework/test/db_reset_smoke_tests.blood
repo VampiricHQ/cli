@@ -1,0 +1,116 @@
+namespace vamp_test
+
+// A tiny independent app exercises the actual SQLite driver and records each
+// failure after making changes to the staged file.
+priv const RESET_PROBE: str = r#"namespace library
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, sql.Error } {
+    let words = std.os.args()
+    if words.len() != 4 || words[0] != "db" || words[2] != "--database" { return 2 }
+    let verb = words[1]
+    if !words[3].ends_with("/staged.sqlite3") { return 2 }
+    provide { sql.sqlite.Open(words[3], .{}) } {
+        if verb == "prepare" {
+            let _ = sql.migrate([sql.Migration { version: 1, name: "books", up: "CREATE TABLE books (id INTEGER PRIMARY KEY)" }])?
+        } else if verb == "seed" {
+            let _ = sql"INSERT INTO books(id) VALUES (7)".exec()?
+        } else { return 2 }
+    }
+    if std.sys.Fs.exists("fail-$verb")? {
+        std.sys.Stdio.write_out_no_sigpipe("private-child-diagnostic")?
+        return 1
+    }
+    std.sys.Stdio.write_out_no_sigpipe("{\"exists\":true,\"applied\":1,\"migrations\":[{\"id\":1,\"name\":\"books\",\"state\":\"applied\"}]}\n")?
+    0
+}
+"#
+
+priv fn reset_call(exe: str, root: str, confirm: str, status: u8, code: str = "") -> CliResponse
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let args: Vec<str> = ["db", "reset", "--environment", "test", "--json"]
+    if !confirm.is_empty() { args.push("--confirm"); args.push(confirm.clone()) }
+    let result = app_invoke(exe, root, args)?
+    std.r#test.assert_eq(result.stdout, result.status, .Code(status))
+    assert result.stderr.is_empty() && !result.stdout.contains("private-child")
+    let reply = std.json.decode<CliResponse>(result.stdout)?
+    assert reply.ok == (status == 0)
+    if !code.is_empty() { std.r#test.assert_eq(result.stdout, reply.errors[0].get("code")?, .Str(code.clone())) }
+    reply
+}
+
+@timeout(ms: 600000)
+test "test database reset previews without writes, refuses active and aliased targets, and retains the original on success" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("book shop")?
+        let target = "$root/tmp/test.sqlite3"
+        let development = "$root/storage/databases/development.sqlite3"
+        std.sys.Fs.make_dir_all("$root/storage/databases")?
+        std.sys.write_text(development, "development")?
+        std.sys.write_text("$root/package.blood", r#"Package {
+    name: "library"
+    entry: "library.main"
+    toolchain: "0.0.24"
+    caps: [.Clock, .Fs, .Stdio, .Env]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    grants: [Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }]
+}
+"#)?
+        std.sys.write_text("$root/main.blood", RESET_PROBE)?
+        let lock = app_invoke("blood", root, ["pkg", "lock", "--offline"])?
+        std.r#test.assert_eq(lock.stderr, lock.status, .Code(0))
+        let preview = reset_call(cli, root, "", 0)?
+        assert preview.data.get("database_path")? == .Str(target.clone()) && preview.next[0].contains(target)
+        let _ = reset_call(cli, root, development, 2, "VAMP_RESET_CONFIRM")?
+        assert !std.sys.Fs.exists("$root/tmp")?
+        std.sys.Fs.make_dir_all("$root/tmp")?
+        std.sys.Fs.symlink(development, target)?
+        let _ = reset_call(cli, root, target, 1, "VAMP_RESET_TARGET")?
+        std.sys.Fs.remove(target)?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(development), std.path.OsPath.from_str(target))?
+        let _ = reset_call(cli, root, target, 1, "VAMP_RESET_TARGET")?
+        std.sys.Fs.remove(target)?
+        provide { sql.sqlite.Open(target, .{}) } {
+            let _ = sql"CREATE TABLE originals (id INTEGER PRIMARY KEY)".exec()?
+            let _ = sql"INSERT INTO originals(id) VALUES (91)".exec()?
+        }
+        let original = std.sys.Fs.read(target)?
+        let _ = reset_call(cli, root, "", 0)?
+        assert std.sys.Fs.read(target)? == original
+        for suffix in ["-wal", "-shm", "-journal"] {
+            std.sys.write_text("$target$suffix", "busy")?
+            let _ = reset_call(cli, root, target, 1, "VAMP_RESET_BUSY")?
+            assert std.sys.Fs.read_text("$target$suffix")? == "busy"
+            std.sys.Fs.remove("$target$suffix")?
+        }
+        let fd = std.sys.Fs.open(target, .ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .RangeShared { start: 1_073_741_826, len: 1 })?
+        let _ = reset_call(cli, root, target, 1, "VAMP_RESET_BUSY")?
+        std.sys.Fs.lock(fd, .RangeUnlock { start: 1_073_741_826, len: 1 })?
+        assert !std.sys.Fs.exists("$root/tmp/bin")? && std.sys.Fs.read(target)? == original
+        for verb in ["prepare", "seed"] {
+            std.sys.write_text("$root/fail-$verb", "fixture")?
+            let _ = reset_call(cli, root, target, 1, "VAMP_RESET_FAILED")?
+            std.sys.Fs.remove("$root/fail-$verb")?
+            assert std.sys.Fs.read(target)? == original && std.sys.Fs.read_text(development)? == "development"
+        }
+        let applied = reset_call(cli, root, target, 0)?
+        let backups = std.json.decode<Vec<str>>(std.json.encode(applied.data.get("files")?))?
+        assert backups.len() == 1 && backups[0].starts_with("$root/tmp/")
+        assert std.sys.Fs.read(backups[0])? == original && std.sys.Fs.read_text(development)? == "development"
+        provide { sql.sqlite.Open(target, .{}) } {
+            assert sql"SELECT id FROM books".scalar<i64>()? == 7
+            assert sql"SELECT COUNT(*) FROM sqlite_master WHERE name = 'originals'".scalar<i64>()? == 0
+        }
+        std.sys.Fs.rename(target, "$root/reset.sqlite3")?
+        let _ = reset_call(cli, root, target, 0)?
+        assert std.sys.Fs.exists(target)? && std.sys.Fs.lstat(target)?.nlink == 1
+    }
+}

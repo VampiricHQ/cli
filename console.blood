@@ -39,7 +39,7 @@ priv fn read_console() -> ConsoleInput needs { std.sys.Stdio } fails { std.sys.I
 }
 
 priv fn task_console(app: TaskApp) -> Reply
-    needs { std.sys.Env, std.sys.Stdio, ToolRunner } fails { std.sys.IoError, Diagnostic } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ToolRunner } fails { std.sys.IoError, Diagnostic } {
     let help = "help | tasks | routes | run NAME [JSON] | write NAME [JSON] | exit\n"
     std.sys.Stdio.write_out_no_sigpipe("${app.environment}  ${app.path}\n$help")?
     loop {
@@ -54,13 +54,7 @@ priv fn task_console(app: TaskApp) -> Reply
             .Invalid => "Invalid command. $help",
             .List => render(run_named(app, .None)?),
             .Invoke(task) => render(run_named(app, .Some(task))?),
-            .Routes => {
-                let child = ToolRunner.run(tool_command(app.root, app.binary, ["metadata"]))?
-                let routes = std.json.decode<vamp_web.Metadata>(child.stdout) ?? fail Diagnostic {
-                    code: "VAMP_METADATA", message: "Could not read route declarations.",
-                }
-                render(inspect_reply(InspectRequest { name: "routes" }, routes))
-            },
+            .Routes => render(read_metadata(app.project, InspectRequest { name: "routes" }, app.binary, "vamp-inspect")?),
         }
         std.sys.Stdio.write_out_no_sigpipe(output)?
     }

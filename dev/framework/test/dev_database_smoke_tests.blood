@@ -1,0 +1,116 @@
+namespace vamp_test
+
+// Bind a real Web port and record the exact database argument before either
+// reporting readiness or deliberately exiting. No inherited shell settings.
+priv const DEV_DATABASE_PROBE: str = r#"namespace shop
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let words = std.os.args()
+    if words.len() != 5 || words[0] != "server" || words[1] != "--port" || words[2] != "0" ||
+       words[3] != "--database" || !words[4].starts_with("hc://127.0.0.1:") { return 2 }
+    std.sys.write_text("tmp/received", words[4])?
+    if std.sys.Fs.exists("tmp/refuse")? { return 1 }
+    provide { std.sys.Net.Live, std.sys.Signals.Live } {
+        let ip = std.sys.Ipv4Addr.parse("127.0.0.1") ?? return 2
+        let socket = std.sys.Net.listen(.V4 { ip, port: 0 }, .{}) ?? return 1
+        defer { let _ = try std.sys.Net.close(move socket) }
+        let port = std.sys.Net.local_port(socket) ?? return 1
+        let signals = std.sys.Signals.open([.Term, .Int])?
+        defer signals.close()?
+        std.sys.Stdio.write_out("{\"event\":\"ready\",\"port\":$port}\n")?
+        let _ = std.sys.Signals.wait(signals, .Some(60_000_000_000))?
+    }
+    0
+}
+"#
+
+priv fn dev_database_command(cli: str, root: str, json: bool) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.args = ["dev", "--with-db", "--port", "0"]
+    if json { cmd.args.push("--json") }
+    let env: Vec<str> = []
+    for key in ["HOME", "PATH", "TMPDIR", "BLOOD_HOME", "XDG_CACHE_HOME", "LD_LIBRARY_PATH"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    cmd.env = .Some(env)
+    cmd.timeout_ns = 150_000_000_000
+    cmd
+}
+
+@timeout(ms: 540_000)
+test "dev with a database refuses a busy port and stops only listeners it started" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live } {
+        let studio = std.sys.Env.var("VAMP_TEST_HC_STUDIO")
+        if studio is .None { std.r#test.skip("Set VAMP_TEST_HC_STUDIO to a locally built hc_studio") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = stage_studio(temp.path(), studio ?? fail std.NotFound {})?
+        let root = temp.join("shop")?
+        std.sys.Fs.make_dir_all("$root/config")?
+        std.sys.write_text("$root/package.blood", "Package {\n name: \"shop\"\n entry: \"shop.main\"\n toolchain: \"0.0.24\"\n caps: [.Env, .Fs, .Net, .Process, .Stdio]\n}")?
+        std.sys.write_text("$root/main.blood", DEV_DATABASE_PROBE)?
+        defer { let _ = try app_invoke(cli, root, ["db", "stop"]) }
+        let file = "$root/storage/databases/development.hcx"
+        // These preflights must finish before compilation or database startup.
+        let provider = machine_call(cli, root, ["dev", "--with-db", "--port", "0", "--json"], 1)?
+        assert provider.errors[0].get("code")? == .Str("VAMP_DATABASE_PROVIDER")
+        std.sys.write_text("$root/config/database.blood", "namespace shop\n// vamp:database hemocortex\n")?
+        let missing = machine_call(cli, root, ["dev", "--with-db", "--port", "0", "--json"], 1)?
+        assert missing.errors[0].get("code")? == .Str("VAMP_DATABASE_MISSING")
+        assert !std.sys.Fs.exists(file)? && !std.sys.Fs.exists("$root/tmp/vamp-db")?
+        assert database_service_call(cli, root, "start")?.database_path == file
+        let _ = database_service_call(cli, root, "stop")?
+        assert std.sys.Fs.exists(file)?
+
+        let initial = database_service_call(cli, root, "logs")?.summary
+        let ip = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail std.NotFound {}
+        let busy = std.sys.Net.listen(.V4 { ip, port: 0 }, .{})?
+        defer { let _ = try std.sys.Net.close(move busy) }
+        let port = std.sys.Net.local_port(busy)?
+        let problem = machine_call(cli, root, ["dev", "--with-db", "--port", "$port", "--json"], 1)?
+        assert problem.errors[0].get("code")? == .Str("VAMP_DEV_PORT")
+        assert database_service_call(cli, root, "logs")?.summary == initial
+        assert !std.sys.Fs.exists("$root/tmp/bin/shop")?
+
+        for reuse in [false, true] {
+            let existing = if reuse { database_service_call(cli, root, "start")?.address } else { "" }
+            let before = database_service_call(cli, root, "logs")?.summary
+            std.sys.write_text("$root/tmp/refuse", "exit before readiness")?
+            let failed = std.sys.Process.run_status(dev_database_command(cli, root, true))?
+            let reply = std.json.decode<CliResponse>(failed.stdout)?
+            std.r#test.assert_eq(failed.stdout, failed.status, .Code(1))
+            assert !reply.ok && reply.errors[0].get("code")? == .Str("VAMP_SERVER_START")
+            let received = std.sys.Fs.read_text("$root/tmp/received")?
+            let after = database_service_call(cli, root, "logs")?.summary
+            if reuse {
+                assert received == existing && database_service_call(cli, root, "health")?.address == existing
+                assert after == before
+            } else {
+                let _ = database_service_call(cli, root, "health", false)?
+                assert after != before && after.contains("started  $received") && after.contains("stopped  $received")
+            }
+            std.sys.Fs.remove("$root/tmp/refuse")?
+            std.sys.Fs.remove("$root/tmp/received")?
+            let child = std.sys.spawn_io(dev_database_command(cli, root, false), .{
+                stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+            })?
+            defer child.abort()
+            let web = ready_port(mut child, 120_000_000_000)?
+            let live = database_service_call(cli, root, "health")?
+            assert live.address == std.sys.Fs.read_text("$root/tmp/received")? && live.database_path == file
+            assert live.address != "hc://127.0.0.1:$web"
+            std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
+            assert child.wait_within(18_000_000_000)? == .Some(.Code(0))
+            if reuse {
+                assert live.address == existing && database_service_call(cli, root, "health")?.address == existing
+                assert database_service_call(cli, root, "logs")?.summary == before
+                let _ = database_service_call(cli, root, "stop")?
+            } else {
+                assert database_service_call(cli, root, "logs")?.summary.contains("stopped  ${live.address}")
+            }
+            let _ = database_service_call(cli, root, "health", false)?
+            assert std.sys.Fs.exists(file)? && !std.sys.Fs.exists("$root/tmp/vamp-db/ready.json")?
+            std.sys.Fs.remove("$root/tmp/received")?
+        }
+    }
+}

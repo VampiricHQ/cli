@@ -173,7 +173,7 @@ priv fn execute_seo(options: SeoOptions) -> Reply
                 return seo_live(origin, paths)
             }
         }
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let app = compatible_project(std.sys.Fs.resolve(".")?)?
         if inspect_path(app.root, STATIC_EXPORTER, false)? {
             let result = build_site(app, .{}, true, options.database, options.feed, .Some(options.clone()))?
             result.body.command = "seo audit"

@@ -21,16 +21,36 @@ priv fn distribution_web() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     .Some("$root/framework/web")
 }
 
+priv fn prior_jobs_version() -> Option<str> {
+    if vamp_web.version() == "0.0.19" { .Some("0.0.18") } else { .None }
+}
+
 priv fn compatibility_summary() -> str {
-    "vamp and both libraries ${vamp_web.version()}, Blood $VAMP_BLOOD, plugin $BINDING_VERSION, app template $APP_TEMPLATE, receipt $APP_RECEIPT. Run vamp doctor in the app before upgrading. Each generator tracks its own template revision."
+    let jobs = if prior_jobs_version() is .Some(version) {
+        " For vamp jobs only, Web and Server may both use $version."
+    } else { "" }
+    "vamp and both libraries ${vamp_web.version()}, Blood $VAMP_BLOOD, plugin $BINDING_VERSION, app template $APP_TEMPLATE, receipt $APP_RECEIPT.$jobs Run vamp doctor in the app before upgrading. Each generator tracks its own template revision."
 }
 
 priv fn incompatible_component(component: str, path: str, hint: str) -> Option<Diagnostic> {
     .Some(Diagnostic { code: "VAMP_COMPAT_$component", message: "Incompatible component in $path.", path: .Some(path.clone()), hint: .Some(hint.clone()) })
 }
 
-priv fn compatibility_issue(app: Project) -> Option<Diagnostic> needs { std.sys.Fs } {
-    if app.pin != VAMP_BLOOD { return incompatible_component("BLOOD", "workspace.blood", "Use the $VAMP_BLOOD toolchain for this release.") }
+// Check before a command can launch a compiler or publish files. Updaters
+// still use locate_project so that they can repair an older installation.
+priv fn compatible_project(start: str, jobs: bool = false) -> Project needs { std.sys.Fs } fails { Diagnostic } {
+    let app = locate_project(start)?
+    if compatibility_issue(app, jobs) is .Some(issue) { fail issue }
+    let pin = blood_project_pin(app.root)? ?? fail invalid_manifest("package.blood", "toolchain")
+    if pin.version != app.pin { fail pin_conflict(pin.path, "Review the conflicting project pins.") }
+    app
+}
+
+priv fn compatibility_issue(app: Project, jobs: bool = false) -> Option<Diagnostic> needs { std.sys.Fs } {
+    if app.pin != VAMP_BLOOD {
+        let path = if std.sys.Fs.exists("${app.workspace}/workspace.blood") ?? false { "workspace.blood" } else { "package.blood" }
+        return incompatible_component("BLOOD", path, "Use the $VAMP_BLOOD toolchain for this release.")
+    }
     if app.member != "." { return .None }
     let receipt = ".vamp/generators/new.json"
     let root = app.root
@@ -52,14 +72,21 @@ priv fn compatibility_issue(app: Project) -> Option<Diagnostic> needs { std.sys.
     }
     // An existing directory exporter can vendor its own libraries without
     // using the server stack. Still check any framework libraries it uses.
-    let independent = !generated && (context_source(root, STATIC_EXPORTER) ?? "").lines().contains(STATIC_DIRECTORY)
+    let independent = !jobs && !generated && (context_source(root, STATIC_EXPORTER) ?? "").lines().contains(STATIC_DIRECTORY)
+    let expected = vamp_web.version()
     for member in ["vamp_web", "vamp_server"] {
         if independent && !(std.sys.Fs.exists("$root/framework/$member") ?? true) { continue }
         let path = "framework/$member/package.blood"
-        let issue = incompatible_component("LIBRARY", path, "Preview vamp update --local /path/to/framework/web --dry-run or restore $member ${vamp_web.version()} from the matching checkout.")
+        let issue = incompatible_component("LIBRARY", path, "Preview vamp update --local /path/to/framework/web --dry-run or restore $member $expected from the matching checkout.")
         let source = manifest_text("$root/$path") ?? return issue
-        if (string_field(source, path, "name") ?? "") != member ||
-           (string_field(source, path, "version") ?? "") != vamp_web.version() { return issue }
+        if (string_field(source, path, "name") ?? "") != member { return issue }
+        let version = string_field(source, path, "version") ?? return issue
+        // Both releases share the jobs, worker and schedule protocol. The
+        // Web manifest selects the pair and Server must match it exactly.
+        if jobs && member == "vamp_web" && prior_jobs_version() == .Some(version.clone()) {
+            expected = version.clone()
+        }
+        if version != expected { return issue }
     }
     if std.sys.Fs.exists("$root/$PLUGIN_REGISTRY") ?? true {
         if (try installed_plugins(root)) is .Err(_) {

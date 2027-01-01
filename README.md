@@ -8,7 +8,9 @@
 
 Our ambition is to make Vamp CLI **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. We want one command to take you from choosing a Blood version to creating, testing, building and deploying a project. Blood version management should work in any Blood project, even one that doesn’t use Web.
 
-**Available today** — Create and run Web apps, add extensions, try Hemocortex, run tests and build release packages. Install Blood separately. The toolchain manager and Cloud commands are previews.
+**Vamp CLI 0.0.19** creates and runs Web apps, installs extensions, opens Hemocortex Studio, runs tests and builds release packages.
+
+**Development builds** also [manage Blood versions](#manage-blood-toolchains), [start local database services](#open-hemocortex-studio), [review backend schemas](#check-a-hemocortex-backend-schema) and [preview deployments](#preview-a-deployment). These additions are outside the 0.0.19 archive. Check `vamp commands --json` for the options in your build.
 
 **[Hemocortex Studio](#open-hemocortex-studio)** — Run `vamp db studio` to open a local Hemocortex database in your browser. Edit records and connect your app to the same server.
 
@@ -83,10 +85,8 @@ For application development install Blood 0.0.24 and run the
 Vamp selects this installed toolchain for its Blood commands without
 changing the compiler you use outside Vamp.
 
-If your Blood launcher defaults to another compiler, use
-`export BLOOD_TOOLCHAIN=0.0.24` in the current shell before running Vamp.
-Vamp forwards this exact version to Blood commands, including `vamp check`,
-`vamp test` and `vamp build`. Automatic toolchain installation stays disabled.
+Vamp CLI 0.0.19 selects Blood 0.0.24 for Web tools, including staged
+builds, checks and tests. Automatic toolchain installation stays disabled.
 
 ```sh
 vamp new journal
@@ -99,9 +99,81 @@ needs access to the pinned Hemocortex packages.
 The blog loads one small script on the archive and none on home or article
 pages. No Wasm tools are needed until you add a Blood island.
 
-## Coming soon
+## Manage Blood toolchains
 
-Explore the plans with `vamp blood` and `vamp cloud`. Blood version management, Cloud sign-in and deployments are previews. For example, `vamp blood install 0.0.24`, `vamp cloud login` and `vamp deploy` show a short bat animation on interactive terminals and exit 1 without taking action. Use `--json` for a machine-readable response. No compiler is installed and no deployment starts.
+Start with a working Blood launcher on `PATH`. The source build uses Blood's
+own installer and compiler store. You can run these commands from a library
+without a Web entry point, runtime packages or Cloud account.
+
+```sh
+vamp blood list
+vamp blood install 0.0.24
+vamp blood current --json
+vamp blood use 0.0.24
+export BLOOD_TOOLCHAIN=0.0.24
+```
+
+`use` checks the version and prints the export line. Run that line in the
+calling shell. To restore normal selection, run `unset BLOOD_TOOLCHAIN`.
+To select an installed compiler for the managed launcher, run
+`vamp blood default 0.0.24`. Blood updates `~/.blood/bin/blood`. A different
+binary earlier on `PATH` still wins. Neither command edits shell startup files.
+`current` explains Blood's selection from the environment, project pin or
+launcher on `PATH`. An explicit override can hide a project pin. A newer
+launcher may refuse an old pin until you explicitly select it.
+
+From a package or workspace, run `vamp blood pin 0.0.24`. The command
+updates the root `workspace.blood` or a standalone `package.blood` and
+preserves unrelated fields. Resolve conflicting member pins, ambiguous
+declarations or a different shell override first. Review changes to
+dependencies separately when switching Blood versions. Generated Vampiric
+Web projects in this release still require 0.0.24.
+
+### Check a plain Blood project
+
+Run these commands in a Blood library or executable package. A workspace
+member uses the workspace pin. Compiler commands prefer that project
+selection over the shell or launcher default. In an unpinned package they
+use the shell selection or Blood on `PATH`.
+
+```sh
+vamp doctor --json
+vamp check --lint --json
+vamp test --list --json
+vamp ci --json
+```
+
+CI checks frozen dependencies and requires at least one passing test.
+For a library it finishes after tests. For an executable package, it also
+builds the declared entry into `tmp/bin/NAME`. Use `vamp build` to compile
+just the executable. Web routes, browser probes and release packaging need
+a Web application.
+
+For offline CI, provision the exact compilers and package cache first.
+Run `vamp blood install VERSION --offline`, check `vamp blood current --json`
+and run `blood check --frozen` in each checkout. `BLOOD_OFFLINE=1` also
+disables downloads by the manager. To retire an unused installation,
+run `vamp blood remove VERSION`. This protects the default, the launcher,
+the shell selection and the current project. Check other projects before
+removing a shared compiler. The output includes the backup path. To undo
+the removal, move that directory back to `~/.blood/toolchains/vVERSION`
+while the destination is absent.
+
+## Preview a deployment
+
+In a generated app with a reviewed lockfile, run either spelling.
+
+```sh
+vamp deploy --dry-run --project garden
+vamp cloud deploy --dry-run --project garden --environment staging --json
+```
+
+The plan identifies the local build command, inputs, output and requested
+destination. The environment defaults to `preview`. Use `--target linux-x64`
+or `--target linux-arm64` for a native server. A plan runs no build, sends
+no data and cannot verify Cloud project access. Sign-in, linking, remote
+deployments and other hosted operations still return `VAMP_COMING_SOON`
+and exit 1. See `vamp cloud` for the command list.
 
 ## Build from source
 
@@ -109,6 +181,8 @@ Use Blood 0.0.24 and matching 0.0.19 sources from [VampiricHQ/cli](https://githu
 
 ```sh
 work=$(mktemp -d)
+export PATH="$HOME/.blood/toolchains/v0.0.24:$PATH"
+export BLOOD_TOOLCHAIN=0.0.24
 web=${WEB_ROOT:-../vampiric-web}
 cp -R dev/framework dev/tools "$work/"
 for part in web server test client live journal journal_rules probes browser; do
@@ -163,7 +237,16 @@ blood test vamp/
 blood test --engine native test/cli_smoke_tests.blood
 VAMP_TEST_SEO_CLI="$PWD/tmp/bin/vamp" blood test --engine native test/seo_smoke_tests.blood
 VAMP_TEST_LIGHTHOUSE_CLI="$PWD/tmp/bin/vamp" blood test --engine native test/lighthouse_smoke_tests.blood
+VAMP_TEST_BLOOD_STORE="$HOME/.blood/toolchains" blood test --frozen --engine native test/blood_manager_smoke_tests.blood
+VAMP_TEST_BLOOD_INSTALL=1 VAMP_TEST_BLOOD_STORE="$HOME/.blood/toolchains" blood test --frozen --engine native test/blood_install_smoke_tests.blood
+VAMP_TEST_HC_STUDIO="$PWD/tmp/bin/hc_studio" blood test --frozen --engine native test/db_service_smoke_tests.blood test/dev_database_smoke_tests.blood
+blood test --frozen --engine native test/command_contract_tests.blood test/jobs_smoke_tests.blood test/db_reset_smoke_tests.blood
+VAMP_TEST_SCHEMA_STUDIO=/path/to/development/hc_studio blood test --frozen --engine native hc_schema/ vamp/backend_schema_tests.blood test/schema_deployment_smoke_tests.blood
 ```
+
+The compiler smoke test copies Blood 0.0.24 and 0.0.28 into a disposable
+home and runs offline. The separate install test downloads 0.0.28 into a disposable home to exercise interruption and concurrent installs. The database smoke test uses the matching Studio
+binary. Keep `VAMP_CLI` set to the build under test.
 
 ## Work inside an application
 
@@ -451,6 +534,38 @@ it opens or creates `storage/databases/development.hcx`. This leaves SQLite and 
 default provider unchanged. Relative paths start at the nearest directory
 with `package.blood`, or at the current directory outside a Blood project.
 
+To keep a project running between Studio sessions, use the source build
+and its matching `hc_studio`. Run these commands from the same project.
+
+```sh
+vamp db start --json
+vamp db health
+vamp db logs
+vamp db studio
+# After closing Studio and stopping connected apps
+vamp db stop
+```
+
+`start` returns the loopback address in `data.address` and the persistent
+file in `data.database_path`. It launches the bundled Studio server in the
+background without opening a browser. The server also listens on a private
+loopback HTTP port. Pass the printed `hc://` address to your app with
+`--database`. Plain `vamp db studio` attaches to that listener. Explicit
+database selections and backend mode keep their own targets. Starting
+again returns the running listener. Stopping it keeps the journal, and
+the next start can choose a different port. Keep `tmp/vamp-db/` in place
+while the service is running. Each project has its own listener and file.
+`vamp db logs` shows up to 32 recent lifecycle events with Unix timestamps.
+It omits session links, query results and raw server output.
+
+In a Web app configured for Hemocortex, prepare the development database
+first. Run `vamp dev --with-db` to start the app and its database together.
+The development server reuses an existing project listener. It stops a
+listener it started when the app exits or startup fails. Choose
+`--port 0` for an available Web port. To supply your own address, use
+`--database` on its own. This mode requires the development profile and
+does not run migrations or seed data.
+
 With Vamp CLI 0.0.19 and its bundled `hc_studio`, run
 `vamp db studio --backend` to manage tables, permissions, API clients and
 app users in a separate local database. The data API uses
@@ -652,7 +767,7 @@ in-memory SQLite databases. Keep application-specific tests on temporary
 providers too. The runner cannot prevent handwritten code from opening a
 hard-coded file.
 
-Use a Blood 0.0.24 app with one quoted `name` and an `entry` of `NAME.main`, each on its own line in `package.blood`. Keep the quoted `toolchain` pin there for standalone apps or in the enclosing `workspace.blood` with an explicit one-line `members` list. The CLI accepts this limited layout and asks Blood to resolve dependencies. Each tool invocation has a two-minute deadline and a 4 MiB output limit.
+For Web commands, use a Blood 0.0.24 app with one quoted `name` and an `entry` of `NAME.main`, each on its own line in `package.blood`. Keep the quoted `toolchain` pin there for standalone apps or in the enclosing `workspace.blood` with an explicit one-line `members` list. The CLI asks Blood to resolve dependencies. Captured tool output is limited to 4 MiB. The default deadline is two minutes. Cold builds, checks, lint and test runs have ten minutes, and browser-provider tests have thirty.
 
 ### Run an isolated browser check
 
@@ -780,8 +895,9 @@ Each registered resource gets a local stream. The native `post_stream()` client 
 
 For an optional local Chromium session, set `VAMP_DEV_SESSION` to your
 ChromeDriver session URL on `http://127.0.0.1` and use a fixed HTTP port.
-The CLI bundles the pinned Blood Web host for Wasm components.
-Run `vamp dev --port 3000` and navigate that session to
+Vamp CLI 0.0.19 bundles the pinned Wasm host. Set `VAMP_BLOOD_WEB`
+only to verify an external copy, or when using the 0.0.18 CLI with Wasm
+components. Run `vamp dev --port 3000` and navigate that session to
 `http://127.0.0.1:3000/`. Only this exact page is eligible. The server
 still restarts. After readiness the CLI can swap the stylesheet or
 replace one immediate GET filter rendered with key `public_filter_v1`.
@@ -790,6 +906,33 @@ focused field is eligible. Values over 128 bytes and non-printable or non-ASCII
 values cause a refresh prompt. Shared, server or incompatible changes
 leave the page untouched until you refresh. No reload endpoint is added
 to the running application.
+
+### Forward nonsecret app settings
+
+To pass selected settings to a trusted local app, list their exported names
+in `VAMP_APP_SETTINGS` for that invocation. For example, a server and
+worker can share a directory and label.
+
+```sh
+export VAMP_APP_DIRECTORY="$PWD/tmp/reports" VAMP_APP_LABEL="Daily reports"
+VAMP_APP_SETTINGS=VAMP_APP_DIRECTORY,VAMP_APP_LABEL vamp server --editor
+VAMP_APP_SETTINGS=VAMP_APP_DIRECTORY,VAMP_APP_LABEL vamp jobs work --once
+```
+
+This applies to `vamp server` with or without `--editor` and to both
+`vamp jobs work` modes. The compiler, discovery, tests, `vamp dev`, and
+other job commands retain their usual environment. Project files cannot
+request these settings. Leave `VAMP_APP_SETTINGS` unset to forward none.
+
+The development CLI supports the same jobs protocol when both Web and
+Server are 0.0.18. This exception applies only to `vamp jobs`. Keep both
+libraries on the same version and use the matching CLI for other commands.
+
+Each name must start with `VAMP_APP_` followed by uppercase ASCII letters,
+digits or underscores. Use commas without spaces. An empty list, a duplicate,
+a missing or empty value, or listing `VAMP_APP_SETTINGS` itself stops the
+launch. Only the selected bindings reach the app. Keep credentials out of
+this list.
 
 ### Local HTTPS
 
@@ -842,6 +985,12 @@ no socket and installs no public route. Browsers keep the HTML refresh link.
 From Night Journal, run `vamp db status --json` for the ordered migration list. A missing database has pending migrations and stays absent. Run `vamp db prepare` to create the database and apply pending versions. Use `db create` for an empty database, `db migrate` for pending migrations and `db seed` for a fictional draft in a prepared database. Repeating these commands preserves existing data.
 
 Night Journal defaults to `storage/databases/development.sqlite3`. Use `--environment test` for `tmp/test.sqlite3`. The [static blog starter](STATIC.md#build-from-hemocortex) uses `storage/databases/development.hcx` and `tmp/test.hcx`. Each environment reserves its default file. `--database PATH` accepts a custom file relative to the app root or an absolute path. Use separate custom files for each environment. Writes announce the target on stderr before launching the app. If another prepare holds the database lock, retry when it finishes.
+
+### Reset the SQLite test database
+
+In the development build, stop test processes and run `vamp db reset --environment test --json` from the app. Review `data.database_path`. Stopping here leaves the target untouched. To proceed, repeat the command with `--confirm` and the exact absolute path from the preview. The CLI builds and seeds a replacement in a private directory, checks the result and reports the previous database under `data.files` if one existed.
+
+Only the local SQLite writer at `tmp/test.sqlite3` is supported. A busy file, journal, alias or failed migration or seed stops replacement. Development databases, custom paths, replicas and Hemocortex are excluded.
 
 ## Validate fixtures in a generated app
 
@@ -989,7 +1138,7 @@ From the framework root, use `vamp context --command 'generate scaffold'`
 to locate the command registration, planner, templates and tests without
 starting an app.
 
-Use `vamp routes --resource Page --limit 5` to narrow a list, `vamp stats` for counts and `vamp about` for versions. The default route limit is 25. Choose 1 through 100. `truncated` counts omitted routes. A failed build returns its diagnostic and marks the result incomplete. The CLI includes only conventional paths it can find and skips the old binary.
+Use `vamp routes --resource Page --limit 5` to narrow a list, `vamp stats` for counts and `vamp about` for versions. The default route limit is 25. Choose 1 through 100. In the development CLI, `--offset N` skips N matching routes after filtering. For example, `vamp routes --limit 100 --offset 100 --json` reads the second page. `data.truncated` counts routes still to come and `next` suggests the next page. A failed build returns its diagnostic and marks the result incomplete. The CLI includes only conventional paths it can find and skips the old binary.
 
 ## Find and check an editor behavior
 
@@ -1550,7 +1699,9 @@ shows how to compare one resource with 100 using native Blood tests.
 
 ## Process background jobs
 
-After generating a job and migrating, run `vamp jobs work --once` to
+Workers can receive [selected app settings](#forward-nonsecret-app-settings)
+from the operator's environment. After generating a job and migrating,
+run `vamp jobs work --once` to
 try one delivery. Use `vamp jobs work` in a separate process to poll.
 Stop that process with Ctrl-C or SIGTERM. Inspect the latest 50 jobs
 using `vamp jobs list --json`. Select a non-default queue with
@@ -1602,3 +1753,49 @@ The static check composes host readers, editor routes, stream paths, typed
 API routes and engine mounts in registration order. Computed mounts or routes
 that do not follow those declarations require a manual route review.
 `vamp routes` and `vamp context` still use the application inspector.
+
+### Check a Hemocortex backend schema
+
+Run `vamp db studio --backend` from any app. Save **Schema → Download schema** as hemocortex.json. From the same directory run
+
+```sh
+vamp db schema check
+vamp db schema types > database.ts
+```
+
+Both commands accept `--file PATH` and work outside a Blood project. Use the generated Database type with @vampiric/hemocortex. Schema exports include hidden column names. Keep them private. Review the file under **Schema** on the destination Cloud backend to apply additions. Neither command connects to a server or modifies the database.
+
+### Push a reviewed backend schema
+
+Use the CLI development build with a backend that supports schema deployment. Supply the destination schema key to the CLI through your secret manager as `VAMP_SCHEMA_KEY`. Keep keys out of command arguments and public application variables.
+
+- For local development, point `VAMP_HC_STUDIO` at a matching development Studio binary. Run `vamp db studio --backend --no-open`, sign in and open `/local/schema` on the printed origin. Create a schema key there. It works only for local project 2 until Studio exits. The Studio sign-in key cannot deploy a schema.
+- For a Cloud development instance, open **Settings → Schema deployment → Create schema key** as the signed-in project owner. Select the correct project ID and revoke the grant in project settings when done.
+
+### Pull a schema and check for drift
+
+With matching development builds, use the temporary local schema key or choose **Create schema reader** in the Cloud source project's Settings. Supply it as `VAMP_SCHEMA_KEY`. Cloud reader keys and deployment keys have separate permissions.
+
+Use a new private output path. Shell redirection truncates an existing file even if the request fails.
+
+```sh
+vamp db schema pull --origin http://127.0.0.1:4181 --project 2 > source.json
+vamp db schema check --file source.json
+vamp db schema pull --origin http://127.0.0.1:4181 --project 2 --check source.json --json
+```
+
+The first command prints schema v1, including closed tables and hidden fields. With `--json` this document is a string in `data.summary`. The check compares ordered table and column names and types, ignoring whitespace and object key order. It omits definitions from output and fails with `VAMP_SCHEMA_DRIFT` on a mismatch. Rows, permissions, exposure and data migrations are outside the comparison.
+
+### Review and apply
+
+Switch to the destination deployment key. Replace the example origin and project with the destination you reviewed.
+
+```sh
+vamp db schema push --origin http://127.0.0.1:4181 --project 2 --file hemocortex.json
+```
+
+The default is review only. Check the origin, project name, ID and additions. Repeat the command with `--apply CODE`, replacing CODE with the returned review code. Every addition is permanent. A timeout can be retried with the same file and code. A changed file, grant or destination requires another review. If the file already matches, no approval is needed.
+
+The client accepts explicit HTTPS origins or loopback HTTP. The development server has been exercised locally only. Apps, SQL migrations, rows, files and permissions are outside this command. Schema conflicts stop the entire transfer.
+
+With `--json` the review is available under `data.schema_push`. It includes the project ID, name, state, additions, conflicts and approval code. A conflict exits with an error. Review the destination and planned changes before passing the code to a separate apply step. The code cannot authorize a request without the schema key.

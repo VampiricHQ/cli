@@ -88,6 +88,11 @@ test "postgres previews the built-in driver and a single workspace grant without
         let granted = postgres_workspace(before)?
         assert granted.count(POSTGRES_GRANT) == 1 && postgres_workspace(granted)? == granted
         assert (try postgres_workspace(granted.replace(POSTGRES_GRANT, "Grant { via: [\"sql.pg\"] }"))) is .Err(_)
+        let driver = find_extension("postgres") ?? fail std.NotFound {}
+        let dep = r#"Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }"#
+        let lock = "name: \"sql.pg\"\n      url: \"https://github.com/anomalyco/blood.git\"\n      version: \"0.1.0\"\n      ref: \"refs/tags/v$VAMP_BLOOD\""
+        assert installed_extension(driver, dep, lock)?
+        assert (try installed_extension(driver, dep, "$lock\n$lock")) is .Err(_)
     }
 }
 
@@ -150,7 +155,7 @@ test "hemocortex accepts the verified tag or commit and rejects other revisions 
         std.sys.write_text("/garden/package.lock", locked)?
         let from_tag = add_to(app, options)
         assert from_tag.body.ok && from_tag.body.data.changes.is_empty()
-        for stale in [locked.replace(rev, "other"), locked.replace("v0.0.1", "v0.0.2"), lock.clone()] {
+        for stale in [locked.replace(rev, "other"), locked.replace("v0.0.1", "v0.0.2"), lock.clone(), "$locked\n$locked"] {
             std.sys.write_text("/garden/package.lock", stale)?
             assert !add_to(app, options).body.ok
         }

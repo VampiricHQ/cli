@@ -1,0 +1,47 @@
+namespace vamp
+
+// Keep the general compiler commands independent of Web. If any Web marker
+// is present, use the full application checks even for a damaged project.
+priv fn web_package(root: str, package: PinManifest) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if package.web { return true }
+    for path in [".vamp/generators/new.json", EXAMPLE_RECEIPT, "config/routes.blood", STATIC_EXPORTER,
+                 MIXED_CONFIG, "framework/vamp_web", "framework/vamp_server"] {
+        if std.sys.Fs.exists(std.path.join(root, path))? { return true }
+    }
+    false
+}
+
+priv fn tool_project(start: str) -> Project needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let .Some(doc) = pin_target(start)? else {
+        fail Diagnostic { code: "VAMP_NO_APP", message: "Run vamp inside a Blood package or workspace." }
+    }
+    let workspace = std.path.parent(doc.path) ?? fail invalid_manifest(doc.path, "parent directory")
+    let root = find_root(start, "package.blood")?
+    let project = Project { root: workspace.clone(), workspace: workspace.clone(), name: "", entry: "", pin: doc.version.clone(),
+        member: ".", plain: true }
+    if root is .Some(dir) {
+        let path = std.path.join(dir, "package.blood")
+        let package = if path == doc.path { doc.clone() } else { pin_manifest(path, false)? }
+        if web_package(dir, package)? { return compatible_project(dir)? }
+        if !safe_token(package.package_name) || package.package_name.starts_with(".") || package.package_name.starts_with("-") {
+            fail invalid_manifest(path, "package name")
+        }
+        if !package.entry.is_empty() && (!safe_token(package.entry) || package.entry.starts_with("-") || package.entry.starts_with(".")) {
+            fail invalid_manifest(path, "executable entry")
+        }
+        project.root = dir.clone()
+        project.member = std.path.relative(workspace, dir)
+        if project.member.starts_with("-") || project.member.starts_with("../") { fail invalid_manifest(doc.path, "local member") }
+        project.name = package.package_name.clone()
+        project.entry = package.entry.clone()
+    }
+    if doc.path.ends_with("/workspace.blood") { check_workspace_pins(doc)? }
+    if project.pin.is_empty() {
+        let shell = std.sys.Env.var("BLOOD_TOOLCHAIN") ?? ""
+        if !shell.is_empty() && shell != "local" && !vamp_distribution.valid_version(shell) {
+            fail blood_issue("Set BLOOD_TOOLCHAIN to an exact installed version or local, or unset it.")
+        }
+        project.pin = blood_version(workspace, shell)?
+    }
+    project
+}

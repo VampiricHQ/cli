@@ -65,7 +65,7 @@ priv fn execute_system(tool: ToolRequest) -> Reply
     let name = tool.name
     let result = success(name, Data {})
     try {
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let app = compatible_project(std.sys.Fs.resolve(".")?)?
         let browser = std.sys.which("chromium", .BinaryOnly) ?? fail system_driver_error()
         let driver = std.sys.which("chromedriver", .BinaryOnly) ?? fail system_driver_error()
         let post_topic = system_post_topic(app.root)?

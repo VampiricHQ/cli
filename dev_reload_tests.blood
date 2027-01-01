@@ -8,6 +8,10 @@ test "development reload compares successful sources across failed edits, remova
     assert development_change("/app", [], [style.clone()]).kind == .Styles
     assert development_change("/app", [island], []).kind == .Interaction("search")
     assert development_change("/app", [], [server]).kind == .Server
+    for member in ["vamp_web", "vamp_server"] {
+        let manifest = Source { path: "/app/framework/$member/package.blood", size: 42, modified: 1 }
+        assert development_change("/app", [manifest], []).kind == .Contract
+    }
     let active = [style.clone(), shared.clone()]
     shared.modified = 2
     style.modified = 2

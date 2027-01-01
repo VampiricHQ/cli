@@ -1,0 +1,72 @@
+namespace vamp
+
+priv layer ToolRunner.ProjectVersion(allow_probe: bool): ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if !allow_probe || cmd.program != "blood" || cmd.args != ["--json", "--version"] {
+            fail blood_issue("Unexpected compiler call.")
+        }
+        let version = if (cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.24") { "0.0.24" } else { "0.0.28" }
+        ChildReport { status: 0, stdout: std.json.encode(Version { version }) }
+    }
+}
+
+priv fn project_refusal(path: str) -> str needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { std.sys.IoError } {
+    try {
+        let _ = tool_project(path)?
+        ""
+    } catch {
+        Diagnostic { code, .. } => code,
+        _ => ?,
+    }
+}
+
+test "plain compiler operations use a library workspace pin even under a different shell" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.ProjectVersion(false) } {
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.24")
+        std.sys.Fs.make_dir_all("/repo/lib/src")?
+        std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"lib\"], toolchain: \"0.0.28\" }")?
+        std.sys.write_text("/repo/lib/package.blood", "Package { name: \"garden\" }")?
+        let app = tool_project("/repo/lib/src")?
+        assert app.plain && app.workspace == "/repo" && app.member == "lib" && app.name == "garden"
+        assert app.pin == "0.0.28" && app.entry.is_empty()
+        let cmd = test_command(app, ["test", "lib"], 2, true)
+        assert cmd.cwd == "/repo" && cmd.args == ["--json", "test", "lib", "--frozen"]
+        let env = cmd.env ?? []
+        assert env.contains("BLOOD_TOOLCHAIN=0.0.28") && !env.contains("BLOOD_TOOLCHAIN=0.0.24")
+        let root = tool_project("/repo")?
+        assert root.plain && root.member == "." && root.pin == "0.0.28"
+        std.sys.write_text("/repo/lib/package.blood", "Package { name: \"garden\", toolchain: \"0.0.24\" }")?
+        assert project_refusal("/repo/lib")? == "VAMP_BLOOD_CONFLICT"
+        assert project_refusal("/repo")? == "VAMP_BLOOD_CONFLICT"
+    }
+}
+
+test "Web dependencies or generated files keep full compatibility checks on the general tool path" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.ProjectVersion(false) } {
+        std.sys.Fs.make_dir_all("/project/config")?
+        let path = "/project/package.blood"
+        let source = "Package {\n name: \"garden\"\n entry: \"garden.main\"\n toolchain: \"0.0.28\"\n}"
+        std.sys.write_text(path, source)?
+        assert tool_project("/project")?.plain
+        std.sys.write_text(path, source.replace("}", " deps: [Dep { name: \"vamp_web\" }]\n}"))?
+        assert project_refusal("/project")? == "VAMP_COMPAT_BLOOD"
+        std.sys.write_text(path, source)?
+        std.sys.write_text("/project/config/routes.blood", "")?
+        assert project_refusal("/project")? == "VAMP_COMPAT_BLOOD"
+    }
+}
+
+test "plain libraries use the launcher when unpinned and refuse unsafe output or entry names" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.ProjectVersion(true) } {
+        std.sys.Fs.make_dir_all("/lib")?
+        let path = "/lib/package.blood"
+        std.sys.write_text(path, "Package { name: \"garden\" }")?
+        assert tool_project("/lib")?.pin == "0.0.28"
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.24")
+        assert tool_project("/lib")?.pin == "0.0.24"
+        for line in ["name: \"..\"", "name: \"../unsafe\"", "name: \"garden\", entry: \"--help\""] {
+            std.sys.write_text(path, "Package { $line }")?
+            assert project_refusal("/lib")? == "VAMP_MANIFEST"
+        }
+    }
+}

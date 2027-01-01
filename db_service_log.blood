@@ -1,0 +1,40 @@
+namespace vamp
+
+// Never persist subprocess output, session URLs, rows or application errors.
+// Only the supervisor writes events, under its lifetime lock.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct DbEvent { at: i64, event: str, port: u16 }
+
+priv fn db_events(dir: str) -> Vec<DbEvent> needs { std.sys.Fs } fails { Diagnostic } {
+    let bad = Diagnostic { code: "VAMP_DB_LOG", message: "Cannot read the local Hemocortex lifecycle log." }
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow("$dir/events.json", 8192)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return [],
+        _ => fail bad,
+    }
+    let events = std.json.decode<Vec<DbEvent>>(bytes.to_str() ?? fail bad) ?? fail bad
+    if events.len() > 32 { fail bad }
+    let known: Vec<str> = ["started", "stopped", "startup failed", "listener exited", "shutdown failed"]
+    for item in events {
+        if !known.contains(item.event) { fail bad }
+    }
+    events
+}
+
+priv fn record_db_event(dir: str, event: str, port: u16) needs { std.sys.Clock, std.sys.Fs } {
+    // Failure to record a log line must never interrupt shutdown or recovery.
+    let events = db_events(dir) ?? return
+    if events.len() == 32 { events = events.slice(1, 32) }
+    events.push(DbEvent { at: std.sys.Clock.wall().ns / 1_000_000_000, event: event.clone(), port })
+    std.sys.Fs.write_atomic("$dir/events.json", std.json.encode(events)) ?? return
+}
+
+priv fn database_logs(dir: str) -> Reply needs { std.sys.Fs } fails { Diagnostic } {
+    let events = db_events(dir)?
+    let summary = if events.is_empty() { "No local Hemocortex events." } else { "Unix time   Hemocortex" }
+    for item in events {
+        summary.push("\n${item.at}  ${item.event}")
+        if item.port != 0 { summary.push("  ${db_address(item.port)}") }
+    }
+    success("db logs", Data { summary, count: .Some(events.len()) })
+}

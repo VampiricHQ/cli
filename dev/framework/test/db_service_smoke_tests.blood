@@ -1,0 +1,83 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct ServiceData { address: str = "", database_path: str = "", summary: str = "" }
+
+@derive(std.Json)
+priv struct ServiceReply { ok: bool, data: ServiceData }
+
+priv fn database_service_call(cli: str, root: str, verb: str, ok: bool = true) -> ServiceData
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.args = ["db", verb.clone(), "--json"]
+    cmd.env = .Some([])
+    cmd.timeout_ns = 40_000_000_000
+    let output = std.sys.Process.run_status(cmd)?
+    assert !output.stdout.contains("/#") && !output.stderr.contains("/#")
+    let reply = std.json.decode<ServiceReply>(output.stdout)?
+    std.r#test.assert_eq(output.stdout, reply.ok, ok)
+    assert output.status == if ok { .Code(0) } else { .Code(1) }
+    reply.data
+}
+
+@timeout(ms: 180_000)
+test "managed databases isolate projects and preserve Studio edits through stop and restart" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let binary = std.sys.Env.var("VAMP_TEST_HC_STUDIO")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_HC_STUDIO to a locally built hc_studio") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = stage_studio(temp.path(), binary ?? fail std.NotFound {})?
+        let first = temp.join("first project")?
+        let second = temp.join("second")?
+        for root in [first.clone(), second.clone()] {
+            std.sys.Fs.make_dir_all("$root/config")?
+            std.sys.write_text("$root/package.blood", "Package {}")?
+        }
+        let _ = database_service_call(cli, first, "health", false)?
+        assert !std.sys.Fs.exists("$first/tmp")?
+        defer { let _ = try app_invoke(cli, first, ["db", "stop"]) }
+        defer { let _ = try app_invoke(cli, second, ["db", "stop"]) }
+        let a = database_service_call(cli, "$first/config", "start")?
+        let b = database_service_call(cli, second, "start")?
+        assert a.address.starts_with("hc://127.0.0.1:") && a.address != b.address
+        assert a.database_path == "$first/storage/databases/development.hcx"
+        assert database_service_call(cli, first, "start")?.address == a.address
+        assert database_service_call(cli, first, "health")?.address == a.address
+        let editor = studio_launch(cli, first)?
+        defer editor.abort()
+        let session = studio_ready(mut editor)?
+        assert session.database == a.address
+        assert !std.sys.Fs.read_text("$first/tmp/vamp-db/ready.json")?.contains(session.key)
+        let _ = studio_api(session, "create", r#"{"sql":"CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT NOT NULL)"}"#)?
+        let _ = studio_api(session, "save", r#"{"table":"notes","changes":[{"op":"insert","values":{"title":"Journal"}}]}"#)?
+        let stale = r#"{"table":"notes","changes":[{"op":"insert","values":{"title":"Lost draft"}},{"op":"delete","original":["1","Stale"]}]}"#
+        let request = http.ClientRequest.post("${session.origin}/api/v1/save").with_timeout(.{ total_ms: 3_000 })
+            .with_text_body(stale).with_header("Authorization", "Bearer ${session.key}")?
+            .with_header("Content-Type", "application/json")?
+        assert http.Client.execute(request)?.status == 409
+        stop(mut editor)?
+        assert database_service_call(cli, first, "health")?.address == a.address
+        let _ = database_service_call(cli, first, "stop")?
+        let _ = database_service_call(cli, first, "stop")?
+        let _ = database_service_call(cli, first, "health", false)?
+        let log = database_service_call(cli, first, "logs")?.summary
+        assert log.contains("started  ${a.address}") && log.contains("stopped  ${a.address}")
+        assert !log.contains("Journal") && !log.contains(session.key) && !log.contains(b.address)
+        assert database_service_call(cli, second, "health")?.address == b.address
+        let restarted = database_service_call(cli, first, "start")?
+        let reader = studio_launch(cli, first)?
+        defer reader.abort()
+        let attached = studio_ready(mut reader)?
+        assert attached.database == restarted.address
+        let data = studio_api(attached, "rows", r#"{"table":"notes","sort":"id"}"#)?
+        let rows = std.json.decode<StudioRows>(data)?.rows
+        assert rows.len() == 1 && rows[0][1] == .Some("Journal")
+        stop(mut reader)?
+        let _ = database_service_call(cli, first, "stop")?
+        let _ = database_service_call(cli, second, "stop")?
+    }
+}

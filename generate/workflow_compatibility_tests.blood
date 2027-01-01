@@ -1,0 +1,33 @@
+namespace vamp
+
+test "app workflows reject unsupported project pins and runtimes before edits, prompts or compilation" {
+    provide { std.sys.MemFs, EngineProject, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, OfflineAdd } {
+        component_root()?
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("yes\n")
+        let manifest = std.sys.Fs.read_text("/project/package.blood")?
+        for code in ["VAMP_COMPAT_BLOOD", "VAMP_COMPAT_LIBRARY"] {
+            if code == "VAMP_COMPAT_BLOOD" {
+                std.sys.write_text("/project/package.blood", manifest.replace(VAMP_BLOOD, "9.9.9"))?
+            } else {
+                std.sys.write_text("/project/package.blood", manifest)?
+                std.sys.Fs.make_dir_all("/project/framework/vamp_web")?
+                std.sys.write_text("/project/framework/vamp_web/package.blood", "Package {\n name: \"vamp_web\"\n version: \"9.9.9\"\n}")?
+            }
+            for dry_run in [true, false] {
+                let data = generate_in_project(.{ name: "generate data", args: ["Post", "title:str"], dry_run })
+                assert data.body.command == "generate data"
+                for reply in [data, execute_add(.{ name: "image", dry_run, setup: true }, true),
+                              execute_destroy(.{ kind: "model", record: "Post", dry_run }),
+                              execute_expand(.{ symbol: "Post" }),
+                              execute_plugin(.{ slug: "reports", name: "summary", invoke: true })] {
+                    assert !reply.body.ok && reply.body.errors.len() == 1
+                    std.r#test.assert_eq(render(reply), reply.body.errors[0].code, code)
+                    assert reply.body.errors[0].hint is .Some
+                }
+            }
+            assert !std.sys.Fs.exists("/project/app")? && !std.sys.Fs.exists("/project/.vamp")?
+            assert std.sys.Stdio.Capture.stdin_left() == 4 && std.sys.Stdio.Capture.stdout_text()? == ""
+        }
+    }
+}

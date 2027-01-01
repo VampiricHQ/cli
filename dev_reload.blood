@@ -5,7 +5,7 @@ priv struct DevChange { path: str, kind: vamp_browser.DevEdit }
 priv fn classify_edit(path: str) -> vamp_browser.DevEdit {
     if path.ends_with(".css") { return .Styles }
     if path.starts_with("shared/") || path.starts_with("config/") || path.starts_with("clients/") ||
-       path == "workspace.blood" || path == "package.blood" { return .Contract }
+       path.starts_with("framework/") || path == "workspace.blood" || path == "package.blood" { return .Contract }
     if (try path.strip_prefix("app/interactions/")) is .Ok(file) &&
        (try file.strip_suffix(".blood")) is .Ok(name) && !name.contains("/") { return .Interaction(name.clone()) }
     .Server

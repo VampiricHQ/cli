@@ -5,6 +5,7 @@ priv struct ServerOptions {
     @cli.Command(default: "3000")
     port: u16
     database: Option<str>
+    with_db: bool
     tls_cert: Option<str>
     tls_key: Option<str>
     editor: bool
@@ -115,7 +116,7 @@ priv fn server_tls(app: Project, options: ServerOptions) -> Vec<str> needs { std
     args
 }
 
-priv fn server_command(app: Project, options: ServerOptions) -> std.sys.Command
+priv fn server_command(app: Project, options: ServerOptions, watching: bool = false) -> std.sys.Command
     needs { std.sys.Fs, std.sys.Env } fails { Diagnostic } {
     let tls = server_tls(app, options)?
     let environment = std.sys.Env.var("VAMP_PROFILE") ?? "development"
@@ -152,6 +153,7 @@ priv fn server_command(app: Project, options: ServerOptions) -> std.sys.Command
     let cmd = tool_command(app.root, "${app.root}/tmp/bin/${app.name}", move args)
     let env = cmd.env ?? []
     for item in move runtime_environment(app.root, options.max_request_bytes, options.requests_per_minute)? { env.push(item) }
+    if !watching { forward_app_settings(mut env)? }
     cmd.env = .Some(env)
     cmd.timeout_ns = 0
     cmd
@@ -184,6 +186,11 @@ priv fn source_snapshot(app: Project) -> Vec<Source> needs { std.sys.Fs } fails 
         }
     }
     if app.workspace != app.root { result.push(snapshot_entry("${app.workspace}/workspace.blood")?) }
+    // A framework update can change compatibility without editing app code.
+    for member in ["vamp_web", "vamp_server"] {
+        let path = "${app.root}/framework/$member/package.blood"
+        if std.sys.Fs.exists(path)? { result.push(snapshot_entry(path)?) }
+    }
     result.sort_by { a, b => a.path.cmp(b.path) }
     result
 }
@@ -253,6 +260,10 @@ priv fn watched_build(cmd: std.sys.Command, signals: std.sys.SignalWatcher) -> C
 priv struct ServerRequest { name: str, options: ServerOptions, limits: vamp_web.ServerLimits }
 
 priv fn parse_server(name: str, args: [str], move options: ServerOptions) -> Action {
+    if options.with_db && (name != "dev" || options.database is .Some) {
+        return .Print(usage_error(name, code: "VAMP_DEV_DATABASE",
+            message: "Use --with-db only with vamp dev and omit --database.", next: "vamp help dev"))
+    }
     if tls_options(args) {
         let certs: u64 = 0
         let keys: u64 = 0
@@ -302,6 +313,12 @@ priv fn server_commands() -> Vec<Command> {
             arguments: ["[--port N]", "[--database PATH]", "[--tls-cert PATH --tls-key PATH]", "[--editor]", "[--workers N]", "[--max-in-flight N]", "[--drain-ms N]", "[--realtime off|sse]", "[--max-request-bytes N]", "[--requests-per-minute N]"],
             requires_app: true, examples: ["vamp $name --port 3000", "vamp $name --workers 2 --max-in-flight 8 --drain-ms 5000 --realtime sse",
                 "vamp $name --tls-cert ../cert.pem --tls-key ../key.pem"],
+        }
+        if name == "dev" {
+            info.usage = info.usage.replace("[--database PATH]", "[--database PATH | --with-db]")
+            info.arguments[1] = "[--database PATH | --with-db]"
+            info.description.push(" Use --with-db to start or reuse the prepared Hemocortex development database.")
+            info.examples.push("vamp dev --with-db")
         }
         entries.push(Command { info, handler: .Server })
     }
@@ -401,11 +418,19 @@ priv fn development_command(move cmd: std.sys.Command) -> std.sys.Command {
     cmd
 }
 
+priv fn development_project(app: Project) -> Project needs { std.sys.Fs } fails { Diagnostic } {
+    let candidate = compatible_project(app.root)?
+    if candidate.root != app.root || candidate.workspace != app.workspace || candidate.name != app.name {
+        fail Diagnostic { code: "VAMP_DEV_PROJECT", message: "Restart vamp dev after changing the application or workspace." }
+    }
+    candidate
+}
+
 /// Preflight a completely fresh runtime environment while the old process serves.
 /// A removed declaration file in a profiled app must not select the legacy path.
 priv fn refresh_development(app: Project, options: ServerOptions, mut current: std.sys.Command)
     needs { std.sys.Fs, std.sys.Env } fails { Diagnostic } {
-    let candidate = server_command(app, options)?
+    let candidate = server_command(app, options, true)?
     let profiled = false
     for item in candidate.env ?? [] {
         if item.starts_with("VAMP_PROFILE=") { profiled = true }
@@ -423,7 +448,7 @@ priv fn refresh_development(app: Project, options: ServerOptions, mut current: s
 priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std.sys.SignalWatcher) -> Reply
     needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } fails { std.sys.IoError, Diagnostic } {
     let watching = request.name == "dev"
-    let cmd = server_command(app, request.options)?
+    let cmd = server_command(app, request.options, watching)?
     if watching { cmd = development_command(move cmd) }
     let edits = EditWatch { snapshot: if watching { source_snapshot(app)? } else { [] } }
     let active = edits.snapshot.clone()
@@ -454,7 +479,14 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
             if !watching || !edit_ready(mut edits, source_snapshot(app)?) { continue }
             let edit = development_change(app.root, active, edits.snapshot)
             std.sys.Stdio.eprintln("Rebuilding after ${std.json.encode(edit.path)}…")
-            let rebuilt = try { compile_server(app, signals, watching)? } catch {
+            let candidate = try { development_project(app)? } catch {
+                issue => {
+                    let refused = failure("dev", issue)
+                    std.sys.Stdio.eprintln("Rebuild refused. Serving the previous build.\n${render(refused)}")
+                    continue
+                },
+            }
+            let rebuilt = try { compile_server(candidate, signals, watching)? } catch {
                 Diagnostic { code: "VAMP_CANCELLED", .. } => return server_exit(request.name, drain(mut child, .Term, request.limits.drain_ms)?),
                 Diagnostic { code, message, .. } => failure("dev", Diagnostic { code, message }),
                 _ => ?,
@@ -464,7 +496,7 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
                 continue
             }
             try {
-                refresh_development(app, request.options, mut cmd)?
+                refresh_development(candidate, request.options, mut cmd)?
             } catch {
                 issue => {
                     std.sys.Stdio.eprintln("Restart refused. Serving the previous build.\n${issue.message}")
@@ -480,11 +512,12 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
 }
 
 priv fn run_server(request: ServerRequest, json: bool) -> Reply
-    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
     try {
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let app = compatible_project(std.sys.Fs.resolve(".")?)?
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer signals.close()?
+        if request.options.with_db { return dev_with_database(app, request, json, signals)? }
         supervise(app, request, json, signals)?
     } catch {
         std.sys.IoError { path, .. } => failure(request.name, Diagnostic { code: "VAMP_SERVER_IO",

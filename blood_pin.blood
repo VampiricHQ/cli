@@ -1,0 +1,300 @@
+namespace vamp
+
+@derive(Eq)
+priv struct BloodPin { path: str, version: str }
+
+priv struct PinManifest {
+    path: str
+    source: str
+    members: Vec<str> = []
+    package_name: str = ""
+    entry: str = ""
+    web: bool = false
+    version: str = ""
+    start: u64 = 0
+    end: u64 = 0
+}
+
+priv fn pin_conflict(path: str, message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_BLOOD_CONFLICT", path: .Some(path.clone()), message: message.clone() }
+}
+
+priv fn pin_space(text: str, mut i: u64) {
+    loop {
+        while i < text.len() && std.text.is_ascii_space(text.byte(i)) { i += 1 }
+        if !text.matches_at(i, "//") { return }
+        i = text.find_from("\n", i) ?? text.len()
+    }
+}
+
+// Only inspect top-level fields. Commas, closing braces and line comments
+// in dependency records or quoted strings cannot terminate a declaration.
+priv fn pin_value_end(text: str, mut i: u64) -> bool {
+    let close: Vec<u8> = []
+    let quoted = false
+    while i < text.len() {
+        let c = text.byte(i)
+        if quoted {
+            if c == '\n' { return false }
+            if c == '\\' { i += 1 }
+            if c == '"' { quoted = false }
+        } else if c == '"' { quoted = true }
+        else if text.matches_at(i, "//") {
+            if close.is_empty() { return true }
+            i = text.find_from("\n", i) ?? return false
+        } else if close.is_empty() && (c == ',' || c == '}' || c == ']' || c == '\n') { return true }
+        else if c == '[' { close.push(']') }
+        else if c == '{' { close.push('}') }
+        else if c == ']' || c == '}' {
+            if (close.pop() ?? return false) != c { return false }
+        } else if c == '/' || (close.is_empty() && c == ':') { return false }
+        i += 1
+    }
+    false
+}
+
+priv fn local_pin_member(member: str) -> bool {
+    !member.is_empty() && !std.path.is_abs(member) && !member.split("/").contains("..")
+}
+
+// Blood lists can have line comments, newline separators and trailing commas.
+priv fn pin_members(text: str) -> Option<Vec<str>> {
+    if !text.starts_with("[") || !text.ends_with("]") { return .None }
+    let members: Vec<str> = []
+    let i = 1u64
+    pin_space(text, mut i)
+    while i < text.len() - 1 {
+        let from = i
+        if !pin_value_end(text, mut i) { return .None }
+        let member = std.json.decode<str>(text[from..i].trim_end()) ?? return .None
+        if !local_pin_member(member) { return .None }
+        members.push(member)
+        if text.byte(i) == ',' { i += 1 }
+        pin_space(text, mut i)
+    }
+    if i != text.len() - 1 { return .None }
+    .Some(members)
+}
+
+// Read the same bounded file for discovery and edits. Libraries need no
+// application entry point, and an unpinned project is a valid starting point.
+priv fn pin_manifest(path: str, workspace: bool) -> PinManifest
+    needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let kind = if workspace { "Workspace" } else { "Package" }
+    let invalid = pin_conflict(path, "Expected one $kind with literal fields and at most one exact toolchain version.")
+    let text = manifest_text(path)?
+    let doc = PinManifest { path: path.clone(), source: text.clone() }
+    let i = 0u64
+    pin_space(text, mut i)
+    if !text.matches_at(i, kind) { fail invalid }
+    i += kind.len()
+    pin_space(text, mut i)
+    if !text.matches_at(i, "{") { fail invalid }
+    i += 1
+    pin_space(text, mut i)
+    doc.start = i
+    doc.end = i
+    let identified = false
+    while i < text.len() && text.byte(i) != '}' {
+        let key = i
+        while i < text.len() && word_part(text.byte(i)) { i += 1 }
+        if i == key { fail invalid }
+        let name = text[key..i]
+        pin_space(text, mut i)
+        if !text.matches_at(i, ":") { fail invalid }
+        i += 1
+        pin_space(text, mut i)
+        let from = i
+        if !pin_value_end(text, mut i) { fail invalid }
+        let value = text[from..i].trim_end()
+        if value.is_empty() { fail invalid }
+        if name == "toolchain" {
+            if !doc.version.is_empty() { fail invalid }
+            doc.version = std.json.decode<str>(value) ?? fail invalid
+            if !vamp_distribution.valid_version(doc.version) || value != "\"${doc.version}\"" { fail invalid }
+            doc.start = from
+            doc.end = from + value.len()
+        } else if name == "members" && workspace {
+            if identified { fail invalid }
+            doc.members = pin_members(value) ?? fail invalid
+            identified = true
+        } else if name == "name" && !workspace {
+            doc.package_name = std.json.decode<str>(value) ?? fail invalid
+            if identified || doc.package_name.is_empty() { fail invalid }
+            identified = true
+        } else if name == "entry" && !workspace {
+            if !doc.entry.is_empty() { fail invalid }
+            doc.entry = std.json.decode<str>(value) ?? fail invalid
+            if doc.entry.is_empty() { fail invalid }
+        } else if name == "deps" && !workspace {
+            doc.web = doc.web || value.contains("\"vamp_web\"") || value.contains("\"vamp_server\"")
+        }
+        if text.byte(i) == ',' { i += 1 }
+        pin_space(text, mut i)
+    }
+    if !identified || i >= text.len() { fail invalid }
+    i += 1
+    pin_space(text, mut i)
+    if i != text.len() { fail invalid }
+    doc
+}
+
+priv fn pin_member(members: [str], path: str) -> bool {
+    for member in members {
+        if member == path { return true }
+        if path == "." { continue }
+        if (try member.strip_suffix("**")) is .Ok(base) && path.starts_with(base) &&
+            (base.is_empty() || base.ends_with("/")) { return true }
+        if (try member.strip_suffix("*")) is .Ok(base) && (base.is_empty() || base.ends_with("/")) &&
+            path.starts_with(base) && !path[base.len()..path.len()].contains("/") { return true }
+    }
+    false
+}
+
+priv fn pin_file(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    match (try std.sys.Fs.lstat(path)) {
+        .Ok(info) => {
+            if info.kind != .File { fail pin_conflict(path, "Use a regular manifest without symbolic links.") }
+            true
+        },
+        .Err(error) => {
+            if error.kind != .NotFound { fail error }
+            false
+        },
+    }
+}
+
+priv fn check_member_pin(doc: PinManifest) fails { Diagnostic } {
+    if !doc.version.is_empty() {
+        fail pin_conflict(doc.path, "A workspace member cannot declare toolchain. Keep the pin in workspace.blood.")
+    }
+}
+
+// A member pin invalidates the entire workspace, including a pin operation
+// started at the workspace root. Never follow a member outside the checkout.
+priv fn check_workspace_pins(doc: PinManifest) needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let root = std.path.parent(doc.path) ?? fail invalid_manifest(doc.path, "workspace directory")
+    let remaining = 4096u64
+    for member in doc.members {
+        if !local_pin_member(member) { fail pin_conflict(doc.path, "Workspace members must stay inside the checkout.") }
+        let recursive = member == "**" || member.ends_with("/**")
+        let wildcard = recursive || member == "*" || member.ends_with("/*")
+        let base = if wildcard { std.path.parent(member) ?? "" } else { member.clone() }
+        let path = std.path.normalize(std.path.join(root, base))
+        if base.contains("*") || std.sys.Fs.resolve(path)? != path {
+            fail pin_conflict(doc.path, "Use direct workspace paths or trailing /* and /** member patterns.")
+        }
+        if !std.sys.Fs.exists(path)? { continue }
+        let pending: Vec<str> = [path.clone()]
+        while !pending.is_empty() {
+            if remaining == 0 { fail pin_conflict(doc.path, "Cannot verify more than 4096 workspace member directories.") }
+            remaining -= 1
+            let dir = pending.pop() ?? break
+            if !wildcard || dir != path {
+                let file = std.path.join(dir, "package.blood")
+                if pin_file(file)? { check_member_pin(pin_manifest(file, false)?)? }
+            }
+            if recursive || (wildcard && dir == path) {
+                for entry in std.sys.Fs.list(dir)? {
+                    if entry.kind == .Dir && !entry.name.starts_with(".") {
+                        pending.push(std.path.join(dir, entry.name))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn pin_target(root: str) -> Option<PinManifest> needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let dir = root.clone()
+    let package: Option<PinManifest> = .None
+    let member = ""
+    loop {
+        let file = std.path.join(dir, "package.blood")
+        if package is .None && pin_file(file)? {
+            package = .Some(pin_manifest(file, false)?)
+            member = dir.clone()
+        }
+        let workspace = std.path.join(dir, "workspace.blood")
+        if pin_file(workspace)? {
+            let doc = pin_manifest(workspace, true)?
+            if package is .Some(local) {
+                if !pin_member(doc.members, std.path.relative(dir, member)) {
+                    fail pin_conflict(workspace, "The package is not a member of this workspace.")
+                }
+                check_member_pin(local)?
+            }
+            return .Some(doc)
+        }
+        let parent = std.path.parent(dir) ?? ""
+        if parent.is_empty() || parent == dir { return package }
+        dir = parent
+    }
+}
+
+priv fn blood_project_pin(root: str) -> Option<BloodPin> needs { std.sys.Fs } fails { Diagnostic } {
+    let target = try {
+        let manifest = pin_target(root)?
+        if manifest is .Some(doc) { check_workspace_pins(doc)? }
+        manifest
+    } catch {
+        std.sys.IoError { path, .. } => fail pin_conflict(path, "Cannot read the project manifest."),
+        _ => ?,
+    }
+    let .Some(doc) = target else { return .None }
+    if doc.version.is_empty() { return .None }
+    .Some(BloodPin { path: doc.path.clone(), version: doc.version.clone() })
+}
+
+priv fn pinned_text(doc: PinManifest, version: str) -> str {
+    let head = doc.source[0..doc.start]
+    let tail = doc.source[doc.end..doc.source.len()]
+    if !doc.version.is_empty() { return "$head\"$version\"$tail" }
+    if (try head.rfind("\n")) is .Ok(line) && head[line + 1..head.len()].trim().is_empty() {
+        let indent = head[line + 1..head.len()]
+        let newline = if line > 0 && head.byte(line - 1) == '\r' { "\r\n" } else { "\n" }
+        return "${head}toolchain: \"$version\"$newline$indent$tail"
+    }
+    "${head}toolchain: \"$version\", $tail"
+}
+
+priv fn write_pin(root: str, doc: PinManifest, version: str)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !vamp_distribution.valid_version(version) { fail pin_conflict(doc.path, "Specify an exact X.Y.Z compiler version.") }
+    let conflict = pin_conflict(doc.path, "The manifest changed or is in use. Review the project and retry.")
+    let next = pinned_text(doc, version)
+    if next.len() > 131072 { fail pin_conflict(doc.path, "The new manifest would exceed 128 KiB.") }
+    let fd = std.sys.Fs.open(doc.path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) ?? fail conflict
+    let info = std.sys.Fs.stat_fd(fd)?
+    if info.kind != .File || info.nlink > 1 { fail pin_conflict(doc.path, "Use a regular manifest without aliases.") }
+    let current = pin_target(root)? ?? fail conflict
+    if current.path != doc.path || current.source != doc.source || std.sys.Fs.lstat(doc.path)? != info { fail conflict }
+    check_workspace_pins(current)?
+    let staged = std.sys.AtomicFile.create(doc.path, (info.mode & 511).to_u32())?
+    if (try staged.write_all(next)) is .Err(error) {
+        staged.abort()
+        fail error
+    }
+    if (try std.sys.Fs.lstat(doc.path)) != .Ok(info) {
+        staged.abort()
+        fail conflict
+    }
+    staged.commit()?
+}
+
+priv fn pin_blood(root: str, version: str) -> Reply needs { std.sys.Fs } {
+    let command = "blood pin"
+    try {
+        let .Some(doc) = pin_target(root)? else {
+            return failure(command, Diagnostic { code: "VAMP_NO_PROJECT", message: "Run inside a Blood package or workspace." })
+        }
+        if doc.version != version { write_pin(root, doc, version)? }
+        success(command, Data { summary: "Pinned Blood $version", files: [doc.path.clone()] })
+    } catch {
+        std.sys.IoError { path, .. } => failure(command, Diagnostic { code: "VAMP_PROJECT_IO", path: .Some(path),
+            message: "Could not read or update the Blood manifest." }),
+        issue => Reply { status: .Conflict, body: Envelope { ok: false, command, errors: [issue] } },
+    }
+}

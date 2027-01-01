@@ -1,0 +1,95 @@
+namespace vamp_test
+
+// Exercise two real compiler distributions without writing to the caller's
+// store. The older launcher accepts both pins without an explicit override.
+priv fn offline_blood(home: str, program: str, cwd: str, args: [str], status: u8 = 0, shell: str = "") -> str
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.cwd = cwd.clone()
+    cmd.args = args.to_vec()
+    cmd.timeout_ns = 180_000_000_000
+    let env: Vec<str> = ["HOME=$home", "PATH=$home/.blood/toolchains/v0.0.24:/usr/bin:/bin",
+        "BLOOD_OFFLINE=1", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_JOBS=2"]
+    if !shell.is_empty() { env.push("BLOOD_TOOLCHAIN=$shell") }
+    cmd.env = .Some(env)
+    let reply = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("${reply.stdout}\n${reply.stderr}", reply.status, .Code(status))
+    reply.stdout
+}
+
+@timeout(ms: 600000)
+test "Blood switches between two frozen offline libraries and retires only the unused compiler" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
+        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.24 and v0.0.28") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let home = temp.path()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let tools = "$home/.blood/toolchains"
+        std.sys.Fs.make_dir_all(tools)?
+        for version in ["0.0.24", "0.0.28"] {
+            let source = std.sys.Fs.resolve("$store/v$version")?
+            let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", source, "$tools/v$version"])?
+        }
+        let blood = "$tools/v0.0.24/blood"
+        for (dir, version) in [("one", "0.0.24"), ("two", "0.0.28")] {
+            let root = "$home/$dir"
+            std.sys.Fs.make_dir_all(root)?
+            std.sys.write_text("$root/package.blood", "Package {\n    name: \"garden\"\n    version: \"0.1.0\"\n}\n")?
+            std.sys.write_text("$root/lib.blood", "namespace garden\n\npub fn probe() -> u8 { 0 }\n\ntest \"probe returns zero\" { assert probe() == 0 }\n")?
+            let reuse = offline_blood(home, cli, root, ["blood", "install", version.clone(), "--offline"])?
+            assert reuse.contains("Already installed")
+            let _ = offline_blood(home, cli, root, ["blood", "pin", version.clone()])?
+            let current = offline_blood(home, cli, root, ["blood", "current", "--json"])?
+            let state = std.json.decode<CliResponse>(current)?.data.get("toolchain")?
+            assert state.get("version")? == .Str(version.clone())
+            assert state.get("source")? == .Str("$root/package.blood")
+            assert offline_blood(home, cli, root, ["blood", "use", version.clone()])? == "export BLOOD_TOOLCHAIN=$version\n"
+            let other = if version == "0.0.24" { "0.0.28" } else { "0.0.24" }
+            let doctor = offline_blood(home, cli, root, ["doctor", "--json"], 0, other)?
+            let compiler = std.json.decode<CliResponse>(doctor)?.data.get("doctor")?
+            assert compiler.get("compiler")? == .Str(version.clone())
+            let checks = offline_blood(home, cli, root, ["--json", "check", "--lint"], 0, other)?
+            assert std.json.decode<CliResponse>(checks)?.ok
+            let tests = offline_blood(home, cli, root, ["test", "--json"], 0, other)?
+            assert std.json.decode<CliResponse>(tests)?.ok
+            let ci = offline_blood(home, cli, root, ["ci", "--json"], 0, other)?
+            let report = std.json.decode<CliResponse>(ci)?.data.get("ci")?
+            assert report.get("blood")? == .Str(version.clone()) && report.get("framework")? == .Str("")
+            let refusal = offline_blood(home, cli, root, ["build", "--json"], 1)?
+            assert std.json.decode<CliResponse>(refusal)?.errors[0].get("code")? == .Str("VAMP_BLOOD_LIBRARY")
+            assert !std.sys.Fs.exists("$root/tmp/bin")?
+            let _ = offline_blood(home, blood, root, ["check", "--frozen"])?
+            let _ = offline_blood(home, blood, root, ["build", "--frozen", "garden.probe", "-o", "$root/probe"])?
+            let _ = offline_blood(home, "$root/probe", root, [])?
+            let manifest = std.sys.Fs.read_text("$root/package.blood")?
+            std.sys.write_text("$root/package.blood", manifest.replace("Package {", "Package {\n    entry: \"garden.probe\""))?
+            let executable = offline_blood(home, cli, root, ["build", "--json"], 0, other)?
+            assert std.json.decode<CliResponse>(executable)?.data.get("binary")? == .Str("tmp/bin/garden")
+            let _ = offline_blood(home, "$root/tmp/bin/garden", root, [])?
+            let _ = offline_blood(home, cli, root, ["blood", "remove", version.clone()], 3)?
+        }
+        let one = "$home/one"
+        let original = std.sys.Fs.read_text("$one/package.blood")?
+        let selected = offline_blood(home, cli, one, ["blood", "default", "0.0.28", "--json"])?
+        assert std.json.decode<CliResponse>(selected)?.data.get("toolchain")?.get("default_version")? == .Str("0.0.28")
+        assert offline_blood(home, "$home/.blood/bin/blood", home, ["--version"])?.contains("0.0.28")
+        assert std.sys.Fs.read_text("$one/package.blood")? == original
+        let _ = offline_blood(home, cli, one, ["blood", "remove", "0.0.28"], 3)?
+        let _ = offline_blood(home, cli, one, ["blood", "default", "0.0.24"])?
+        assert offline_blood(home, "$home/.blood/bin/blood", home, ["--version"])?.contains("0.0.24")
+        let _ = offline_blood(home, cli, one, ["blood", "remove", "0.0.28"], 3, "0.0.28")?
+        let _ = offline_blood(home, cli, "$home/two", ["blood", "pin", "0.0.24"])?
+        let retired = offline_blood(home, cli, one, ["blood", "remove", "0.0.28", "--json"])?
+        let data = std.json.decode<CliResponse>(retired)?.data.get("toolchain")?
+        let .Str(backup) = data.get("backup")? else { fail std.NotFound {} }
+        assert std.sys.Fs.exists("$backup/blood")? && !std.sys.Fs.exists("$tools/v0.0.28")?
+        let _ = offline_blood(home, cli, one, ["blood", "install", "0.0.28", "--offline"], 1)?
+        let _ = offline_blood(home, blood, one, ["check", "--frozen"])?
+        std.sys.Fs.rename(backup, "$tools/v0.0.28")?
+        let restored = offline_blood(home, cli, home, ["blood", "current"], 0, "0.0.28")?
+        assert restored.contains("0.0.28") && restored.contains("BLOOD_TOOLCHAIN")
+    }
+}

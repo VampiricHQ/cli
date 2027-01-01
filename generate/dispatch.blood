@@ -60,19 +60,19 @@ priv fn execute_generation(root: str, available: Vec<Generator>, request: Genera
         reply.body.data.reader_template = selected
         reply
     } catch {
-        SpecError { argument, hint } => spec_error(name, argument, hint),
-        Diagnostic { code, message, path, .. } => plan_reply(name, Plan { errors: [Diagnostic { code, message, path }] }),
+        SpecError { argument, hint } => spec_error(request.name, argument, hint),
+        diagnostic => plan_reply(request.name, Plan { errors: [diagnostic] }),
     }
 }
 
 priv fn generate_in_project(request: GenerationRequest) -> Reply needs { std.sys.Fs } {
     try {
         let _ = component_resource(canonical_generator(request.name), request.args)?
-        let project = locate_project(std.sys.Fs.resolve(".")?)?
+        let project = compatible_project(std.sys.Fs.resolve(".")?)?
         execute_generation(project.root, generators(), request)
     } catch {
         SpecError { argument, hint } => spec_error(request.name, argument, hint),
         std.sys.IoError { .. } => plan_reply(request.name, Plan { errors: [plan_problem(".", "Cannot resolve working directory")] }),
-        Diagnostic { code, message, path, .. } => plan_reply(request.name, Plan { errors: [Diagnostic { code, message, path }] }),
+        diagnostic => plan_reply(request.name, Plan { errors: [diagnostic] }),
     }
 }

@@ -47,13 +47,17 @@ priv fn plugin_info(root: str, slug: str, name: str) -> Reply needs { std.sys.Fs
 
 priv fn execute_plugin(request: PluginRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
     try {
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
-        if !request.invoke { return plugin_info(app.root, request.slug, request.name)? }
+        let cwd = std.sys.Fs.resolve(".")?
+        if !request.invoke { return plugin_info(locate_project(cwd)?.root, request.slug, request.name)? }
+        let app = compatible_project(cwd)?
         let specs = installed_plugins(app.root)?
         for spec in specs {
             if spec.slug != request.slug || spec.command != request.name { continue }
-            let build = build_app(app)?
-            if !build.body.ok { return build }
+            let build = build_app(app, .{}, true)?
+            if !build.body.ok {
+                build.body.command = "plugin"
+                return build
+            }
             let cmd = tool_command(app.root, "${app.root}/${build.body.data.binary}", ["plugin", std.json.encode(spec), spec.command.clone()])
             let report = ToolRunner.run(cmd)?
             let invalid = plan_problem(PLUGIN_REGISTRY, "Recheck the compiled plugin binding and its return type")

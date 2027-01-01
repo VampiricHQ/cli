@@ -119,10 +119,19 @@ priv fn studio_exit(status: std.sys.Exit, mcp: bool) -> Reply {
 }
 
 priv fn run_studio(options: StudioOptions, json: bool) -> Reply
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio,
+            std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let name = "db studio"
     try {
-        let cmd = studio_process(std.sys.Fs.resolve(".")?, options, studio_program()?)?
+        let cwd = std.sys.Fs.resolve(".")?
+        let config = options.clone()
+        if !config.backend && config.database is .None {
+            let root = find_root(cwd, "package.blood")? ?? cwd
+            if active_db_service(root)? is .Some(service) {
+                config.database = .Some(db_address(service.port))
+            }
+        }
+        let cmd = studio_process(cwd, config, studio_program()?)?
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer signals.close()?
         let child = std.sys.spawn_io(cmd, stdin: if options.mcp { .Inherit } else { .Null },

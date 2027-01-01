@@ -1,5 +1,56 @@
 namespace vamp
 
+test "the command inventory covers every registry path and generator" {
+    provide { std.sys.SystemFs } {
+        let guide = std.sys.Fs.read_text("vamp/docs/architecture.md")?
+        for entry in registry() {
+            let name = entry.info.path
+            std.r#test.assert_eq("Add $name to docs/architecture.md", guide.contains("`$name`"), true)
+        }
+    }
+}
+
+test "every registered command has consistent machine readable help" {
+    let entries = registry()
+    for entry in entries {
+        let words = entry.info.path.split(" ")
+        words.push("--help")
+        words.push("--json")
+        let plan = dispatch_with(entries, words)
+        let .Print(reply) = plan.action else { fail std.NotFound {} }
+        assert plan.json && reply.body.ok && reply.body.command == "help"
+        assert reply.body.data.commands == [entry.info.clone()]
+    }
+}
+
+test "help strips application payloads and option values before resolving a command" {
+    let cases: Vec<Vec<str>> = [
+        ["runner", "CountPosts", "private"], ["mail", "preview", "Digest", "weekly", "private"],
+        ["db", "studio", "--database", "private"], ["jobs", "work", "--queue", "private"],
+        ["new", "private"], ["db", "schema", "push", "--file", "private"],
+    ]
+    for args in cases {
+        let words = args.clone()
+        words.push("--help")
+        words.push("--json")
+        let result = immediate(words)
+        assert result.json && result.body.ok && !render(result).contains("private")
+    }
+}
+
+test "unexpected positional values stay out of machine diagnostics" {
+    let cases: Vec<Vec<str>> = [
+        ["db", "schema", "push", "--origin", "http://127.0.0.1:4181", "--project", "2", "fixture-payload"],
+        ["db", "studio", "fixture-payload"], ["db", "migrate", "fixture-payload"], ["jobs", "list", "fixture-payload"],
+    ]
+    for args in cases {
+        let words = args.clone()
+        words.push("--json")
+        let reply = immediate(words)
+        assert reply.json && reply.status is .Usage && !render(reply).contains("fixture-payload")
+    }
+}
+
 test "only implemented commands are advertised in stable order with unique keys" {
     let list = immediate(["commands"]).body.data.commands
     let paths: Vec<str> = []

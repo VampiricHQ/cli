@@ -334,7 +334,7 @@ priv fn check_inverse(app: Project, mut work: Prepared)
         }
     }
     let candidate = locate_project(if member == "." { stage.path() } else { stage.join(member)? })?
-    let checked = adapt_report(candidate, "check", run_blood(candidate, ["check"])?)
+    let checked = adapt_report(candidate, "check", run_blood(candidate, ["check", "--frozen"])?)
     if !checked.body.ok {
         let file = if checked.body.errors.is_empty() { "package.blood" } else { checked.body.errors[0].path.clone() ?? "package.blood" }
         fail plan_problem(file, "The remaining app did not pass blood check. Review references before removal")
@@ -391,7 +391,7 @@ priv fn apply_inverse(app: Project, batch: Batch, work: Prepared)
 
 priv fn execute_destroy(req: DestroyRequest) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, ToolRunner } {
     try {
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let app = compatible_project(std.sys.Fs.resolve(".")?)?
         let batch = registered_batch(app.root, app.name, req)?
         let work = inverse_batch(app.root, batch)?
         if !req.dry_run {

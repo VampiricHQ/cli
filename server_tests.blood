@@ -1,5 +1,33 @@
 namespace vamp
 
+test "dev rechecks the pin and vendored manifests before rebuilding" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let app = compatible_project("/project")?
+        let initial = source_snapshot(app)?
+        for name in ["vamp_web", "vamp_server"] {
+            let dir = "/project/framework/$name"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/package.blood", "Package {\n name: \"$name\"\n version: \"${vamp_web.version()}\"\n}")?
+        }
+        let matching = source_snapshot(app)?
+        assert matching.len() == initial.len() + 2
+        assert development_project(app)?.name == app.name
+        let server = "/project/framework/vamp_server/package.blood"
+        let contents = std.sys.Fs.read_text(server)?
+        std.sys.Fs.remove(server)?
+        assert source_snapshot(app)? != matching
+        assert (try development_project(app)) is .Err(Diagnostic { code: "VAMP_COMPAT_LIBRARY", .. })
+        std.sys.write_text(server, contents)?
+        let manifest = "/project/package.blood"
+        let original = std.sys.Fs.read_text(manifest)?
+        std.sys.write_text(manifest, original.replace(VAMP_BLOOD, "0.0.23"))?
+        assert (try development_project(app)) is .Err(Diagnostic { code: "VAMP_COMPAT_BLOOD", .. })
+        std.sys.write_text(manifest, original.replace("blog", "renamed"))?
+        assert (try development_project(app)) is .Err(Diagnostic { code: "VAMP_DEV_PROJECT", .. })
+    }
+}
+
 test "dev rechecks changed credential declarations before retiring the working command" {
     let patch = std.sys.EnvPatch.new().set("VAMP_SECRET_OLD", "old-sentinel")?
         .set("VAMP_SECRET_NEW", "new-sentinel")?.set("VAMP_SECRET_MISSING", "")?
@@ -158,6 +186,19 @@ test "server and dev dispatch preserve flags, port zero and JSON output" {
     }
     let error = immediate(["server", "--port", "65536", "--json"])
     assert exit_code(error.status) == 2
+}
+
+test "managed database selection is explicit and limited to development" {
+    let plan = dispatch(["--json", "dev", "--with-db", "--port", "0"])
+    let .Server(request) = plan.action else { fail std.NotFound {} }
+    assert plan.json && request.options.with_db && request.options.database is .None
+    assert immediate(["help", "dev"]).body.data.commands[0].usage.contains("--with-db")
+    assert !immediate(["help", "server"]).body.data.commands[0].usage.contains("--with-db")
+    let invalid: Vec<Vec<str>> = [["server", "--with-db"], ["dev", "--with-db", "--database", "tmp/other.hcx"]]
+    for args in invalid {
+        let result = immediate(args)
+        assert result.status is .Usage && result.body.errors[0].code == "VAMP_DEV_DATABASE"
+    }
 }
 
 test "server controls validate before build and dev forwards only requested flags" {

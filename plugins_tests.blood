@@ -63,6 +63,41 @@ test "plugins cannot shadow core commands or read descriptors from paths" {
     }
 }
 
+priv layer ToolRunner.PluginSummary(broken: bool): ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let unexpected = plan_problem("plugin", "Unexpected build or plugin arguments")
+        if cmd.program == "blood" {
+            if cmd.args.len() != 6 || cmd.args[1] != "build" || cmd.args[2] != "blog.main" ||
+               cmd.args[3] != "-o" || cmd.args[5] != "--frozen" { fail unexpected }
+            if broken { return ChildReport { status: 1, stdout: "" } }
+            std.sys.write_text(cmd.args[4], "compiled app") ?? fail unexpected
+            return ChildReport { status: 0, stdout: r#"{"ok":true}"# }
+        }
+        if broken || cmd.program != "/project/tmp/bin/blog" || cmd.args.len() != 3 ||
+           cmd.args[0] != "plugin" || cmd.args[2] != "summary" { fail unexpected }
+        ChildReport { status: 0, stdout: std.json.encode("Reports ready") }
+    }
+}
+
+test "plugin invocation uses the locked app and reports build failures as plugin failures" {
+    provide { std.sys.MemFs, EngineProject, std.sys.Env.Test } {
+        plugins_root()?
+        assert generate_extension("plugin", "Reports").body.ok
+        let request = PluginRequest { slug: "reports", name: "summary", invoke: true }
+        provide { ToolRunner.PluginSummary(true) } {
+            let failed = execute_plugin(request)
+            assert !failed.body.ok && failed.body.command == "plugin"
+            assert failed.body.errors[0].code == "VAMP_TOOL_OUTPUT"
+            assert !std.sys.Fs.exists("/project/tmp/bin/blog")?
+        }
+        provide { ToolRunner.PluginSummary(false) } {
+            let reply = execute_plugin(request)
+            std.r#test.assert_eq(render(reply), reply.body.ok, true)
+            assert reply.body.data.summary == "Reports ready"
+        }
+    }
+}
+
 test "plugin discovery and help are scoped and pure application commands require explicit invocation" {
     provide { std.sys.MemFs } {
         plugins_root()?

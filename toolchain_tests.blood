@@ -111,6 +111,7 @@ test "Web commands use the supported compiler regardless of shell selection and 
         assert test_env.contains("BLOOD_TOOLCHAIN=$VAMP_BLOOD") && test_env.contains("BLOOD_TOOLCHAIN_AUTO=0")
         let app = tool_command("/project", "/project/tmp/bin/server", [])
         assert (app.env ?? []) == ["BLOOD_TOOLCHAIN_AUTO=0"]
+        assert (blood_command("/project", ["--version"], "").env ?? []) == ["BLOOD_TOOLCHAIN_AUTO=0"]
     }
 }
 

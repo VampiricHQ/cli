@@ -1,0 +1,52 @@
+namespace vamp
+
+test "reset requires an explicit test environment and never takes a writer name, remote URL or alternate path" {
+    let invalid: Vec<Vec<str>> = [
+        ["db", "reset"], ["db", "reset", "--environment", "development"], ["db", "reset", "--environment", "production"],
+        ["db", "reset", "--environment", "test", "--db", "archive"],
+        ["db", "reset", "--environment", "test", "--database", "hc://127.0.0.1:4545"],
+        ["db", "reset", "--environment", "test", "--confirm"],
+    ]
+    for words in invalid { assert exit_code(immediate(words).status) == 2 }
+    let help = immediate(["db", "reset", "--help"])
+    assert help.body.ok && help.body.data.commands[0].mutating && help.body.data.commands[0].requires_app
+}
+
+test "reset preview resolves a single disposable target and never builds or creates it" {
+    provide { std.sys.MemFs, EngineProject, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, ToolRunner.NoImages } {
+        component_root()?
+        let .Database(request) = dispatch(["db", "reset", "--environment", "test", "--json"]).action else { fail std.NotFound {} }
+        let preview = execute_database(request)
+        assert preview.body.ok && preview.body.data.database_path == "/project/tmp/test.sqlite3"
+        assert preview.body.next == ["vamp db reset --environment test --confirm '/project/tmp/test.sqlite3'"]
+        for path in ["tmp/test.sqlite3", "/project/tmp/../tmp/test.sqlite3", "hc://127.0.0.1:4343",
+                     "/project/storage/databases/development.sqlite3", "postgres://private"] {
+            request.confirm = .Some(path.clone())
+            let reply = execute_database(request)
+            assert exit_code(reply.status) == 2 && reply.body.errors[0].code == "VAMP_RESET_CONFIRM"
+            assert !render(reply).contains("private")
+        }
+        std.sys.write_text("/project/config/database.blood", "// vamp:database hemocortex\n")?
+        request.confirm = .Some("/project/tmp/test.sqlite3")
+        assert execute_database(request).body.errors[0].code == "VAMP_DATABASE_PROVIDER"
+        assert !std.sys.Fs.exists("/project/tmp")?
+    }
+}
+
+test "reset refuses dangling aliases and SQLite sidecars without opening the original" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let app = locate_project("/project")?
+        let path = "/project/tmp/test.sqlite3"
+        std.sys.Fs.make_dir_all("/project/tmp")?
+        for suffix in ["-wal", "-shm", "-journal"] {
+            std.sys.write_text("$path$suffix", "")?
+            let result: Option<Option<std.sys.Stat>> = try reset_target(app, path)
+            assert result is .None
+            std.sys.Fs.remove("$path$suffix")?
+        }
+        std.sys.Fs.symlink(path, "/project/tmp/development.sqlite3")?
+        let refused: Option<Option<std.sys.Stat>> = try reset_target(app, path)
+        assert refused is .None && !std.sys.Fs.exists(path)?
+    }
+}

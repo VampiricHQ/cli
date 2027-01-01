@@ -10,7 +10,9 @@ priv fn run_child(program: str, root: str, args: [str]) -> str
     let cmd = std.sys.command(program)
     cmd.args = args.to_vec()
     cmd.cwd = root.clone()
-    cmd.timeout_ns = 600_000_000_000
+    // A cold optimized build can take over ten minutes on a shared runner.
+    // Keep version discovery short and leave time for archive verification.
+    cmd.timeout_ns = if args[0] == "build" { 1_200_000_000_000 } else { 30_000_000_000 }
     let result = std.sys.Process.run_status(cmd)?
     if result.status != .Code(0) { fail vamp_distribution.InvalidDistribution {} }
     result.stdout.clone()
@@ -36,8 +38,10 @@ priv fn package_cli(folder: str) -> str
         let source = std.sys.Fs.read_text("$root/$path/package.blood")?
         if source.count("version: \"$tag\"") != 1 { fail vamp_distribution.InvalidDistribution {} }
     }
+    let license = std.sys.Fs.read_text("../LICENSE")?
+    let hemocortex = std.sys.Fs.read_text("hc_schema/LICENSE")?
     let bytes = vamp_distribution.pack(root, tag, std.sys.Fs.read(binary)?, studio.view_of(),
-                                       std.sys.Fs.read_text("../LICENSE")?,
+                                       "$license\n$hemocortex",
                                        std.sys.Fs.read_text("$root/vamp/README.md")?)?
     let checked = vamp_distribution.verify(bytes)?
     let name = "vamp-$tag-linux-x64.tar"

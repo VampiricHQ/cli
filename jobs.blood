@@ -93,10 +93,24 @@ priv fn job_reply(name: str, child: ChildReport) -> Reply {
     success(name, Data { summary, jobs: .Some(report) })
 }
 
+priv fn jobs_command(app: Project, request: JobRequest, binary: str, path: str) -> std.sys.Command
+    needs { std.sys.Env } fails { Diagnostic } {
+    let args: Vec<str> = ["jobs", request.operation.clone(), path.clone(), request.queue.clone(), "${request.id}"]
+    let cmd = tool_command(app.root, "${app.root}/$binary", move args)
+    // Continuous workers run until signalled. The supervisor bounds shutdown.
+    if request.operation == "work" { cmd.timeout_ns = 0 }
+    if request.operation == "work" || request.operation == "once" {
+        let env = cmd.env ?? []
+        forward_app_settings(mut env)?
+        cmd.env = .Some(env)
+    }
+    cmd
+}
+
 priv fn execute_jobs(request: JobRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner, std.sys.Process, std.sys.Signals } {
     let name = request.name
     try {
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let app = compatible_project(std.sys.Fs.resolve(".")?, true)?
         let path = database_target(app, request.db)?
         if !standalone_database(app, path)? && std.sys.Fs.resolve(path)? != path {
             fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct database path without symbolic links." }
@@ -106,8 +120,7 @@ priv fn execute_jobs(request: JobRequest) -> Reply needs { std.sys.Env, std.sys.
             build.body.command = name.clone()
             return build
         }
-        let args: Vec<str> = ["jobs", request.operation.clone(), path, request.queue.clone(), "${request.id}"]
-        let command = tool_command(app.root, "${app.root}/${build.body.data.binary}", move args)
+        let command = jobs_command(app, request, build.body.data.binary, path)?
         if request.operation == "work" { return job_reply(name, supervise_jobs(command)?) }
         job_reply(name, ToolRunner.run(command)?)
     } catch {

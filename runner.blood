@@ -53,6 +53,7 @@ priv fn runner_action(name: str, args: Vec<str>) -> Action {
     if options.environment != "development" && options.environment != "test" { return .Print(invalid) }
     if options.database is .Some(path) && path.contains("://") &&
         (name == "dbconsole" || (try vamp_web.local_database(path)) is .Err(_)) { return .Print(invalid) }
+    if name == "dbconsole" && options.database is .Some(file) && file.ends_with(".pg.json") { return .Print(invalid) }
     if (name == "tasks" && !args.is_empty()) || (name == "dbconsole" && options.environment != "development") {
         return .Print(invalid)
     }
@@ -98,7 +99,18 @@ priv fn task_reply(name: str, environment: str, child: ChildReport) -> Reply {
     success(name, Data { count: result.count, summary, environment: environment.clone() })
 }
 
-priv struct TaskApp { root: str, binary: str, environment: str, path: str }
+priv struct TaskApp { project: Project, binary: str, environment: str, path: str }
+
+priv fn task_database(app: Project, req: RunnerRequest) -> str
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    // Listing signatures does not select a writer, even during a storage move.
+    if req.name == "tasks" { return "" }
+    let path = database_target(app, req.options)?
+    if !standalone_database(app, path, req.name == "dbconsole")? && std.sys.Fs.resolve(path)? != path {
+        fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct database path without symbolic links." }
+    }
+    path
+}
 
 priv fn run_named(app: TaskApp, task: Option<InvocationTask>) -> Reply
     needs { ToolRunner, std.sys.Env } fails { Diagnostic } {
@@ -108,7 +120,7 @@ priv fn run_named(app: TaskApp, task: Option<InvocationTask>) -> Reply
         args = ["runner", call.name.clone(), app.environment.clone(), app.path.clone(), access, call.payload.clone()]
     }
     let name = args[0].clone()
-    let child = ToolRunner.run(tool_command(app.root, app.binary, move args))?
+    let child = ToolRunner.run(tool_command(app.project.root, app.binary, move args))?
     task_reply(name, app.environment, child)
 }
 
@@ -119,11 +131,8 @@ priv fn execute_runner(req: RunnerRequest, json: bool) -> Reply
         return usage_error(name, code: "VAMP_TERMINAL_REQUIRED", message: "This command requires an interactive terminal.", next: "vamp help runner")
     }
     try {
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
-        let path = database_target(app, req.options)?
-        if name != "tasks" && !standalone_database(app, path, name == "dbconsole")? && std.sys.Fs.resolve(path)? != path {
-            fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct database path without symbolic links." }
-        }
+        let app = compatible_project(std.sys.Fs.resolve(".")?)?
+        let path = task_database(app, req)?
         if name == "dbconsole" {
             if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.kind != .File {
                 fail Diagnostic { code: "VAMP_DATABASE_MISSING", message: "Prepare a local database with vamp db prepare." }
@@ -136,7 +145,7 @@ priv fn execute_runner(req: RunnerRequest, json: bool) -> Reply
             return build
         }
         let runtime = TaskApp {
-            root: app.root.clone(), binary: "${app.root}/${build.body.data.binary}",
+            project: app.clone(), binary: "${app.root}/${build.body.data.binary}",
             path, environment: req.options.environment.clone(),
         }
         if name == "console" { return task_console(runtime)? }

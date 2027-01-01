@@ -86,7 +86,7 @@ priv fn read_expansion(app: Project, output: str, index: str, full: bool) -> Exp
 
 priv fn execute_expand(request: ExpandRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
     try {
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let app = compatible_project(std.sys.Fs.resolve(".")?)?
         let output = run_blood(app, ["show", request.symbol.clone(), "--expanded"])?
         if output.status != 0 {
             let failure_data = std.json.decode<std.json.Value>(output.stdout) ?? std.json.Value.Null

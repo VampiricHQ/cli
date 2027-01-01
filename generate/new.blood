@@ -157,19 +157,7 @@ priv fn app_sources(parent: str, request: NewRequest) -> Vec<Proposal>
         else if request.static && request.hemocortex { plain_publication_head(request.app, mut files) }
     }
     if request.tailwind { install_tailwind(mut files)? }
-    let web = std.sys.Fs.resolve(request.local)?
-    let framework = std.path.parent(web) ?? fail plan_problem("--local", "Expected the framework/web package directory")
-    let source_dirs = [web.clone(), std.path.join(framework, "server")]
-    let members = ["web", "server"]
-    for i in 0..2u64 {
-        let member = members[i]
-        let dir = source_dirs[i]
-        if std.sys.Fs.lstat(dir)?.kind != .Dir { fail plan_problem(member, "Check the local package directory") }
-        let manifest = std.path.join(dir, "package.blood")
-        let name = string_field(manifest_text(manifest)?, manifest, "name")?
-        if name != "vamp_$member" { fail plan_problem(member, "Expected the vamp_$member package") }
-        vendor_files(dir, "framework/$name", mut files)?
-    }
+    for source in move runtime_sources(request.local)? { files.push(source) }
     if !request.api && !request.static { install_asset_request(mut files) }
     if direct_server_tls(files)? {
         for i in 0..files.len() {
@@ -192,10 +180,10 @@ priv fn stage_boot(root: str, app: str, files: Vec<Proposal>)
         exclusive(path, file.content)?
         outputs.push(OutputDigest { path: file.path.clone(), key: .None, digest: std.enc.hex_str(std.crypto.sha256(file.content)) })
     }
+    let project = compatible_project(root)?
     let lock_report = ToolRunner.run(tool_command(root, "blood", ["pkg", "lock"]))?
     if lock_report.status != 0 { fail plan_problem(app, "Cannot lock local dependencies with Blood 0.0.24") }
-    let project = locate_project(root)?
-    let checks: Vec<Vec<str>> = [["check"], ["test", "test/boot_tests.blood"]]
+    let checks: Vec<Vec<str>> = [["check", "--frozen"], ["test", "--frozen", "test/boot_tests.blood"]]
     for args in checks {
         let result = adapt_report(project, args[0], run_blood(project, args)?)
         if !result.body.ok { fail result.body.errors[0].clone() }
@@ -257,7 +245,7 @@ priv fn create_app(parent: str, request: NewRequest) -> Reply needs { std.sys.Cl
         Reply { status: .Success, body }
     } catch {
         std.sys.IoError { path, .. } => plan_reply("new", Plan { errors: [plan_problem(path, "Check --local WEB, sibling server package and staging directory")] }),
-        Diagnostic { code, message, path, .. } => plan_reply("new", Plan { errors: [Diagnostic { code, message, path }] }),
+        issue => plan_reply("new", Plan { errors: [issue] }),
     }
 }
 

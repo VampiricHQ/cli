@@ -1,0 +1,71 @@
+namespace vamp_test
+
+@derive(std.Json, Eq)
+priv struct CommandEntry { path: str, usage: str }
+
+@derive(std.Json)
+priv struct CommandIndex { commands: Vec<CommandEntry> }
+
+// Test the executable boundary as well as the registry. An empty PATH and
+// working directory catch unexpected project or tool probes during help.
+priv fn machine_call(cli: str, root: str, args: Vec<str>, status: u8)
+    -> CliResponse needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.args = args.clone()
+    cmd.env = .Some(["PATH=/absent", "CI=1"])
+    cmd.timeout_ns = 10_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq(std.text.join(args, " "), result.status, .Code(status))
+    assert result.stderr.is_empty() && result.stdout.lines().len() == 1 && result.stdout.ends_with("\n")
+    assert !result.stdout.contains("fixture-payload")
+    let reply = std.json.decode<CliResponse>(result.stdout)?
+    assert reply.v == 1 && reply.ok == (status == 0) && reply.errors.is_empty() == reply.ok
+    reply
+}
+
+@timeout(ms: 120_000)
+test "the installed executable documents every command and fails safely without a terminal or project" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("empty")?
+        std.sys.Fs.create_dir(root)?
+        let reply = machine_call(cli, root, ["commands", "--json"], 0)?
+        let registry = std.json.decode<CommandIndex>(std.json.encode(reply.data))?
+        assert !registry.commands.is_empty()
+        for entry in registry.commands {
+            let words: Vec<str> = ["--json"]
+            for part in entry.path.split(" ") { words.push(part.clone()) }
+            words.push("--help")
+            let help = machine_call(cli, root, words, 0)?
+            let page = std.json.decode<CommandIndex>(std.json.encode(help.data))?
+            assert help.command == "help" && page.commands == [entry.clone()]
+        }
+        let invalid: Vec<Vec<str>> = [
+            ["--json", "blood", "pin"], ["blood", "default", "latest", "--json"],
+            ["new", "--json"], ["credentials", "edit", "--json"],
+            ["db", "schema", "push", "--json"], ["db", "schema", "pull", "--json"],
+            ["routes", "--offset", "-1", "--json"],
+            ["deploy", "--dry-run", "--json"], ["--json", "test", "--parallel", "0"],
+        ]
+        for args in invalid { let _ = machine_call(cli, root, args, 2)? }
+        let rejected: Vec<Vec<str>> = [
+            ["cloud", "login", "fixture-payload", "--json"], ["deploy", "fixture-payload", "--json"],
+            ["cloud", "deploy", "--token", "fixture-payload", "--json"],
+        ]
+        for args in rejected {
+            let result = machine_call(cli, root, args, 1)?
+            assert result.errors[0].get("code")? == .Str("VAMP_COMING_SOON")
+        }
+        let payloads: Vec<Vec<str>> = [
+            ["runner", "CountPosts", "fixture-payload", "--help", "--json"],
+            ["mail", "preview", "Digest", "weekly", "fixture-payload", "--help", "--json"],
+            ["db", "studio", "--database", "fixture-payload", "--help", "--json"],
+        ]
+        for args in payloads { let _ = machine_call(cli, root, args, 0)? }
+        assert std.sys.Fs.list(root)?.is_empty()
+    }
+}
