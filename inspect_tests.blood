@@ -128,6 +128,10 @@ test "inspection compiles in a separate development slot without replacing the a
     let app = Project { root: "/site", workspace: "/site", member: ".", name: "garden", entry: "garden.main", pin: "0.0.24" }
     assert build_arguments(app, "/stage/garden", false, false) == ["build", "garden.main", "-o", "/stage/garden"]
     assert build_arguments(app, "/stage/garden", true, false) == ["build", "garden.main", "-o", "/stage/garden", "--frozen"]
+    let local = build_arguments(app, "/stage/garden", false, false, "", true)
+    assert local == ["build", "garden.main", "-o", "/stage/garden", "--dev", "--opt", "0"]
+    assert build_arguments(app, "/stage/garden", true, false, "", true) ==
+        build_arguments(app, "/stage/garden", true, false)
     let inspect = build_arguments(app, "/stage/context", false, true)
     assert inspect.contains("--dev") && inspect.contains("vamp-inspect") && !inspect.contains("--release")
     assert build_leaf(app, true) != build_leaf(app, false)

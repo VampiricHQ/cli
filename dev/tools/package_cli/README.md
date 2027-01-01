@@ -61,6 +61,14 @@ After extracting the archive, run `vamp new sample --yes` with that executable
 in a disposable directory. From `framework/`, verify the lock and runtime
 fingerprints against the unmodified sample.
 
+When testing the development CLI against the last stock publication,
+set `VAMP_TEST_FACTORY_WEB` to that Web release's absolute `framework/web`
+directory and generate the sample with `--local "$VAMP_TEST_FACTORY_WEB"`.
+The adjacent `server` directory must come from the same release.
+This selects the input to the generator test. The expected runtime and
+lock fingerprints stay fixed. For a release candidate use the bundled
+sources and leave this variable unset.
+
 ```sh
 VAMP_TEST_FACTORY_APP=/absolute/path/to/sample \
   blood test --frozen --engine native --show-output vamp/factory_tests.blood

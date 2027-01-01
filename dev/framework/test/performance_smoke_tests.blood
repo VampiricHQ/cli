@@ -1,0 +1,70 @@
+namespace vamp_test
+
+priv const MEASURE_PROGRAM: str = r#"namespace speed
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("private output\n")?
+}
+
+pub fn bench_add(mut b: std.perf.Bencher) -> u64 {
+    let value = 0u64
+    while b.step() {
+        value = 7u64.black_box().wrapping_add(1u64)
+    }
+    value
+}
+"#
+
+@timeout(ms: 1_200_000)
+test "the CLI checks formatting support and compares native benchmark and profile receipts offline" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("project with spaces")?
+        std.sys.Fs.create_dir(root)?
+        let source = "Package { name: \"speed\", version: \"0.1.0\", entry: \"speed.main\", toolchain: \"0.0.24\" }\n"
+        let lock = "Lock {\n  deps: []\n}\n"
+        std.sys.write_text("$root/package.blood", source)?
+        std.sys.write_text("$root/package.lock", lock)?
+        std.sys.write_text("$root/main.blood", MEASURE_PROGRAM)?
+        let fmt = app_invoke(cli, root, ["fmt", "--check", "--json"])?
+        assert fmt.status == .Code(1) && fmt.stderr.is_empty()
+        assert std.json.decode<CliResponse>(fmt.stdout)?.errors[0].get("code")? == .Str("VAMP_PERFORMANCE_UNSUPPORTED")
+        assert !std.sys.Fs.exists("$root/.vamp")?
+        for verb in ["bench", "profile"] {
+            let save = ["--json", verb.clone(), "--save", "before"]
+            let compare = [verb.clone(), "--compare", "before", "--json"]
+            let missing = app_invoke(cli, root, compare)?
+            assert missing.status == .Code(1) && missing.stdout.contains("VAMP_BASELINE_MISSING")
+            let saved = app_invoke(cli, root, save)?
+            std.r#test.assert_eq(saved.stdout, saved.status, .Code(0))
+            assert saved.stderr.is_empty() && !saved.stdout.contains("private") && !saved.stdout.contains(temp.path())
+            let report = std.json.decode<CliResponse>(saved.stdout)?.data.get("performance")?
+            assert report.get("blood")? == .Str("0.0.24") && report.get("mode")? == .Str("save")
+            let path = "$root/.vamp/performance/$verb-0.0.24-before.json"
+            let bytes = std.sys.Fs.read_text(path)?
+            let info = std.sys.Fs.stat(path)?
+            assert !bytes.is_empty() && app_invoke(cli, root, save)?.status == .Code(3)
+            let rerun = app_invoke(cli, root, compare)?
+            let reply = std.json.decode<CliResponse>(rerun.stdout)?
+            // Real performance can regress, even on the same host. A native
+            // regression is distinct from execution or decoding failures.
+            if !reply.ok {
+                std.r#test.assert_eq(rerun.stdout, reply.data.get("child_status")?.as_u64(), .Some(2))
+                assert rerun.status == .Code(1)
+            } else { assert rerun.status == .Code(0) }
+            let result = reply.data.get("performance")?
+            assert result.get("mode")? == .Str("compare") && result.get("baseline")? == .Str("before")
+            let row = result.get("results")?.at(0)?
+            assert row.get("baseline_ns")? == report.get("results")?.at(0)?.get("time_ns")?
+            assert row.get("time_ns")?.as_f64() is .Some && row.get("change_pct")?.as_f64() is .Some
+            assert !rerun.stdout.contains("private") && !rerun.stdout.contains(temp.path()) && rerun.stderr.is_empty()
+            assert std.sys.Fs.read_text(path)? == bytes && std.sys.Fs.stat(path)? == info
+        }
+        assert std.sys.Fs.list("$root/.vamp/performance")?.len() == 2
+        assert std.sys.Fs.read_text("$root/main.blood")? == MEASURE_PROGRAM
+        assert std.sys.Fs.read_text("$root/package.blood")? == source && std.sys.Fs.read_text("$root/package.lock")? == lock
+    }
+}

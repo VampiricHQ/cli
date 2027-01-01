@@ -24,8 +24,16 @@ priv fn safe_label(text: str) -> str {
     text.clone()
 }
 
-priv fn test_issue(name: str, obs: Observation) -> Diagnostic {
+priv fn failed_test(obs: Observation) -> bool {
+    obs.stop == "Failed" || obs.stop == "Timeout"
+}
+
+priv fn test_issue(name: str, obs: Observation, limit_ms: u64 = 0) -> Diagnostic {
     let test_name = safe_label(name)
+    if obs.stop == "Timeout" {
+        let budget = if limit_ms > 0 { " after $limit_ms ms" } else { "" }
+        return Diagnostic { code: "VAMP_TEST_TIMEOUT", message: "Timed out$budget  $test_name", test_name }
+    }
     if request_mismatch(obs.detail) is .Some(report) {
         let code = if report.expected == 422 { "VAMP_VALIDATION" } else { "VAMP_REQUEST_STATUS" }
         return Diagnostic { code, message: report.message(), test_name, request: .Some(report) }
@@ -44,6 +52,10 @@ priv fn safe_token(text: str) -> bool {
 
 /// Reconstruct a command from validated fields. Never copy a child's proposed command.
 priv fn rerun_command(issue: Diagnostic, obs: Observation) -> str {
+    if obs.stop == "Timeout" { return "vamp test --failed" }
+    if !issue.replay.is_empty() && witness_name(issue.replay) == .Some(issue.test_name.clone()) {
+        return "vamp test --replay '${issue.replay}'"
+    }
     if issue.request is .Some(report) && report.path != "/[redacted]" && report.method != "HTTP" {
         return "vamp context --route '${report.method} ${report.path}'"
     }

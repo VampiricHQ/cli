@@ -1,0 +1,96 @@
+namespace vamp
+
+test "explain plan and analyze are explicit standalone read commands with path arguments" {
+    for verb in ["plan", "analyze"] {
+        let help = immediate(["help", "db", "explain", verb.clone()])
+        assert help.body.ok && help.body.data.commands.len() == 1
+        let info = help.body.data.commands[0]
+        assert info.path == "db explain $verb" && !info.requires_app && !info.mutating
+        let request = dispatch(["--json", "db", "explain", verb.clone(), "journal backup", "my read.sql"])
+        let .DbExplain(name, args) = request.action else { fail std.NotFound {} }
+        assert request.json && name == info.path && args == ["explain", verb.clone(), "journal backup", "my read.sql"]
+        assert maintenance_invocation("/operator", args).env == .Some([])
+        let invalid: Vec<Vec<str>> = [
+            [], ["snapshot"], ["", "fixture-private"], ["snapshot", "--sql=fixture-private"],
+            ["snapshot", "query.sql", "fixture-private"],
+        ]
+        for tail in invalid {
+            let words: Vec<str> = ["db", "explain", verb.clone(), "--json"]
+            for word in tail { words.push(word.clone()) }
+            let reply = immediate(words)
+            assert reply.status is .Usage && !render(reply).contains("fixture-private")
+        }
+    }
+}
+
+test "explain permits only redacted metrics, known access labels and a digest in the expected report" {
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let plan = r#"{"sequence":4,"estimate":{"shape":"HASH","access":"prefix","source_rows":2,"candidate_upper_bound":2,"equality_columns":1,"grouped":false,"distinct":false}}"#.replace("HASH", hash)
+    let measured = r#"{"sequence":4,"measured":{"request":1,"shape":"HASH","access":["prefix"],"elapsed_ns":42,"visited":1,"returned":1,"probes":1,"index_steps":3,"peak_stage_bytes":356}}"#.replace("HASH", hash)
+    for (verb, other, value) in [("plan", "analyze", plan), ("analyze", "plan", measured)] {
+        let text = "$value\n"
+        let parsed = explain_report(verb, std.bytes.of_str(text).view_of()) ?? fail std.NotFound {}
+        let reply = success("db explain $verb", Data { explain: .Some(parsed) })
+        assert render(reply) == text && explain_report(other, std.bytes.of_str(text).view_of()) is .None
+        for raw in [text.replace(hash, "SELECT fixture_private"), text.replace("prefix", "private_index"),
+            text.replace("\"access\":", "\"sql\":\"private\",\"access\":"),
+            text.replace("\"sequence\":", "\"rows\":[\"private\"],\"sequence\":"),
+            text.replace("\"sequence\":", "\"sequence\":4,\"sequence\":"), "${text}private\n"] {
+            assert explain_report(verb, std.bytes.of_str(raw).view_of()) is .None
+        }
+    }
+}
+
+test "index trials delegate two source files with no application or environment" {
+    let help = immediate(["help", "db", "explain", "trial"])
+    assert help.body.ok && help.body.data.commands.len() == 1
+    let info = help.body.data.commands[0]
+    assert info.path == "db explain trial" && !info.requires_app && !info.mutating
+    assert info.arguments == ["JOURNAL_BACKUP", "SELECT_FILE", "INDEX_FILE"]
+    let request = dispatch(["db", "explain", "trial", "journal backup", "my read.sql", "new index.sql", "--json"])
+    let .DbExplain(name, args) = request.action else { fail std.NotFound {} }
+    assert request.json && name == info.path
+    assert args == ["explain", "trial", "journal backup", "my read.sql", "new index.sql"]
+    assert maintenance_invocation("/operator", args).env == .Some([])
+    assert maintenance_invocation("/operator", ["explain", "--trial-version"]).env == .Some([])
+    let invalid: Vec<Vec<str>> = [
+        [], ["snapshot"], ["snapshot", "fixture-private"], ["snapshot", "read.sql", ""],
+        ["snapshot", "read.sql", "--index=fixture-private"], ["snapshot", "read.sql", "index.sql", "fixture-private"],
+    ]
+    for tail in invalid {
+        let words: Vec<str> = ["db", "explain", "trial", "--json"]
+        for word in tail { words.push(word.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !render(reply).contains("fixture-private")
+    }
+}
+
+test "index trials require two consistent redacted measurements and bounded index statistics" {
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let before = r#"{"sequence":4,"measured":{"request":1,"shape":"HASH","access":["scan"],"elapsed_ns":42,"visited":2,"returned":1,"probes":0,"index_steps":0,"peak_stage_bytes":356}}"#.replace("HASH", hash)
+    let after = before.replace("scan", "prefix").replace("visited\":2", "visited\":1")
+    let raw = r#"{"before":BEFORE,"after":AFTER,"same_rows":true,"index_columns":1,"index_entries":2,"order_bytes":16,"build_ns":12345}"#
+        .replace("BEFORE", before).replace("AFTER", after)
+    let text = "$raw\n"
+    let parsed = explain_report("trial", std.bytes.of_str(text).view_of()) ?? fail std.NotFound {}
+    let reply = success("db explain trial", Data { explain: .Some(parsed) })
+    assert render(reply) == text && explain_report("analyze", std.bytes.of_str(text).view_of()) is .None
+    let largest = text.replace("columns\":1", "columns\":64").replace("entries\":2", "entries\":4096")
+        .replace("bytes\":16", "bytes\":32768")
+    assert explain_trial(largest) is .Some
+    assert explain_trial(text.replace("entries\":2", "entries\":0").replace("bytes\":16", "bytes\":0")) is .Some
+    for invalid in [raw, "${text}extra\n", text.replace("true", "false"), text.replace("columns\":1", "columns\":0"),
+        text.replace("columns\":1", "columns\":65"), text.replace("bytes\":16", "bytes\":17"),
+        largest.replace("4096", "4097").replace("32768", "32776"),
+        text.replace("12345", "-1"), text.replace("12345", r#"12345,"sql":"fixture-private""#),
+        text.replace("measured", "estimate"), text.replace("scan", "private_index"),
+        text.replace("prefix", "fixture-private"), text.replace(hash, "fixture-private"),
+        text.replace(r#"["scan"]"#, "[]"), text.replace(r#"["prefix"]"#, r#"["prefix","scan"]"#),
+        text.replace("build_ns", "file_path"), text.replace("returned\":1", r#"returned":1,"rows":[7]"#)] {
+        assert explain_trial(invalid) is .None
+    }
+    for invalid in [after.replace("sequence\":4", "sequence\":5"), after.replace("request\":1", "request\":2"),
+        after.replace(hash, hash.replace("a", "b")), after.replace("returned\":1", "returned\":2")] {
+        assert explain_trial(text.replace(after, invalid)) is .None
+    }
+}

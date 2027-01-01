@@ -1,0 +1,136 @@
+namespace vamp_test
+
+priv fn explain_call(base: std.sys.Command, verb: str, status: u8 = 0) -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let cmd = base.clone()
+    cmd.args = ["db", "explain", verb.clone(), "fixture-private snapshot", "fixture-private read.sql"]
+    if verb == "trial" { cmd.args.push("fixture-private index.sql") }
+    cmd.args.push("--json")
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("explain $verb", result.status, .Code(status))
+    assert result.stderr.is_empty() && result.stdout.lines().len() == 1
+    for fragment in ["fixture-private", "private_alias", "public_id", "invoices", "amount_minor", "9007199254740993",
+        "b0a34942", "SELECT public_id", "DELETE", "due_day", "private_due", "CREATE INDEX"] {
+        assert !result.stdout.contains(fragment)
+    }
+    let reply = std.json.decode<CliResponse>(result.stdout)?
+    assert reply.v == 1 && reply.ok == (status == 0)
+    if status == 0 { reply.data.get("explain")? } else { reply.errors[0].clone() }
+}
+
+priv fn invoice_index_trial(base: std.sys.Command, root: str, scan: std.json.Value)
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, std.NotFound, std.Malformed } {
+    let index = "$root/fixture-private index.sql"
+    let ddl = "CREATE INDEX private_due ON invoices(due_day)"
+    std.sys.write_text(index, ddl)?
+    let cmd = base.clone()
+    cmd.args = ["db", "explain", "trial", "fixture-private snapshot", "fixture-private read.sql", "fixture-private index.sql"]
+    let result = std.sys.Process.run_status(cmd)?
+    assert result.status == .Code(0) && result.stderr.is_empty() && result.stdout.lines().len() == 1
+    let report = std.json.Value.parse(result.stdout)?
+    assert "${std.json.encode(report)}\n" == result.stdout && !result.stdout.contains("private")
+    for trial in [report, explain_call(cmd, "trial")?] {
+        assert trial.get("same_rows")? == .Bool(true) && trial.get("build_ns")?.as_u64() is .Some
+        assert trial.get("index_columns")?.as_u64() == .Some(1) && trial.get("index_entries")?.as_u64() == .Some(2)
+        assert trial.get("order_bytes")?.as_u64() == .Some(16)
+        let before = trial.get("before")?
+        let after = trial.get("after")?
+        assert before.get("sequence")? == after.get("sequence")?
+        let first = before.get("measured")?
+        let second = after.get("measured")?
+        assert first.get("shape")? == scan.get("shape")? && first.get("shape")? == second.get("shape")?
+        assert first.get("access")?.at(0)? == .Str("scan") && first.get("visited")?.as_u64() == .Some(2)
+        assert second.get("access")?.at(0)? == .Str("prefix") && second.get("visited")?.as_u64() == .Some(1)
+        assert first.get("returned")?.as_u64() == .Some(1) && second.get("returned")?.as_u64() == .Some(1)
+    }
+    assert std.sys.Fs.read_text(index)? == ddl
+    assert std.sys.Fs.read_text("$root/fixture-private read.sql")? == "SELECT public_id FROM invoices WHERE due_day=21243"
+    for bad in ["CREATE UNIQUE INDEX private_due ON invoices(due_day)", "$ddl WHERE due_day>0",
+        "CREATE INDEX IF NOT EXISTS private_due ON invoices(due_day)",
+        "CREATE INDEX private_due ON invoices(amount_minor,public_id)",
+        "$ddl; DELETE FROM invoices", "CREATE INDEX private_due ON other(due_day)"] {
+        std.sys.write_text(index, bad)?
+        assert explain_call(cmd, "trial", 1)?.get("code")? == .Str("VAMP_EXPLAIN_FAILED")
+    }
+    std.sys.write_text(index, std.text.repeat("x", 16_385))?
+    assert explain_call(cmd, "trial", 2)?.get("code")? == .Str("VAMP_EXPLAIN_INPUT")
+    let unchanged = explain_call(cmd, "analyze")?.get("measured")?
+    assert unchanged.get("access")? == scan.get("access")? && unchanged.get("visited")? == scan.get("visited")?
+}
+
+@timeout(ms: 120_000)
+test "explain separates estimates and measured reads without exposing backup data or changing the journal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_EXPLAIN_EXAMPLE")
+        if selected is .None || client is .None {
+            std.r#test.skip("Select the development explain operator and invoice example")
+        }
+        let helper = selected ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let seed = std.sys.command(client ?? fail std.NotFound {})
+        seed.cwd = root.clone()
+        seed.env = .Some([])
+        seed.timeout_ns = 15_000_000_000
+        seed.args = ["invoices.hcx", "invoice-init"]
+        assert std.sys.Process.run_status(seed)?.status == .Code(0)
+        let operator = std.sys.command(helper)
+        operator.cwd = root.clone()
+        operator.env = .Some([])
+        operator.timeout_ns = 15_000_000_000
+        operator.args = ["backup", "invoices.hcx", "fixture-private snapshot"]
+        assert std.sys.Process.run_status(operator)?.status == .Code(0)
+        let snapshot = "$root/fixture-private snapshot"
+        let journal = std.sys.Fs.read("$snapshot/committed.wal")?
+        let checkpoint = std.sys.Fs.read("$snapshot/checkpoint.bin")?
+        let manifest = std.sys.Fs.read("$snapshot/manifest.json")?
+        let query = "$root/fixture-private read.sql"
+        let indexed = "SELECT public_id AS private_alias FROM invoices WHERE amount_minor = 9007199254740993 /* fixture-private */"
+        std.sys.write_text(query, indexed)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 15_000_000_000
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", "HC_BACKUP_KEY_SECRET=fixture-private",
+            "HC_BACKUP_DEST_PRIVATE=fixture-private", "DATABASE_URL=fixture-private"])
+        operator.args = ["explain", "plan", "fixture-private snapshot", "fixture-private read.sql"]
+        cmd.args = ["db", "explain", "plan", "fixture-private snapshot", "fixture-private read.sql"]
+        let raw = std.sys.Process.run_status(cmd)?
+        assert raw.status == .Code(0) && raw.stderr.is_empty() && raw.stdout == std.sys.Process.run_status(operator)?.stdout
+        let reviewed = explain_call(cmd, "plan")?
+        assert "${std.json.encode(reviewed)}\n" == raw.stdout
+        let estimate = reviewed.get("estimate")?
+        assert estimate.get("access")? == .Str("prefix") && estimate.get("source_rows")?.as_u64() == .Some(2)
+        let trace = explain_call(cmd, "analyze")?.get("measured")?
+        assert trace.get("shape")? == estimate.get("shape")? && trace.get("visited")?.as_u64() == .Some(1)
+        assert trace.get("returned")?.as_u64() == .Some(1) && std.sys.Fs.read_text(query)? == indexed
+        std.sys.write_text(query, "SELECT public_id FROM invoices WHERE due_day=21243")?
+        let scan = explain_call(cmd, "analyze")?.get("measured")?
+        assert scan.get("access")?.at(0)? == .Str("scan") && scan.get("visited")?.as_u64() == .Some(2)
+        invoice_index_trial(cmd, root, scan)?
+        std.sys.write_text(query, "SELECT 1 / 0 FROM invoices")?
+        let _ = explain_call(cmd, "plan")?
+        assert explain_call(cmd, "analyze", 1)?.get("code")? == .Str("VAMP_EXPLAIN_FAILED")
+        for bad in ["DELETE FROM invoices", "SELECT ? FROM invoices", "SELECT 1; SELECT 2",
+            "SELECT 'fixture-private' FROM invoices UNION ALL SELECT 'private'"] {
+            std.sys.write_text(query, bad)?
+            assert explain_call(cmd, "analyze", 1)?.get("code")? == .Str("VAMP_EXPLAIN_FAILED")
+        }
+        std.sys.write_text(query, std.text.repeat("x", 16_385))?
+        assert explain_call(cmd, "plan", 2)?.get("code")? == .Str("VAMP_EXPLAIN_INPUT")
+        let error = std.sys.Process.run_status(cmd)?
+        assert error.status == .Code(2) && error.stdout.is_empty() && !error.stderr.contains("fixture-private")
+        assert std.sys.Fs.read("$snapshot/committed.wal")? == journal
+        assert std.sys.Fs.read("$snapshot/checkpoint.bin")? == checkpoint
+        assert std.sys.Fs.read("$snapshot/manifest.json")? == manifest
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$cli"])
+        assert explain_call(cmd, "plan", 1)?.get("code")? == .Str("VAMP_EXPLAIN_INCOMPATIBLE")
+        assert explain_call(cmd, "trial", 1)?.get("code")? == .Str("VAMP_EXPLAIN_INCOMPATIBLE")
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=fixture-private"])
+        assert explain_call(cmd, "plan", 1)?.get("code")? == .Str("VAMP_EXPLAIN_TOOL")
+    }
+}

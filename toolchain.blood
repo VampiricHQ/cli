@@ -47,6 +47,13 @@ priv fn tool_command(cwd: str, program: str, move args: Vec<str>, compiler: str 
     if program == "blood" && vamp_distribution.valid_version(compiler) {
         env.push("BLOOD_TOOLCHAIN=$compiler")
     }
+    if program == "blood" && std.sys.Env.var("BLOOD_OFFLINE") == .Some("1") {
+        env.push("BLOOD_OFFLINE=1")
+    }
+    // Restore, frozen checks and execution must all consult the same receipts.
+    if program == "blood" && std.sys.Env.var("BLOOD_PKG_CACHE") is .Some(cache) {
+        env.push("BLOOD_PKG_CACHE=$cache")
+    }
     if program == "blood" && std.sys.Env.var("BLOOD_JOBS") is .Some(value) {
         let n = value.parse_u64() ?? 0
         if n > 0 { env.push("BLOOD_JOBS=$n") }
@@ -80,6 +87,8 @@ priv struct TestOptions {
     watch: bool = false
     list: bool = false
     failed: bool = false
+    seed: Option<u64> = .None
+    replay: Option<str> = .None
     test_env: Option<str> = .None
     parallel: Option<u64> = .None
     changed: bool = false
@@ -101,6 +110,7 @@ priv struct DoctorOptions { target: Option<str>, browser: bool = false }
 priv struct ToolRequest {
     name: str
     options: TestOptions
+    selection: Option<WorkspaceTool> = .None
     target: Option<str> = .None
     database: Option<str> = .None
     feed: Option<str> = .None
@@ -108,23 +118,26 @@ priv struct ToolRequest {
     system: bool = false
     browser: bool = false
     lint: bool = false
+    lint_preview: bool = false
 }
 
 priv fn tool_commands() -> Vec<Command> {
     [
         Command { handler: .Tool, info: CommandInfo {
-            path: "ci", usage: "vamp ci [--parallel N] [--system]", description: "Verify the toolchain, frozen dependencies, full checks, tests and build.",
-            arguments: ["[--parallel N]", "[--system]"], requires_app: true, mutating: true, examples: ["vamp ci --parallel 2 --json", "vamp ci --system --json"],
+            path: "ci", usage: "vamp ci [--parallel N] [--system] [--review [--base REV] [--asset-budget BYTES]]",
+            description: "Run the frozen checks, tests and build. Review migration, API, accessibility and asset changes.",
+            arguments: ["[--parallel N]", "[--system]", "[--review]", "[--base REV]", "[--asset-budget BYTES]"],
+            requires_app: true, mutating: true, examples: ["vamp ci --parallel 2 --json", "vamp ci --system --json", "vamp ci --review --base HEAD --asset-budget 200000 --json"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "check", usage: "vamp check [--lint] [--changed [--base REV]] [--limit N] [--verbose]", description: "Check types, ownership and app bindings. Add --lint for static analysis.",
-            arguments: ["[--lint]", "[--changed]", "[--base REV]", "[--limit N]", "[--verbose]"],
+            path: "check", usage: "vamp check [--lint] [--member NAME | [--workspace] [--changed [--base REV]]] [--limit N] [--verbose]", description: "Check types, ownership and app bindings. Add --lint for static analysis.",
+            arguments: ["[--member NAME]", "[--workspace]", "[--lint]", "[--changed]", "[--base REV]", "[--limit N]", "[--verbose]"],
             requires_app: true, examples: ["vamp check --json", "vamp check --lint"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "lint", usage: "vamp lint [--limit N] [--verbose]", description: "Report Blood lint findings.",
-            arguments: ["[--limit N]", "[--verbose]"],
-            requires_app: true, examples: ["vamp lint"],
+            path: "lint", usage: "vamp lint [--fix --dry-run] [--limit N] [--verbose]", description: "Report Blood lint findings or preview fixes without editing sources.",
+            arguments: ["[--fix --dry-run]", "[--limit N]", "[--verbose]"],
+            requires_app: true, examples: ["vamp lint", "vamp lint --fix --dry-run --json"],
         } },
         Command { handler: .Tool, info: CommandInfo {
             path: "doctor", usage: "vamp doctor [--target NAME | --browser]", description: "Check the toolchain or build an isolated probe. Browser checks never launch a browser.",
@@ -136,13 +149,13 @@ priv fn tool_commands() -> Vec<Command> {
             requires_app: true, examples: ["vamp targets --json"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "build", usage: "vamp build [--release [--target linux-x64|linux-arm64]] [--database FILE.hcx|URL | --feed FILE.json] [--limit N] [--verbose]", description: "Export static pages to dist/, build the application or package a release. The static blog starter can read Hemocortex or a local JSON feed.",
-            arguments: ["[--release]", "[--target linux-x64|linux-arm64]", "[--database FILE.hcx|hc://127.0.0.1:PORT]", "[--feed FILE.json]", "[--limit N]", "[--verbose]"],
+            path: "build", usage: "vamp build [--release [--target linux-x64|linux-arm64]] [--database FILE.hcx|URL | --feed FILE.json] [--limit N] [--verbose] | vamp build (--member NAME | --workspace [--changed [--base REV]]) [--wasm-member NAME] [--reuse [--dry-run]]", description: "Export pages, build the application or package a release. Preview local native workspace reuse with --reuse --dry-run.",
+            arguments: ["[--member NAME]", "[--workspace]", "[--changed]", "[--base REV]", "[--wasm-member NAME]", "[--reuse [--dry-run]]", "[--release]", "[--target linux-x64|linux-arm64]", "[--database FILE.hcx|hc://127.0.0.1:PORT]", "[--feed FILE.json]", "[--limit N]", "[--verbose]"],
             requires_app: true, mutating: true, examples: ["vamp build", "vamp build --release --database hc://127.0.0.1:4949", "vamp build --release --feed content/posts.json"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "test", usage: "vamp test [PATH | --changed [--base REV] | --route METHOD_PATH] [-k TEXT [--exact]] [--parallel N] [--list | --watch] [--test-env NAME] [--fail-fast] [--limit N] [--verbose] | vamp test --failed [--test-env NAME]",
-            arguments: ["[PATH]", "[--changed]", "[--base REV]", "[--route METHOD_PATH]", "[-k TEXT]", "[--exact]", "[--parallel N]", "[--list]", "[--watch]", "[--test-env NAME]", "[--fail-fast]", "[--failed]", "[--limit N]", "[--verbose]"],
+            path: "test", usage: "vamp test [PATH | --changed [--base REV] | --route METHOD_PATH] [-k TEXT [--exact]] [--seed N] [--parallel N] [--list | --watch] [--test-env NAME] [--fail-fast] [--limit N] [--verbose] | vamp test --replay TOKEN | vamp test --failed [--test-env NAME] | vamp test (--member NAME | --workspace [--changed [--base REV]]) [--list | --fail-fast] [--parallel N]",
+            arguments: ["[--member NAME]", "[--workspace]", "[PATH]", "[--changed]", "[--base REV]", "[--route METHOD_PATH]", "[-k TEXT]", "[--exact]", "[--parallel N]", "[--list]", "[--watch]", "[--test-env NAME]", "[--fail-fast]", "[--failed]", "[--limit N]", "[--verbose]"],
             description: "Run, watch or list application tests. Use --test-env with one exported VAMP_TEST_ name for an uncached run.", requires_app: true,
             examples: ["vamp test test/posts_tests.blood --watch", "vamp test --test-env VAMP_TEST_BROWSER_BIN test/browser_tests.blood", "vamp test -k draft --fail-fast", "vamp test --failed"],
         } },
@@ -186,9 +199,22 @@ priv fn doctor(app: Project) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunne
 }
 
 @derive(std.Json)
-priv struct Observation { stop: str, detail: str = "", rerun: str = "" }
+priv struct Observation {
+    stop: str
+    detail: str = ""
+    rerun: str = ""
+    seed: Option<u64> = .None
+    original: str = ""
+    reduced: str = ""
+}
 @derive(std.Json)
-priv struct Choice { name: str, observation: Option<Observation> }
+priv struct Choice {
+    name: str
+    observation: Option<Observation>
+    reason: str = ""
+    tape: bool = false
+    limit_ms: Option<u64> = .None
+}
 @derive(std.Json)
 priv struct Refusal { why: str }
 @derive(std.Json)
@@ -225,17 +251,19 @@ priv fn adapt_report(app: Project, name: str, child: ChildReport, options: Repor
         let count = report.picked ?? 0
         report.choices.sort_by { a, b => a.name.cmp(b.name) }
         result.body.data.count = .Some(count)
-        if count == 0 {
-            add_issue(mut errors, Diagnostic { code: "VAMP_NO_TESTS", message: "No matching tests.", hint: .Some("Try vamp test --list") }, "")
-        } else if !report.listing && report.passed == 0 && report.skipped == count {
+        if count > 0 && !report.listing && report.passed == 0 && report.skipped == count {
             add_issue(mut errors, Diagnostic { code: "VAMP_SKIPPED_SUITE", message: "All $count selected tests were skipped. Enable their required providers." }, "")
         } else {
             result.body.data.summary = if report.listing { "$count tests" } else { "${report.passed}/$count tests passed" }
         }
         for choice in report.choices {
             if report.listing { result.body.data.tests.push(safe_label(choice.name)) }
-            if choice.observation is .Some(obs) && obs.stop == "Failed" {
-                let issue = test_issue(choice.name, obs)
+            if choice.observation is .Some(obs) && failed_test(obs) {
+                let issue = test_issue(choice.name, obs, choice.limit_ms ?? 0)
+                if choice.tape && obs.stop == "Failed" {
+                    issue.seed = obs.seed
+                    issue.replay = test_witness(choice.name, obs)
+                }
                 let next = rerun_command(issue, obs)
                 if result.body.next.is_empty() { result.body.next.push(next.clone()) }
                 issue.hint = .Some("Try $next")
@@ -243,7 +271,10 @@ priv fn adapt_report(app: Project, name: str, child: ChildReport, options: Repor
             }
         }
         for refusal in report.refusals {
-            if count > 0 { add_issue(mut errors, compiler_issue(app, refusal.why, options.verbose), refusal.why) }
+            // Blood can reject the project before discovery. Only selection
+            // misses can be collapsed into the empty-suite hint below.
+            if count == 0 && (refusal.why == "no matching tests" || refusal.why == "unknown test target") { continue }
+            add_issue(mut errors, compiler_issue(app, refusal.why, options.verbose), refusal.why)
         }
     } else if name == "check" {
         result.body.data.count = report.defs
@@ -268,6 +299,9 @@ priv fn adapt_report(app: Project, name: str, child: ChildReport, options: Repor
         }
     }
     for message in report.diagnostics { add_issue(mut errors, compiler_issue(app, message, options.verbose), message) }
+    if name == "test" && report.picked == .Some(0) && errors.total == 0 {
+        add_issue(mut errors, Diagnostic { code: "VAMP_NO_TESTS", message: "No matching tests.", hint: .Some("Try vamp test --list") }, "")
+    }
     if errors.total > 0 {
         result.body.data.failed = .Some(errors.total)
         result.body.data.distinct = .Some(errors.seen.len())
@@ -302,6 +336,7 @@ priv fn test_flags(mut args: Vec<str>, opts: TestOptions) {
 }
 
 priv fn test_arguments(app: Project, opts: TestOptions) -> Vec<str> needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic } {
+    if opts.replay is .Some(token) { return replay_arguments(app, token)? }
     let args: Vec<str> = ["test"]
     if opts.path is .Some(path) {
         args.push(target_path(app, path)?)
@@ -309,6 +344,10 @@ priv fn test_arguments(app: Project, opts: TestOptions) -> Vec<str> needs { std.
         args.push(app.member.clone())
     }
     test_flags(mut args, opts)
+    if opts.seed is .Some(seed) {
+        args.push("--seed")
+        args.push("$seed")
+    }
     if opts.failed {
         // Blood rejects --failed with a target. Intersect saved names with this app.
         let saved = run_blood(app, ["test", "--last"])?
@@ -329,19 +368,30 @@ priv fn build_leaf(app: Project, inspect: bool) -> str {
     if inspect { "${app.name}-inspect" } else { app.name.clone() }
 }
 
-priv fn build_arguments(app: Project, path: str, frozen: bool, inspect: bool, slot: str = "vamp-inspect") -> Vec<str> {
+priv fn build_arguments(app: Project, path: str, frozen: bool, inspect: bool, slot: str = "vamp-inspect",
+                        development: bool = false) -> Vec<str> {
     let args: Vec<str> = ["build", app.entry.clone(), "-o", path.clone()]
     if inspect {
         args.push("--dev")
         args.push("--slot")
         args.push(slot.clone())
+    } else if development && !frozen {
+        // Local database tasks, workers and the watcher share the full app
+        // entry. Keep the cold build within the interactive compiler deadline.
+        args.push("--dev")
+        args.push("--opt")
+        args.push("0")
     }
     if frozen { args.push("--frozen") }
     args
 }
 
+priv fn build_local_app(app: Project) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    build_app(app, .{}, false, false, [], true)?
+}
+
 priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = false, inspect: bool = false,
-                  client: [u8] = []) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+                  client: [u8] = [], development: bool = false) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let dir = std.path.join(app.root, "tmp/bin")
     if std.sys.Fs.resolve(dir)? != dir {
         fail Diagnostic { code: "VAMP_BUILD_PATH", message: "Expected a local tmp/bin directory." }
@@ -356,7 +406,7 @@ priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = fal
         let (slot, guard) = context_slot(context_cache()?)?
         defer guard.release()
         compile_app(app, path, options, frozen, true, slot)?
-    } else { compile_app(app, path, options, frozen, false)? }
+    } else { compile_app(app, path, options, frozen, false, "", development)? }
     if result.body.ok {
         if !client.is_empty() {
             let assets = execute_assets_at("build", app.root, client)
@@ -406,7 +456,7 @@ priv fn build_project(app: Project, options: ReportOptions, frozen: bool = false
 }
 
 priv fn compile_app(app: Project, path: str, options: ReportOptions, frozen: bool, inspect: bool,
-                    slot: str = "vamp-inspect") -> Reply
+                    slot: str = "vamp-inspect", development: bool = false) -> Reply
     needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic } {
     let target = app.clone()
     if inspect && app.member == "." && context_source(app.root, "config/inspector.blood") is .Some(entry) &&
@@ -416,7 +466,7 @@ priv fn compile_app(app: Project, path: str, options: ReportOptions, frozen: boo
         if check.status != 0 { return adapt_report(app, "check", check, options) }
         target.entry = "${app.name}.inspector.main"
     }
-    let build_args = build_arguments(target, path, frozen, inspect, slot)
+    let build_args = build_arguments(target, path, frozen, inspect, slot, development)
     let child = run_blood(app, build_args)?
     adapt_report(app, "build", child, options)
 }
@@ -456,6 +506,7 @@ priv fn check_project(app: Project, tool: ToolRequest, options: ReportOptions) -
 
 priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, ToolRunner } {
     try {
+        if tool.selection is .Some(opts) { return execute_workspace_tool(std.sys.Fs.resolve(".")?, tool.name, opts)? }
         let app = tool_project(std.sys.Fs.resolve(".")?)?
         if app.plain && (tool.name == "targets" || tool.target is .Some || tool.options.route is .Some) {
             fail blood_issue("Target probes and route selection require a Web app. Use vamp doctor or vamp test.")
@@ -466,6 +517,7 @@ priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Clock, std.sys.
         if tool.name == "doctor" { return doctor(app) }
         if tool.name == "ci" { return execute_ci(app, tool.options.parallel ?? 2)? }
         let options = ReportOptions { limit: tool.options.limit, verbose: tool.options.verbose }
+        if tool.name == "lint" && tool.lint_preview { return preview_lint(app, options)? }
         if tool.name == "build" {
             return build_project(app, options, false, tool.package_release, tool.target, tool.database, tool.feed)?
         }

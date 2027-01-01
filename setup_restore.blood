@@ -1,0 +1,130 @@
+namespace vamp
+
+@derive(std.Json)
+priv struct SetupFetchReport {
+    command: str
+    ok: bool
+    frozen: bool
+    count: Option<u64> = .None
+    error: str = ""
+}
+
+priv fn setup_lock_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_SETUP_LOCK", message: "Blood could not verify the project lock and manifests.",
+        hint: .Some("Review the manifests and run blood pkg lock with the pinned compiler. Retry vamp setup.") }
+}
+
+priv fn setup_lock_bytes(path: str, digest: str) -> Vec<u8> needs { std.sys.Fs } fails { Diagnostic } {
+    let lock = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304) ?? fail setup_lock_error()
+    if std.enc.hex_str(std.crypto.sha256(lock.view_of())) != digest { fail setup_lock_error() }
+    lock.into_vec()
+}
+
+// Blood sees only the staging directory, so check its external-cache
+// requirement against the original checkout before starting a download.
+priv fn check_setup_cache(root: str) needs { std.sys.Fs, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
+    let cache = std.sys.Env.var("BLOOD_PKG_CACHE") ?? return
+    let invalid = Diagnostic { code: "VAMP_SETUP_CACHE", message: "Invalid Blood package cache.",
+        hint: .Some("Set BLOOD_PKG_CACHE to an absolute directory outside the checkout or unset it.") }
+    if !std.path.is_abs(cache) || cache.split("/").contains("..") || cache.split("/").contains(".") { fail invalid }
+    let path = std.sys.Fs.resolve(cache) ?? fail invalid
+    let checkout = find_root(root, ".git")? ?? root
+    if path == checkout || path.starts_with("$checkout/") { fail invalid }
+}
+
+// Stage only manifests and the lock. Recheck the same inputs after a fetch
+// so a concurrent edit cannot make the CLI report a stale restore as ready.
+priv fn check_setup_inputs(plan: SetupPlan, dir: str = "") needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let .Some(doc) = pin_target(plan.root)? else { fail setup_lock_error() }
+    if doc.version != plan.pin || (std.path.parent(doc.path) ?? "") != plan.root ||
+        setup_manifest_digest(doc, dir)? != plan.manifest_sha256 {
+        fail Diagnostic { code: "VAMP_SETUP_CHANGED", message: "Project manifests changed during setup.",
+            hint: .Some("Review vamp setup --dry-run and retry with the updated checkout.") }
+    }
+    let lock = setup_lock_bytes(plan.lockfile, plan.lock_sha256)?
+    if !dir.is_empty() {
+        let file = if doc.path.ends_with("/workspace.blood") { "workspace.blood" } else { "package.blood" }
+        std.sys.write_text("$dir/$file", doc.source)?
+        std.sys.Fs.write("$dir/package.lock", lock)?
+    }
+}
+
+// Point to the missing record without printing private package names, cache
+// paths or raw compiler output. Unknown report formats get a general hint.
+priv fn setup_missing_line(message: str, lock: str) -> Option<u64> {
+    let detail = (message.split_once("package.lock: ") ?? return .None).after
+    let line = 0u64
+    for row in lock.lines() {
+        line += 1
+        let value = row.trim().strip_prefix("name: ") ?? continue
+        let name = std.json.decode<str>(value) ?? continue
+        if safe_token(name) && (detail.starts_with("official dependency $name is not cached ") ||
+            detail.starts_with("$name (blake3:")) { return .Some(line) }
+    }
+    .None
+}
+
+// A frozen fetch only verifies receipts. Allow an online retry only when
+// Blood says a package is missing, then verify the same lock offline again.
+priv fn setup_packages(plan: SetupPlan, dir: str, frozen: bool) -> bool
+    needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic } {
+    let args: Vec<str> = ["--json", "pkg", "fetch"]
+    if frozen { args.push("--offline"); args.push("--frozen") }
+    let cmd = blood_command(dir, args, plan.pin)
+    cmd.timeout_ns = 600_000_000_000
+    let child = ToolRunner.run(cmd)?
+    let lock = setup_lock_bytes("$dir/package.lock", plan.lock_sha256)?
+    let report = std.json.decode<SetupFetchReport>(child.stdout) ?? fail setup_lock_error()
+    if report.command != "fetch" || report.frozen != frozen { fail setup_lock_error() }
+    if child.status == 0 && report.ok && report.count == .Some(plan.dependencies) { return true }
+    if child.status == 1 && !report.ok && frozen && report.error.ends_with("run blood pkg fetch") {
+        if !plan.offline { return false }
+        fail Diagnostic { code: "VAMP_SETUP_OFFLINE", message: "A locked package is missing or unverified in the offline cache.",
+            path: .Some(plan.lockfile.clone()), line: setup_missing_line(report.error, std.text.from_utf8_lossy(lock)),
+            hint: .Some("Check BLOOD_PKG_CACHE or run vamp setup with network access, then repeat vamp setup --offline.") }
+    }
+    if !frozen {
+        fail Diagnostic { code: "VAMP_SETUP_FETCH", message: "Blood could not fetch the locked packages.",
+            hint: .Some("Check network access and the reviewed dependency revisions. Retry vamp setup.") }
+    }
+    fail setup_lock_error()
+}
+
+priv fn setup_restore(plan: SetupPlan, offline: bool) -> SetupPlan
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if !plan.launcher {
+        fail Diagnostic { code: "VAMP_SETUP_LAUNCHER", message: "Cannot find the Blood launcher on PATH.",
+            hint: .Some("Install Blood from https://github.com/anomalyco/blood and check blood --version.") }
+    }
+    if !vamp_distribution.valid_version(plan.pin) {
+        fail Diagnostic { code: "VAMP_SETUP_PIN", message: "Setup requires an exact compiler pin.",
+            hint: .Some("Choose an installed version with vamp blood pin X.Y.Z.") }
+    }
+    if plan.lock_sha256.is_empty() || plan.lockfile != std.path.join(plan.root, "package.lock") { fail setup_lock_error() }
+    check_setup_cache(plan.root)?
+    let scratch = std.r#test.TempDir.new()?
+    defer scratch.close_quiet()
+    let dir = scratch.path()
+    check_setup_inputs(plan, dir)?
+    let result = plan.clone()
+    result.dry_run = false
+    result.offline = offline || std.sys.Env.var("BLOOD_OFFLINE") == .Some("1")
+    result.actions = []
+    result.downloads = []
+    if plan.compiler != plan.pin {
+        let state = blood_inventory(dir)?
+        let present = state.installed.contains(plan.pin)
+        let request = BloodRequest { name: "blood install", version: plan.pin.clone(), offline: result.offline }
+        let _ = install_blood(dir, request, move state)?
+        if !present { result.actions.push("Installed Blood ${plan.pin}") }
+    }
+    result.compiler = blood_version(dir, plan.pin)?
+    if !setup_packages(result, dir, true)? {
+        let _ = setup_packages(result, dir, false)?
+        if !setup_packages(result, dir, true)? { fail setup_lock_error() }
+        result.actions.push("Fetched locked packages")
+    }
+    check_setup_inputs(plan)?
+    result.restored = true
+    result
+}

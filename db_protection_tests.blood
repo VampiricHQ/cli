@@ -1,0 +1,286 @@
+namespace vamp
+
+test "protection commands are standalone and preserve approvals and paths as distinct arguments" {
+    for verb in ["plan", "apply", "tick", "status", "timeline", "replicate", "drill", "cancel", "cleanup"] {
+        let help = immediate(["help", "db", "protection", verb.clone()])
+        assert help.body.ok && help.body.data.commands.len() == 1
+        let info = help.body.data.commands[0]
+        assert info.path == "db protection $verb" && !info.requires_app
+        assert info.mutating == (verb != "plan" && verb != "status" && verb != "timeline")
+        let arguments = Vec.new<str>()
+        if verb == "plan" || verb == "apply" {
+            arguments.push("protection.json")
+            arguments.push("recorded history")
+            arguments.push("trusted status.json")
+        }
+        arguments.push("private state")
+        if verb == "apply" { arguments.push("exact-approval") }
+        if verb == "timeline" { arguments.push("1798783516681001163") }
+        if verb == "replicate" { arguments.push("standby-2"); arguments.push("private receipts") }
+        if verb == "drill" { arguments.push("3600"); arguments.push("600") }
+        if verb == "cleanup" { arguments.push("0123456789abcdef0123456789abcdef") }
+        let words: Vec<str> = ["db", "protection", verb.clone(), "--json"]
+        let expected: Vec<str> = ["protection", verb.clone()]
+        for argument in arguments { words.push(argument.clone()); expected.push(argument.clone()) }
+        let action = dispatch(words)
+        let .DbProtection(name, actual) = action.action else { fail std.NotFound {} }
+        assert action.json && name == info.path && actual == expected
+        let empty = immediate(["db", "protection", verb.clone(), "--json"])
+        assert empty.status is .Usage && empty.body.command == name
+        let invalid = immediate(["db", "protection", verb.clone(), "--key=fixture-private", "--json"])
+        assert invalid.status is .Usage && !render(invalid).contains("fixture-private")
+    }
+}
+
+test "protection selects only the required alias classes and no probes transmit the environment" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HC_BACKUP_DEST_OFFSITE", "/private/vault")
+        std.sys.Env.Test.set("HC_BACKUP_KEY_BACKUP_KEY", "/private/key")
+        std.sys.Env.Test.set("HC_BACKUP_ORIGINALS_MEDIA", "/private/originals")
+        std.sys.Env.Test.set("HC_BACKUP_RECEIPTS_RECOVERY", "/private/receipts")
+        std.sys.Env.Test.set("HC_BACKUP_UNRELATED", "fixture-private")
+        std.sys.Env.Test.set("DATABASE_URL", "fixture-private")
+        let probe = maintenance_invocation("/operator", ["protection", "--version"])
+        assert probe.env == .Some([])
+        let standard = db_backup_process("/operator", ["history", "inspect", "state", "id"])
+        let ordinary = standard.env ?? fail std.NotFound {}
+        assert ordinary.len() == 2 && !std.json.encode(ordinary).contains("ORIGINALS")
+        for verb in ["plan", "apply", "tick"] {
+            let protection = protection_command("/operator", ["protection", verb.clone(), "state"])
+            let allowed = protection.env ?? fail std.NotFound {}
+            assert allowed.len() == 4 && allowed.contains("HC_BACKUP_ORIGINALS_MEDIA=/private/originals")
+            assert allowed.contains("HC_BACKUP_RECEIPTS_RECOVERY=/private/receipts")
+            assert !std.json.encode(allowed).contains("fixture-private")
+        }
+        let drill = protection_command("/operator", ["protection", "drill", "state", "60", "600"])
+        assert drill.env == standard.env
+        let cleanup = protection_command("/operator", ["protection", "cleanup", "state", "0123456789abcdef0123456789abcdef"])
+        let cleaning = cleanup.env ?? fail std.NotFound {}
+        assert cleaning.len() == 3 && cleaning.contains("HC_BACKUP_RECEIPTS_RECOVERY=/private/receipts")
+        assert !std.json.encode(cleaning).contains("ORIGINALS")
+        let timeline = protection_command("/operator", ["protection", "timeline", "state", "latest"])
+        assert timeline.env == standard.env
+        std.sys.Env.Test.set("HC_BACKUP_DEST_STANDBY_2", "/private/standby")
+        let replica = protection_command("/operator", ["protection", "replicate", "state", "standby-2", "receipts"])
+        let aliases = replica.env ?? fail std.NotFound {}
+        assert aliases.len() == 4 && aliases.contains("HC_BACKUP_DEST_STANDBY_2=/private/standby")
+        assert aliases.contains("HC_BACKUP_ORIGINALS_MEDIA=/private/originals")
+        for alias in ordinary { assert aliases.contains(alias) }
+        assert maintenance_invocation("/operator", ["protection", "--replica-version"]).env == .Some([])
+        assert maintenance_invocation("/operator", ["protection", "--timeline-version"]).env == .Some([])
+        assert maintenance_invocation("/operator", ["protection", "--cleanup-version"]).env == .Some([])
+        assert maintenance_invocation("/operator", ["policy", "--cleanup-version"]).env == .Some([])
+        assert maintenance_invocation("/operator", ["protection", "--drill-version"]).env == .Some([])
+        assert protection_command("/operator", ["protection", "status", "state"]).env == .Some([])
+    }
+}
+
+test "a replica policy requires paired aliases, reviewed storage identities and explicit successful or pending status" {
+    let hash = std.text.repeat("a", 64)
+    let paired = r#","replicaDestination":"standby-2","replicaReceipts":"private-receipts""#
+    let policy = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":300,"retainCopies":1PAIR}"#
+        .replace("PAIR", paired)
+    let ids = r#""replica_vault_id":"HASH","replica_receipts_id":"HASH","#.replace("HASH", hash)
+    let plan = r#"{"status":"review","policy":POLICY,"database":"HASH","lineage":"HASH","sequence":7,
+        "destination_id":"HASH",IDS"archive_bytes":64,"oldest_ns":10,"newest_ns":20,
+        "expires_after_export":[],"approval":"HASH"}"#.replace("HASH", hash).replace("IDS", ids).replace("POLICY", policy)
+    let review = ["protection", "plan", "schedule", "archive", "status", "state"]
+    let apply = ["protection", "apply", "schedule", "archive", "status", "state", hash.clone()]
+    assert protection_result(review, std.json.Value.parse(plan)?)
+    assert protection_result(review, std.json.Value.parse(plan.replace("private-receipts", "standby-2"))?)
+    assert protection_result(apply, std.json.Value.parse(plan.replace("review", "applied"))?)
+    for bad in [plan.replace(paired, ""), plan.replace(ids, ""), plan.replace("standby-2", "offsite"),
+        plan.replace("standby-2", ""), plan.replace("private-receipts", ""), plan.replace("private-receipts", "a_b"),
+        plan.replace(r#""standby-2""#, "null"), plan.replace(r#""private-receipts""#, "null"),
+        plan.replace(r#","replicaDestination":"standby-2""#, ""), plan.replace(r#","replicaReceipts":"private-receipts""#, ""),
+        plan.replace(r#""replica_vault_id":""#, r#""replica_vault_id":"BAD"#),
+        plan.replace(r#""replica_receipts_id":""#, r#""replica_receipts_id":"BAD"#)] {
+        assert !protection_result(review, std.json.Value.parse(bad)?)
+        assert !protection_result(apply, std.json.Value.parse(bad.replace("review", "applied"))?)
+    }
+    let status = ["protection", "status", "state"]
+    let state = r#"{"status":"active","policy":POLICY,"next_run":60,"missed":0,"overdue":false,"last_attempt":0,
+        "last_result":"","last_verified":0,"duration_ms":0,"pending":"","last_unclaimed":"","copies":[],"retiring":[]}"#
+        .replace("POLICY", policy)
+    let pending = state.replace(r#""next_run""#, r#""replica_pending":true,"next_run""#)
+    let verified = state.replace(r#""next_run""#, r#""last_replica":"HASH","next_run""#).replace("HASH", hash)
+    for valid in [state.clone(), pending.clone(), verified.clone()] {
+        assert protection_result(status, std.json.Value.parse(valid)?)
+    }
+    for bad in [pending.replace("true", "false"), pending.replace("true", "null"), pending.replace(paired, ""),
+        verified.replace(paired, ""), verified.replace(hash, ""), verified.replace(hash, hash.upper()),
+        state.replace("standby-2", "offsite")] {
+        assert !protection_result(status, std.json.Value.parse(bad)?)
+    }
+}
+
+test "protection replication binds the alias and generation to a complete latest timeline" {
+    for bad in ["", "1standby", "UPPER", "stand_by", "foo=fixture-private", "/fixture-private", "a b", std.text.repeat("a", 49)] {
+        let result = immediate(["db", "protection", "replicate", "primary", bad.clone(), "receipts", "--json"])
+        assert result.status is .Usage && !render(result).contains("fixture-private")
+    }
+    assert immediate(["db", "protection", "replicate", "state", "secondary"]).status is .Usage
+    assert immediate(["db", "protection", "replicate", "state", "secondary", "receipts", "extra"]).status is .Usage
+    let args = ["protection", "replicate", "primary", "standby-2", "private receipts"]
+    let hash = std.text.repeat("a", 64)
+    let generation = std.text.repeat("b", 64)
+    let raw = r#"{"status":"verified","generation":"GEN","destination":"standby-2","uploaded":3,"reused":1,"uploaded_bytes":6000,
+        "timeline":{"id":"0123456789abcdef0123456789abcdef","plan":{"database":"HASH","lineage":"HASH",
+        "journal":1,"oldest_ns":10,"newest_ns":50,"target_ns":50,"selected_ns":50,"sequence":4,"journal_bytes":50,"segments":1},
+        "originals":true,"windows":2,"copies":2,"oldest_ns":0,"through_ns":50,"retained_seconds":0,"target_met":false,"bytes":9000}}"#
+        .replace("GEN", generation).replace("HASH", hash)
+    assert protection_result(args, std.json.Value.parse(raw)?)
+    let plain = raw.replace("originals\":true", "originals\":false").replace("uploaded\":3", "uploaded\":1")
+    assert protection_result(args, std.json.Value.parse(plain)?)
+    let reused = raw.replace("uploaded\":3", "uploaded\":0").replace("reused\":1", "reused\":4")
+    assert protection_result(args, std.json.Value.parse(reused.replace("6000", "0"))?)
+    for bad in [reused, raw.replace(generation, ""), raw.replace(generation, generation.upper()),
+        raw.replace(generation, std.text.repeat("b", 63)), raw.replace(generation, "fixture-private/file"),
+        raw.replace("standby-2", "other"), raw.replace(hash, "fixture-private/path"), raw.replace("verified", "pending"),
+        raw.replace("reused\":1", "reused\":0"), raw.replace("6000", "9001"), raw.replace("6000", "0"),
+        raw.replace("uploaded\":3", "uploaded\":18446744073709551615"), raw.replace("windows\":2", "windows\":3"),
+        raw.replace("through_ns\":50", "through_ns\":51"), raw.replace("target_met\":false", "target_met\":true"),
+        raw.replace(r#""timeline":"#, r#""file":"fixture-private","timeline":"#)] {
+        assert !protection_result(args, std.json.Value.parse(bad)?)
+    }
+}
+
+test "protection accepts optional originals metadata and rejects unexpected fields or a different approval" {
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let raw = r#"{"status":"applied","policy":{"version":1,"destination":"offsite","keyRef":"backup-key",
+        "intervalSeconds":60,"retainCopies":1,"originals":"media"},"originals_id":"HASH","database":"HASH",
+        "lineage":"HASH","sequence":4,"destination_id":"HASH","archive_bytes":4200,"oldest_ns":1798783516681001163,
+        "newest_ns":1798783516681001164,"projects":[7,8],"expires_after_export":[],"expires_bytes":2305,
+        "approval":"HASH"}"#.replace("HASH", digest)
+    let expected = ["protection", "apply", "file", "archive", "status", "state", digest.clone()]
+    assert protection_result(expected, std.json.Value.parse(raw)?)
+    let plan = std.json.decode<ProtectionReview>(raw)?
+    assert plan.projects == [7, 8] && plan.expires_bytes == .Some(2305)
+    let older = raw.replace("\"projects\":[7,8],", "").replace("\"expires_bytes\":2305,", "")
+    assert protection_result(expected, std.json.Value.parse(older)?)
+    let timed = raw.replace(r#""retainCopies":1"#, r#""retainCopies":1,"retainSeconds":604800"#)
+        .replace(r#""sequence":4"#, r#""previous_lineage":"PREV","sequence":4"#)
+        .replace("PREV", digest.replace("a", "b"))
+    assert protection_result(expected, std.json.Value.parse(timed)?)
+    for scope in [r#""current_window_only""#, r#""""#, "null"] {
+        let extra = timed.replace(r#""sequence":4"#, r#""expiry_scope":SCOPE,"sequence":4"#).replace("SCOPE", scope)
+        assert !protection_result(expected, std.json.Value.parse(extra)?)
+        assert !protection_result(["protection", "plan"], std.json.Value.parse(extra.replace("applied", "review"))?)
+    }
+    for duration in ["60", "31536000"] {
+        assert protection_result(expected, std.json.Value.parse(timed.replace("604800", duration))?)
+    }
+    for bad in [timed.replace("604800", "59"), timed.replace("604800", "31536001"),
+        timed.replace(digest.replace("a", "b"), "invalid"), timed.replace(digest.replace("a", "b"), "")] {
+        assert !protection_result(expected, std.json.Value.parse(bad)?)
+    }
+    let stale = ["protection", "apply", "file", "archive", "status", "state", digest.replace("a", "b")]
+    assert !protection_result(stale, std.json.Value.parse(raw)?)
+    assert !protection_result(expected, std.json.Value.parse(raw.replace("originals_id", "key_path"))?)
+    let report = r#"{"format":1,"id":"1234567890abcdef1234567890abcdef","destination":"offsite","key_ref":"backup-key",
+        "digest":"HASH","bytes":321,"object_count":2,"object_bytes":313,"object_digest":"HASH","checks":["sql_reopen"],
+        "status":{"database":"HASH","lineage":"HASH","receipt":{"sequence":4,"utc_ns":1798783516681001164,"digest":"HASH"},
+        "points":5,"bytes":4200,"gap":""}}"#.replace("HASH", digest)
+    let copy = std.json.decode<HistoryExport>(report)?
+    assert copy.object_count == .Some(2) && copy.object_bytes == .Some(313) && copy.object_digest == digest
+}
+
+test "numbered window following requires a time target, valid current number and both reviewed parent identities" {
+    let id = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+    let policy = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":60,
+        "retainCopies":2,"retainSeconds":604800,"followWindows":64}"#
+    let plan = r#"{"status":"review","policy":POLICY,"database":"ID","lineage":"ID","sequence":4,
+        "destination_id":"ID","current_window":1,"archive_parent_id":"ID","status_parent_id":"ID",
+        "expiry_scope":"current_window_only",
+        "archive_bytes":1234,"oldest_ns":30,"newest_ns":40,"expires_after_export":[],"approval":"ID"}"#
+        .replace("POLICY", policy).replace("ID", id)
+    let args = ["protection", "plan", "policy", "archive/1", "status/1.json", "state"]
+    assert protection_result(args, std.json.Value.parse(plan)?)
+    let apply = ["protection", "apply", "policy", "archive/1", "status/1.json", "state", id.clone()]
+    assert protection_result(apply, std.json.Value.parse(plan.replace("review", "applied"))?)
+    let state = r#"{"status":"active","policy":POLICY,"current_window":64,"next_run":50,"missed":0,
+        "overdue":false,"last_attempt":30,"last_result":"verified","last_verified":30,
+        "duration_ms":15,"pending":"","last_unclaimed":"","copies":[],"retiring":[]}"#.replace("POLICY", policy)
+    let status = ["protection", "status", "state"]
+    assert protection_result(status, std.json.Value.parse(state)?)
+    assert protection_result(status, std.json.Value.parse(state.replace("64", "2"))?)
+    for invalid in [state.replace("64", "1"), state.replace("64", "65"),
+        state.replace(r#""current_window":64"#, r#""current_window":0"#),
+        state.replace(r#""followWindows":64"#, r#""followWindows":63"#),
+        state.replace(r#""current_window":64,"#, ""), state.replace(r#""retainSeconds":604800,"#, "")] {
+        assert !protection_result(status, std.json.Value.parse(invalid)?)
+    }
+    for invalid in [plan.replace(r#""archive_parent_id":""#, r#""archive_parent_id":"BAD"#),
+        plan.replace(r#""status_parent_id":""#, r#""status_parent_id":"BAD"#),
+        plan.replace(r#""expiry_scope":"current_window_only","#, ""),
+        plan.replace("current_window_only", "all_windows"), plan.replace("current_window_only", ""),
+        plan.replace(r#""retainSeconds":604800,"#, ""), plan.replace(r#""current_window":1,"#, ""),
+        plan.replace(r#","followWindows":64"#, "")] {
+        assert !protection_result(args, std.json.Value.parse(invalid)?)
+        assert !protection_result(apply, std.json.Value.parse(invalid.replace("review", "applied"))?)
+    }
+}
+
+test "protection timeline binds coverage, selected time, clock bounds and exact nanosecond target" {
+    for bad in ["-1", "01", "+2", "1.0", "1e18", "9223372036854775808", "fixture-private"] {
+        let plan = immediate(["db", "protection", "timeline", "state", bad.clone(), "--json"])
+        assert plan.status is .Usage && !render(plan).contains("fixture-private")
+    }
+    for at in ["0", "latest", "9223372036854775807"] {
+        let plan = dispatch(["db", "protection", "timeline", "state", at.clone()])
+        let .DbProtection(_, argv) = plan.action else { fail std.NotFound {} }
+        assert argv == ["protection", "timeline", "state", at.clone()]
+    }
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let args = ["protection", "timeline", "state", "latest"]
+    let raw = r#"{"id":"0123456789abcdef0123456789abcdef","plan":{"database":"HASH","lineage":"HASH",
+        "journal":1,"oldest_ns":1700000040000000001,"newest_ns":1700000060000000001,"target_ns":1700000060000000001,
+        "selected_ns":1700000060000000001,"sequence":7,"journal_bytes":500,"segments":2},"originals":true,
+        "windows":2,"copies":3,"oldest_ns":1700000000000000001,"through_ns":1700000060000000001,
+        "retained_seconds":60,"target_met":true,"bytes":9000}"#.replace("HASH", digest)
+    assert protection_result(args, std.json.Value.parse(raw)?)
+    let missed = raw.replace("1700000000000000001", "1700000000000000002")
+    assert !protection_result(args, std.json.Value.parse(missed)?)
+    assert protection_result(args, std.json.Value.parse(missed.replace(r#""target_met":true"#, r#""target_met":false"#))?)
+    let untimed = raw.replace("seconds\":60", "seconds\":0")
+    assert !protection_result(args, std.json.Value.parse(untimed)?)
+    assert protection_result(args, std.json.Value.parse(untimed.replace(r#""target_met":true"#, r#""target_met":false"#))?)
+    for bad in [raw.replace("windows\":2", "windows\":0"), raw.replace("copies\":3", "copies\":1"),
+        raw.replace("copies\":3", "copies\":65"), raw.replace("seconds\":60", "seconds\":31536001"),
+        raw.replace("seconds\":60", "seconds\":-1"), raw.replace("9000", "0"), raw.replace("abcdef", "ABCDEF"),
+        raw.replace("1700000040000000001", "1699999999999999999"),
+        raw.replace(r#""through_ns":1700000060000000001"#, r#""through_ns":1700000060000000002"#),
+        raw.replace(r#""selected_ns":1700000060000000001"#, r#""selected_ns":1700000000000000001"#),
+        raw.replace("9000}", r#"9000,"private_path":"fixture-private"}"#)] {
+        assert !protection_result(args, std.json.Value.parse(bad)?)
+    }
+    args[3] = "1700000060000000001"
+    assert protection_result(args, std.json.Value.parse(raw)?)
+    args[3] = "1700000060000000000"
+    assert !protection_result(args, std.json.Value.parse(raw)?)
+}
+
+test "protection drill bounds whole seconds and verifies both requested goals and the public report" {
+    for bad in ["0", "-1", "01", "0.5", "+2", "31536001", "999999999999999999999", "fixture-private"] {
+        let first = immediate(["db", "protection", "drill", "state", bad.clone(), "600", "--json"])
+        let second = immediate(["db", "protection", "drill", "state", "3600", bad.clone()])
+        assert first.status is .Usage && second.status is .Usage
+        assert !render(first).contains("fixture-private") && !render(second).contains("fixture-private")
+    }
+    let valid = dispatch(["db", "protection", "drill", "state", "1", "31536000"])
+    assert valid.action is .DbProtection(_, _)
+    let args = ["protection", "drill", "state", "3600", "600"]
+    let report = r#"{"version":1,"id":"0123456789abcdef0123456789abcdef","sampled_ns":1798783516681001165,
+        "protected_ns":1798783516681001164,"sequence":7,"bytes":8192,"original_bytes":0,
+        "checks":["sql_reopen","show_columns"],"observed":null,"duration_ns":601000000000,
+        "lag_goal_seconds":3600,"restore_goal_seconds":600,"recorded_lag":"unmeasured","restore_time":"missed"}"#
+    assert protection_result(args, std.json.Value.parse(report)?)
+    let seen = report.replace("null", r#"{"latest_sequence":7,"latest_ns":1798783516681001164,"first_pending_ns":null}"#)
+        .replace("unmeasured", "within_goal")
+    assert protection_result(args, std.json.Value.parse(seen)?)
+    for bad in [report.replace("show_columns", "other"), report.replace("3600", "3601"),
+        report.replace("600,", "599,"), report.replace("unmeasured", "within_goal"),
+        report.replace("restore_time", "secret_path"), seen.replace("latest_ns", "private")] {
+        assert !protection_result(args, std.json.Value.parse(bad)?)
+    }
+}

@@ -1,8 +1,9 @@
 namespace vamp
 
 test "Cloud previews never claim success or echo arguments" {
-    for words in [["cloud", "login", "private"], ["deploy", "--preview", "private"], ["cloud", "logs", "private"]] {
-        let reply = immediate(words.to_vec())
+    let cases: Vec<Vec<str>> = [["cloud", "promote", "private"], ["deploy", "--preview", "private"], ["cloud", "domains", "add", "private"]]
+    for words in cases {
+        let reply = immediate(words)
         assert !reply.body.ok && exit_code(reply.status) == 1
         assert reply.body.errors[0].code == "VAMP_COMING_SOON"
         assert !render(reply).contains("private")

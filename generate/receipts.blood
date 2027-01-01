@@ -1,6 +1,7 @@
 namespace vamp
 
 priv struct Batch {
+    feature: Option<FeatureChoice> = .None
     reader_seo: bool = false
     reader_template: Option<TemplateUse> = .None
     name: str
@@ -24,6 +25,7 @@ priv struct OutputDigest {
 
 @derive(std.Json, Eq)
 priv struct Receipt {
+    @std.Json(omit_empty) feature: Option<FeatureChoice> = .None
     @std.Json(omit_empty) reader_seo: Option<bool> = .None
     @std.Json(omit_empty) reader_template: Option<TemplateUse> = .None
     version: u64 = 1
@@ -122,7 +124,7 @@ priv fn receipt_for(batch: Batch) -> Receipt {
     if batch.name == "generate scaffold" && !batch.proposals.any({ p =>
         p.path == batch.resource.names.view && p.content.contains("let binding = editor_behavior(")
     }) { template = 13 }
-    Receipt { template, reader_seo: if batch.reader_seo { .Some(true) } else { .None },
+    Receipt { template, feature: batch.feature.clone(), reader_seo: if batch.reader_seo { .Some(true) } else { .None },
               generator: batch.name.clone(), model: batch.resource.names.record.clone(),
               plural: batch.resource.names.plural.clone(), fields: normalized_fields(batch.resource),
               migration: batch.migration, outputs, reader_template: batch.reader_template.clone() }
@@ -162,7 +164,7 @@ priv fn verify_owned(file: str, proposal: Proposal, allow_output: bool = false) 
     }
 }
 
-priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
+priv fn prepare(root: str, batch: Batch, undo: bool = false) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
     let receipt = receipt_path(batch.name, batch.resource)?
     let expected = receipt_for(batch)
     let proposals = batch.proposals.clone()
@@ -170,11 +172,18 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     let paths = proposal_paths(proposals)
     let observed = paths.clone()
     if batch.reader_template is .Some { observed.push(READER_OVERRIDE.clone()) }
-    if batch.name == "generate scaffold" || batch.name == "generate view" {
+    let scaffold = batch.name == "generate scaffold" ||
+        (batch.feature is .Some(choice) && choice.recipe.generators.contains("scaffold"))
+    if scaffold || batch.name == "generate view" {
         observed.push(READER_SEO.clone())
         observed.push(READER_LAYOUT.clone())
     }
     let shared: Vec<Proposal> = []
+    if batch.feature is .Some(choice) {
+        if !undo { observed.push(feature_path(choice.name)?) }
+        if scaffold { observed.push("config/api_only.blood") }
+        if uses_queue(choice) && !installs_queue(expected) { shared = shared_queue(root, QUEUE_MIGRATION)? }
+    }
     if batch.name == "generate variants" {
         shared = shared_queue(root, STORAGE_MIGRATION) ?? fail plan_problem("database/changes", "Run vamp generate storage first")
         for item in move shared_queue(root, QUEUE_MIGRATION)? { shared.push(item) }
@@ -208,10 +217,11 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     for item in shared { observed.push(item.path.clone()) }
     if batch.name.contains("/") { observed.push(PLUGIN_REGISTRY.clone()) }
     if batch.name == "generate field" { observed.push(batch.resource.names.model.clone()) }
-    if batch.name == "generate scaffold" { observed.push(BEHAVIOR_CONFIG.clone()) }
+    if scaffold { observed.push(BEHAVIOR_CONFIG.clone()) }
     if batch.resource.behavior is .Some(target) {
         observed.push("config/api_only.blood")
         observed.push(".vamp/generators/scaffold-${target.owner.singular}.json")
+        observed.push(".vamp/generators/feature-${target.owner.singular}.json")
         observed.push(target.owner.model.clone())
         observed.push(target.owner.view.clone())
     }
@@ -223,13 +233,14 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     if batch.name == "generate stream" {
         let names = batch.resource.names
         observed.push(receipt_path("generate scaffold", batch.resource)?)
+        observed.push(receipt_path("generate feature", batch.resource)?)
         observed.push(names.model.clone())
         observed.push(names.controller.clone())
         observed.push(names.view.clone())
         observed.push("config/routes/${names.plural}.blood")
     }
     if batch.resource.json_output || batch.name == "generate client" || batch.name == "generate mobile" ||
-       batch.name == "generate scaffold" || batch.name == "generate view" {
+       scaffold || batch.name == "generate view" {
         observed.push("shared/public.blood")
         observed.push("shared/package.blood")
         observed.push("package.blood")
@@ -264,7 +275,15 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
         }
     }
     let state = snapshot(root, observed)?
-    if (batch.resource.json_output || batch.name == "generate engine" || batch.name == "generate scaffold" ||
+    if batch.feature is .Some(choice) {
+        let path = feature_path(choice.name)?
+        if (!undo && read_feature(state, path)? != choice.recipe) ||
+           (scaffold && (original(state, "config/api_only.blood")? is .Some ||
+            (original(state, receipt)? is .None && (original(state, BEHAVIOR_CONFIG)? ?? "").contains("fn editor_behavior(") != choice.behavior_forms))) {
+            fail plan_problem(path, "Recipe or app configuration changed. Preview again")
+        }
+    }
+    if (batch.resource.json_output || batch.name == "generate engine" || scaffold ||
         batch.name == "generate route") && paths.contains("config/routes.blood") {
         let host = original(state, "config/routes.blood")? ?? ""
         if host.contains("fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig)") {
@@ -287,7 +306,7 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     if batch.reader_template is .Some(selected) && template_use(original(state, READER_OVERRIDE)?)? != selected {
         fail plan_problem(READER_OVERRIDE, "Reader template changed during preview. Retry the preview")
     }
-    if (batch.name == "generate scaffold" || batch.name == "generate view") &&
+    if (scaffold || batch.name == "generate view") &&
         original(state, receipt)? is .None && supports_reader_seo(state)? != batch.reader_seo {
         fail plan_problem(READER_SEO, "Reader SEO configuration changed during preview. Retry the preview")
     }

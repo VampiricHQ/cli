@@ -1,0 +1,118 @@
+namespace vamp_test
+
+priv const PKG_TAG_IMAGE: str = "5567d4cbe72e6cd24f1d441a6d3d56f276751f9cccc1685d5be6c75ead80e321.git"
+
+// Install the compiler and two bare public mirrors. In particular, never
+// copy an extracted dependency, a compiler cache or a previous test result.
+priv fn pkg_tag_home(home: str, store: str, mirrors: str)
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let tools = "$home/.blood/toolchains"
+    let git = "$home/.cache/blood/v1/pkgs/git"
+    std.sys.Fs.make_dir_all(tools)?
+    std.sys.Fs.make_dir_all(git)?
+    let compiler = std.sys.Fs.resolve("$store/v0.0.24")?
+    let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", compiler, "$tools/v0.0.24"])?
+    let blood_mirror = "a948e0a4bcb56f2d5d34c30dcbf9486f04fd9b066d1fc6bfe72ab50f6a1551a6.git"
+    let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", "$mirrors/$blood_mirror", "$git/$blood_mirror"])?
+    // A partial mirror may omit unrelated objects. Copy the directory
+    // itself and keep the stale-tag edit inside this disposable home.
+    let source = "$mirrors/$PKG_TAG_IMAGE"
+    let target = "$git/$PKG_TAG_IMAGE"
+    assert std.sys.Fs.lstat(source)?.kind == .Dir
+    let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", source.clone(), target.clone()])?
+    let parent = std.sys.Fs.resolve(git)?
+    assert std.sys.Fs.lstat(target)?.kind == .Dir
+    assert std.sys.Fs.resolve(target)? == "$parent/$PKG_TAG_IMAGE"
+    assert std.sys.Fs.resolve(target)? != std.sys.Fs.resolve(source)?
+    assert std.sys.Fs.lstat("$target/refs")?.kind == .Dir && std.sys.Fs.lstat("$target/refs/tags")?.kind == .Dir
+}
+
+priv const PKG_TAG_CONSUMER: str = r#"namespace garden
+
+test "detect animation using the installed package" {
+    let animated = b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0"
+    let still = b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\0\0\0\0\0\0"
+    assert vamp_image.animated_webp(animated)
+    assert !vamp_image.animated_webp(still)
+}
+"#
+
+@timeout(ms: 360000)
+test "a reviewed Git tag becomes an immutable dependency usable by a clean offline Blood consumer" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
+        let mirrors = std.sys.Env.var("VAMP_TEST_BLOOD_MIRRORS") ?? ""
+        if store.is_empty() || mirrors.is_empty() {
+            std.r#test.skip("Set VAMP_TEST_BLOOD_STORE and VAMP_TEST_BLOOD_MIRRORS for the offline package fixture")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let home = temp.join("author")?
+        let clean = temp.join("consumer")?
+        pkg_tag_home(home, store, mirrors)?
+        let other = std.sys.Fs.resolve("$store/v0.0.28")?
+        let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", other, "$home/.blood/toolchains/v0.0.28"])?
+        stage_cli("$home/vamp")?
+        let root = "$home/project"
+        std.sys.Fs.make_dir_all(root)?
+        let original = "Package {\n    name: \"garden\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.24\"\n}\n"
+        let empty = "Lock { deps: [] }\n"
+        std.sys.write_text("$root/package.blood", original)?
+        std.sys.write_text("$root/package.lock", empty)?
+        let commit = "32e47f9978097df45434ccab5a16849ffda48d57"
+        let add: Vec<str> = ["pkg", "add", "vamp_image", "--github", "VampiricHQ/vamp_image",
+            "--tag", "v0.0.7", "--caps", "Fs,Process", "--offline", "--json"]
+        let preview = pkg_change_call(home, root, add)?
+        assert preview.get("blood")? == .Str("0.0.24") && preview.get("applied")? == .Bool(false)
+        assert preview.get("tag")? == .Str("v0.0.7") && preview.get("commit")? == .Str(commit.clone())
+        assert std.json.encode(preview.get("after")?).contains(commit)
+        assert std.sys.Fs.read_text("$root/package.blood")? == original && std.sys.Fs.read_text("$root/package.lock")? == empty
+        let .Str(digest) = preview.get("approval")? else { fail std.NotFound {} }
+        assert digest.len() == 64
+        let apply = add.clone()
+        apply.push("--apply")
+        apply.push(digest.clone())
+        // A different resolver sees a different release at the same tag.
+        // The offline flag must also prevent a refresh of the local mirror.
+        let moved = temp.join("moved")?
+        pkg_tag_home(moved, store, mirrors)?
+        stage_cli("$moved/vamp")?
+        let mirror = "$moved/.cache/blood/v1/pkgs/git/$PKG_TAG_IMAGE"
+        let _ = offline_blood(moved, "/usr/bin/git", mirror, ["update-ref", "refs/tags/v0.0.7", "$commit^"])?
+        let changed = pkg_change_call(moved, root, add)?
+        assert changed.get("commit")? == .Str("19a281178be95ea69a4130f81c6987ab7c44a0e2")
+        assert changed.get("approval")? != preview.get("approval")?
+        assert pkg_change_call(moved, root, apply, 3)?.get("code")? == .Str("VAMP_PKG_STALE")
+        assert std.sys.Fs.read_text("$root/package.blood")? == original && std.sys.Fs.read_text("$root/package.lock")? == empty
+        let applied = pkg_change_call(home, root, apply)?
+        assert applied.get("applied")? == .Bool(true) && applied.get("after")? == preview.get("after")?
+        let manifest = std.sys.Fs.read_text("$root/package.blood")?
+        let lock = std.sys.Fs.read_text("$root/package.lock")?
+        assert manifest.contains("rev: \"$commit\"") && !manifest.contains("tag:")
+        assert lock.contains("commit: \"$commit\"") && !lock.contains("refs/tags/v0.0.7")
+        let replay = pkg_change_call(home, root, add)?
+        assert replay.get("approval")? == .Str("") && replay.get("applied")? == .Bool(false)
+        assert replay.get("before")?.len() == 0 && replay.get("after")?.len() == 0
+        assert std.sys.Fs.read_text("$root/package.blood")? == manifest && std.sys.Fs.read_text("$root/package.lock")? == lock
+
+        // Only the approved manifest and lock cross the boundary. Blood
+        // must reconstruct the graph and execute a real native test offline.
+        pkg_tag_home(clean, store, mirrors)?
+        let project = "$clean/project"
+        std.sys.Fs.make_dir_all(project)?
+        std.sys.write_text("$project/package.blood", manifest)?
+        std.sys.write_text("$project/package.lock", lock)?
+        std.sys.write_text("$project/consumer_tests.blood", PKG_TAG_CONSUMER)?
+        let blood = "$clean/.blood/toolchains/v0.0.24/blood"
+        // Blood 0.0.24 needs local receipts before a frozen fetch can verify them.
+        let _ = offline_blood(clean, blood, project, ["pkg", "fetch", "--offline"])?
+        assert std.sys.Fs.read_text("$project/package.blood")? == manifest && std.sys.Fs.read_text("$project/package.lock")? == lock
+        let _ = offline_blood(clean, blood, project, ["pkg", "fetch", "--frozen", "--offline"])?
+        let output = offline_blood(clean, blood, project,
+            ["test", "--frozen", "--engine", "native", "--json", "consumer_tests.blood"])?
+        let report = std.json.decode<std.json.Value>(output)?
+        assert report.get("ok")? == .Bool(true) && report.get("executed")?.as_u64() == .Some(1)
+        assert report.get("passed")?.as_u64() == .Some(1) && report.get("skipped")?.as_u64() == .Some(0)
+        assert std.sys.Fs.read_text("$project/package.blood")? == manifest && std.sys.Fs.read_text("$project/package.lock")? == lock
+    }
+}

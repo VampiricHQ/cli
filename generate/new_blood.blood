@@ -1,0 +1,160 @@
+namespace vamp
+
+priv fn parse_plain_new(options: NewOptions, kind: str) -> Action {
+    if (kind != "bin" && kind != "lib" && kind != "workspace") || options.names.len() != 1 ||
+       !valid_identifier(options.names[0]) || options.local is .Some || options.example is .Some ||
+       options.database is .Some || options.style is .Some || options.yes || options.api || options.static ||
+       options.full_stack || options.hemocortex || options.wasm || options.no_wasm || options.no_seo ||
+       options.preact || options.islands {
+        return .Print(usage_error("new", code: "VAMP_BLOOD_PROJECT",
+            message: "Choose one snake_case name and --blood bin, lib or workspace without Web options.",
+            next: "vamp help new"))
+    }
+    .New(.{ app: options.names[0].clone(), local: "", dry_run: options.dry_run, blood: .Some(kind.clone()) })
+}
+
+priv fn plain_paths(kind: str) -> Vec<str> {
+    let paths: Vec<str> = [".gitattributes", ".gitignore", "AGENTS.md", "package.lock"]
+    if kind == "workspace" {
+        paths.push("workspace.blood")
+        for folder in ["app", "lib"] {
+            for file in [".gitattributes", ".gitignore", "AGENTS.md", "package.blood"] { paths.push("$folder/$file") }
+        }
+        paths.push("app/main.blood")
+        paths.push("lib/lib.blood")
+    } else {
+        paths.push("package.blood")
+        paths.push(if kind == "bin" { "main.blood" } else { "lib.blood" })
+    }
+    paths.sort_by { a, b => a.cmp(b) }
+    paths
+}
+
+priv struct PlainStage { directory: str, version: str }
+
+// Never render compiler output here. It can contain staging paths and the
+// contents of a user's launcher configuration.
+priv fn new_blood_step(stage: PlainStage, args: Vec<str>, tests: u64 = 0)
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let child = ToolRunner.run(blood_command(stage.directory, args, stage.version))?
+    let invalid = Diagnostic { code: "VAMP_BLOOD_TEMPLATE",
+        message: "Blood ${stage.version} could not complete the ${args[1]} step for the new project.",
+        hint: .Some("Verify the selected compiler with vamp blood current. Check its new, pkg lock, check and test commands.") }
+    if child.status != 0 { fail invalid }
+    let report = std.json.decode<Report>(child.stdout) ?? fail invalid
+    if report.ok != .Some(true) || report.passed < tests { fail invalid }
+}
+
+// The compiler supplies the greeting implementation, entry and example
+// tests. Connect the two generated members so the app test uses its dependency.
+priv fn connect_plain_workspace(stage: str, name: str) needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let library = "${name}_lib"
+    let manifest = manifest_text("$stage/app/package.blood")?
+    let entry = "entry: \"$name.main\""
+    let source = manifest_text("$stage/app/main.blood")?
+    let greeting = "\"hello from $name\\n\""
+    let implementation = manifest_text("$stage/lib/lib.blood")?
+    let helper = "\"hello from $library\\n\""
+    if manifest.count(entry) != 1 || source.count("    $greeting\n") != 1 || !implementation.contains(helper) {
+        fail plan_problem("workspace.blood", "The selected compiler has an unsupported greeting template")
+    }
+    std.sys.write_text("$stage/app/package.blood", manifest.replace(entry, "$entry\n    deps: [Dep { name: \"$library\", caps: [] }]"))?
+    std.sys.write_text("$stage/app/main.blood", source.replace("    $greeting\n", "    $library.greet()\n"))?
+    std.sys.write_text("$stage/lib/lib.blood", implementation.replace(helper, greeting))?
+}
+
+priv fn stage_plain_project(job: PlainStage, name: str, kind: str, paths: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let stage = job.directory
+    let workspace = kind == "workspace"
+    if workspace {
+        new_blood_step(job, ["--json", "new", ".", "--workspace"])?
+        new_blood_step(job, ["--json", "new", "app", "--name", name.clone()])?
+        new_blood_step(job, ["--json", "new", "lib", "--lib", "--name", "${name}_lib"])?
+        connect_plain_workspace(stage, name)?
+    } else {
+        let args: Vec<str> = ["--json", "new", ".", "--name", name.clone()]
+        if kind == "lib" { args.push("--lib") }
+        new_blood_step(job, args)?
+    }
+    let path = if workspace { "$stage/workspace.blood" } else { "$stage/package.blood" }
+    let doc = pin_manifest(path, workspace)?
+    let source = pinned_text(doc, job.version)
+    if workspace {
+        if source.count("members: []") != 1 { fail plan_problem("workspace.blood", "Expected an empty workspace template") }
+        source = source.replace("members: []", "members: [\"app\", \"lib\"]")
+    }
+    std.sys.write_text(path, source)?
+    // Blood ignores its own output. Vamp builds the executable in tmp/bin.
+    if kind != "lib" {
+        let ignore = if workspace { "$stage/app/.gitignore" } else { "$stage/.gitignore" }
+        let text = manifest_text(ignore)?
+        if !text.lines().contains("/tmp/bin/") {
+            std.sys.write_text(ignore, "${text.trim_end()}\n/tmp/bin/\n")?
+        }
+    }
+    new_blood_step(job, ["--json", "pkg", "lock"])?
+    new_blood_step(job, ["--json", "check", "--frozen"])?
+    new_blood_step(job, ["--json", "test", "--frozen"], if workspace { 2 } else { 1 })?
+    let invalid = plan_problem(name, "Blood created a different set of files than the preview")
+    let entries: Vec<str> = []
+    for item in std.sys.Fs.list(stage)? {
+        if workspace && item.kind == .Dir && (item.name == "app" || item.name == "lib") {
+            for file in std.sys.Fs.list("$stage/${item.name}")? {
+                if file.kind != .File { fail invalid }
+                entries.push("${item.name}/${file.name}")
+            }
+        } else if item.kind == .File { entries.push(item.name.clone()) }
+        else { fail invalid }
+    }
+    entries.sort_by { a, b => a.cmp(b) }
+    if entries != paths { fail invalid }
+}
+
+priv fn create_plain_project(parent: str, name: str, kind: str, preview: bool) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try {
+        let leaf = ".vamp-new-$name"
+        if !valid_identifier(name) || inspect_path(parent, name, true)? || inspect_path(parent, leaf, true)? {
+            fail plan_problem(name, "Choose an absent project and staging directory")
+        }
+        if find_root(parent, "workspace.blood")? is .Some ||
+           (kind == "workspace" && find_root(parent, "package.blood")? is .Some) {
+            fail plan_problem(name, "Create a standalone Blood project outside an enclosing workspace or package")
+        }
+        let selection = std.sys.Env.var("BLOOD_TOOLCHAIN") ?? ""
+        if !selection.is_empty() && selection != "local" && !vamp_distribution.valid_version(selection) {
+            fail blood_issue("Set BLOOD_TOOLCHAIN to an exact installed version or local, or unset it.")
+        }
+        if blood_project_pin(parent)? is .Some(pin) {
+            if !selection.is_empty() && selection != pin.version {
+                fail pin_conflict(pin.path, "Unset BLOOD_TOOLCHAIN before using the enclosing package's compiler pin.")
+            }
+            selection = pin.version.clone()
+        }
+        let version = blood_version(parent, selection)?
+        let paths = plain_paths(kind)
+        if !preview {
+            let stage = std.path.join(parent, leaf)
+            std.sys.Fs.create_dir_mode(stage, 448)?
+            errdefer { let _ = try std.sys.Fs.remove_tree(stage) }
+            stage_plain_project(.{ directory: stage.clone(), version: version.clone() }, name, kind, paths)?
+            publish_app(parent, leaf, name)?
+        }
+        let changes: Vec<Change> = []
+        for path in paths {
+            changes.push(.{ path: "$name/$path", operation: "create", reason: "Blood $version $kind" })
+        }
+        let phase = if preview { "Preview " } else { "Created" }
+        let result = success("new", Data { summary: "$phase $name  ·  Blood $version $kind", changes })
+        result.body.next = if preview { ["vamp new $name --blood $kind"] } else { ["cd $name", "vamp check", "vamp test"] }
+        if !preview && kind == "workspace" { result.body.next.push("cd app") }
+        if !preview && kind != "lib" { result.body.next.push("vamp run") }
+        result
+    } catch {
+        std.sys.IoError { .. } => plan_reply("new", Plan { errors: [plan_problem(name, "Check directory permissions and the selected Blood installation")] }),
+        issue => if issue.code == "VAMP_PLAN_CONFLICT" || issue.code == "VAMP_BLOOD_CONFLICT" {
+            plan_reply("new", Plan { errors: [issue] })
+        } else { failure("new", issue) },
+    }
+}

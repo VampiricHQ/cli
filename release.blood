@@ -182,6 +182,8 @@ priv fn release_framework(root: str) -> str needs { std.sys.Fs } fails { Diagnos
 
 priv fn package_release(app: Project, opts: ReportOptions, requested: Option<str>) -> Reply
     needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
+    check_deployment(app.root, .Native)?
+    check_deployment(app.root, .Container)?
     let host = host_spelling()
     let target = requested.clone() ?? host.clone()
     if !server_bundle(host) || !server_bundle(target) || app.member != "." {

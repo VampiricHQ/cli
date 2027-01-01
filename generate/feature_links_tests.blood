@@ -1,0 +1,76 @@
+namespace vamp
+
+test "a feature can gain a policy, a public projection, a field and a child without changing its receipt" {
+    provide { std.sys.MemFs } {
+        feature_root()?
+        std.sys.write_text("/project/config/features/person.json", r#"{"version":1,"generators":["resource"]}"#)?
+        let created = execute_generation("/project", generators(), .{ name: "generate feature",
+            args: ["person", "Person", "--plural", "people", "body:str", "staff_note:str"], dry_run: false })
+        std.r#test.assert_eq(render(created), created.body.ok, true)
+        let path = "/project/.vamp/generators/feature-person.json"
+        let prior = std.sys.Fs.read_text(path)?
+        let owner = registered_batch("/project", "blog", .{ kind: "feature", record: "Person" })?
+        let policy = execute_generation("/project", generators(), .{ name: "generate policy",
+            args: ["Person", "--plural", "people"], dry_run: false })
+        assert policy.body.ok && std.sys.Fs.read_text("/project/test/permissions/person_tests.blood")?.contains("staff_note:")
+        let api = execute_generation("/project", generators(), .{ name: "generate controller",
+            args: ["Person", "--plural", "people", "--output", "json"], dry_run: false })
+        std.r#test.assert_eq(render(api), api.body.ok, true)
+        let source = std.sys.Fs.read_text("/project/app/actions/people.blood")?
+        assert source.contains("pub body: str") && !source.contains("pub staff_note:")
+        assert add_column(["Person", "rank:i64=0"]).body.ok
+        assert std.sys.Fs.exists("/project/database/changes/002_add_rank_to_people.blood")?
+        assert association_plan(["Note", "person:references"]).body.ok
+        let child = std.sys.Fs.read_text("/project/database/changes/003_create_notes.blood")?
+        assert child.contains(r#"REFERENCES \"people\"(id)"#)
+        assert std.sys.Fs.read_text(path)? == prior && (try inverse_batch("/project", owner)) is .Err(_)
+        let steps: Vec<DestroyRequest> = [
+            .{ kind: "resource", record: "Note" },
+            .{ kind: "field", record: "Person", field: .Some("rank") },
+            .{ kind: "controller", record: "Person", output: .Some("json") },
+            .{ kind: "policy", record: "Person" },
+        ]
+        for step in steps {
+            let batch = registered_batch("/project", "blog", step)?
+            apply_plan("/project", inverse_batch("/project", batch)?)?
+        }
+        assert std.sys.Fs.read_text(path)? == prior
+        apply_plan("/project", inverse_batch("/project", owner)?)?
+        assert std.sys.Fs.list("/project/.vamp/generators")?.is_empty()
+    }
+}
+
+priv fn refuse_feature_links() needs { std.sys.Fs, std.r#test.Asserts } fails { SpecError } {
+    let spec = parse_resource(["Comment"])?
+    let json = component_resource("generate controller", ["Comment", "--output", "json"])?
+    assert (try linked_spec("/project", "generate view", spec)) is .Err(_)
+    assert (try registered_parent("/project", "comment")) is .Err(_)
+    assert (try public_spec("/project", json)) is .Err(_)
+}
+
+test "every model consumer rejects ambiguous, misplaced and unsupported feature receipts" {
+    provide { std.sys.MemFs } {
+        feature_root()?
+        assert comment_feature(false).body.ok
+        let path = "/project/.vamp/generators/feature-comment.json"
+        let original_receipt = std.json.decode<Receipt>(std.sys.Fs.read_text(path)?)?
+        for kind in ["version", "template", "recipe", "owner", "model"] {
+            let broken = original_receipt.clone()
+            if kind == "version" { broken.version = 99 }
+            if kind == "template" { broken.template = 99 }
+            if kind == "recipe" { broken.feature = .None }
+            if kind == "owner" { broken.generator = "generate resource" }
+            if kind == "model" { broken.model = "Article" }
+            std.sys.write_text(path, "${std.json.encode(broken)}\n")?
+            refuse_feature_links()?
+        }
+        std.sys.write_text(path, "${std.json.encode(original_receipt)}\n")?
+        let spec = parse_resource(["Comment", "body:str"])?
+        let competing = receipt_for(Batch { name: "generate model", resource: spec.clone(),
+            proposals: model_files(spec, .{ app: "blog" }) })
+        std.sys.write_text("/project/.vamp/generators/model-comment.json", "${std.json.encode(competing)}\n")?
+        refuse_feature_links()?
+        assert !add_column(["Comment", "rank:i64=0"]).body.ok
+        assert std.sys.Fs.list("/project/database/changes")?.len() == 2
+    }
+}

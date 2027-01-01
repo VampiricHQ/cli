@@ -59,7 +59,19 @@ priv fn system_issue(trace: vamp_browser.Trace, topic: Option<str> = .None) -> D
         hint: .Some("Check the generated routes, local editor and $reader policy. Run vamp help test system.") }
 }
 
-priv fn execute_system(tool: ToolRequest) -> Reply
+// Only a native app built by this invocation implements the same entry as
+// test system. Static exports and mixed bundles need the normal test build.
+priv fn system_executable(app: Project, scratch: str, reviewed: str) -> str
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    if reviewed == "tmp/bin/${build_leaf(app, false)}" { return "${app.root}/$reviewed" }
+    let built = ToolRunner.run(system_build(app, scratch))?
+    if built.status != 0 {
+        fail Diagnostic { code: "VAMP_SYSTEM_BUILD", message: "System app build failed. Check vamp build and package.lock." }
+    }
+    scratch.clone()
+}
+
+priv fn execute_system(tool: ToolRequest, reviewed: str = "") -> Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, ToolRunner, std.sys.Net, std.sys.Poll,
             std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
     let name = tool.name
@@ -77,12 +89,9 @@ priv fn execute_system(tool: ToolRequest) -> Reply
         if name == "ci" {
             result = execute_ci(app, tool.options.parallel ?? 2)?
             if !result.body.ok { return result }
-            binary = "${app.root}/${result.body.data.binary}"
+            binary = system_executable(app, binary, result.body.data.binary)?
         } else {
-            let built = ToolRunner.run(system_build(app, binary))?
-            if built.status != 0 {
-                fail Diagnostic { code: "VAMP_SYSTEM_BUILD", message: "System app build failed. Check vamp build and package.lock." }
-            }
+            binary = system_executable(app, binary, reviewed)?
         }
         let settings = vamp_browser.Setup {
             browser, driver, binary, root: app.root.clone(), scratch: temp.path(), post_topic,

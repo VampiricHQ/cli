@@ -1,0 +1,195 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+priv struct DevProfileReport {
+    profile: str
+    state: str
+    services: Vec<str>
+    port: u16
+    with_db: bool
+    @std.Json(omit_empty) url: str = ""
+    @std.Json(omit_empty) queue: str = ""
+    @std.Json(omit_empty) database: str = ""
+    @std.Json(omit_empty) studio: str = ""
+    mail: str = "vamp mail inbox"
+}
+
+priv fn dev_jobs(options: ServerOptions) -> bool {
+    options.profile == .Some("jobs") || options.profile == .Some("full")
+}
+
+priv fn valid_dev_profile(name: str, options: ServerOptions) -> bool {
+    if options.profile is .None { return !options.dry_run && options.queue is .None }
+    if name != "dev" || (!dev_jobs(options) && options.profile != .Some("web")) { return false }
+    if options.queue is .Some(queue) { return dev_jobs(options) && vamp_web.job_name(queue) }
+    true
+}
+
+// Only loopback URLs that passed the app's provider checks belong in the
+// report. Studio itself prints a private browser link when the user opens it.
+priv fn dev_report(options: ServerOptions, state: str, port: u16) -> DevProfileReport {
+    let plan = DevProfileReport { profile: options.profile.clone() ?? "web", state: state.clone(),
+        services: ["web", "assets"], port, with_db: options.with_db }
+    if state == "ready" {
+        let protocol = if options.tls_cert is .Some { "https" } else { "http" }
+        plan.url = "$protocol://127.0.0.1:$port"
+    }
+    if dev_jobs(options) {
+        plan.queue = options.queue.clone() ?? "default"
+        plan.services.push("worker")
+    }
+    if options.profile == .Some("full") { plan.services.push("scheduler") }
+    if options.with_db { plan.services.push("hemocortex") }
+    if options.database is .Some(address) && address.starts_with("hc://") {
+        plan.database = address.clone()
+        plan.studio = "vamp db studio --database $address"
+    }
+    plan
+}
+
+priv fn dev_summary(plan: DevProfileReport) -> str {
+    let endpoint = if !plan.url.is_empty() { plan.url.clone() }
+        else if plan.port == 0 { "automatic port" } else { "port ${plan.port}" }
+    let text = "${plan.profile} ${plan.state}  $endpoint"
+    for service in plan.services {
+        text.push("  $service")
+        if service == "worker" { text.push(" (${plan.queue})") }
+    }
+    if !plan.studio.is_empty() { text.push("\nStudio  ${plan.studio}") }
+    text.push("\nMail  ${plan.mail}")
+    text
+}
+
+priv fn dev_preflight(app: Project, options: ServerOptions) -> Reply
+    needs { std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if (std.sys.Env.var("VAMP_PROFILE") ?? "development") != "development" {
+        fail Diagnostic { code: "VAMP_DEV_PROFILE", message: "Run local services with VAMP_PROFILE=development." }
+    }
+    if std.sys.Fs.exists("${app.root}/config/credentials.json")? {
+        let check = provide { vamp_web.Secrets.Process } { credential_check(app.root) }
+        if !check.body.ok {
+            check.body.command = "dev"
+            return check
+        }
+    }
+    if dev_jobs(options) {
+        let env: Vec<str> = []
+        forward_app_settings(mut env)?
+    }
+    let _ = server_tls(app, options)?
+    let _ = runtime_environment(app.root, options.max_request_bytes, options.requests_per_minute)?
+    if options.with_db {
+        let _ = standalone_database(app, "development.hcx")?
+    } else {
+        let path = database_target(app, DatabaseOptions { environment: "development", database: options.database.clone() })?
+        if !standalone_database(app, path)? && dev_jobs(options) {
+            if path.ends_with(".hcx") {
+                fail Diagnostic { code: "VAMP_DEV_DATABASE", message: "Use --with-db to share Hemocortex with a worker." }
+            }
+            if std.sys.Fs.resolve(path)? != path {
+                fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct development database path." }
+            }
+        }
+    }
+    let plan = dev_report(options, "planned", options.port)
+    success("dev", Data { summary: dev_summary(plan), dev_profile: .Some(plan) })
+}
+
+priv fn dev_job(app: Project, options: ServerOptions, operation: str) -> std.sys.Command
+    needs { std.sys.Env, std.sys.Fs } fails { Diagnostic } {
+    let db = DatabaseOptions { environment: "development", database: options.database.clone() }
+    let path = database_target(app, db)?
+    let request = JobRequest { db, name: "jobs $operation", operation: operation.clone(), queue: options.queue.clone() ?? "default" }
+    jobs_command(app, request, "tmp/bin/${app.name}", path)?
+}
+
+priv fn dev_job_check(app: Project, options: ServerOptions, signals: std.sys.SignalWatcher, operation: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Signals, std.sys.Process, std.sys.Stdio } fails { Diagnostic } {
+    let cmd = dev_job(app, options, operation)?
+    cmd.timeout_ns = 10_000_000_000
+    let role = if operation == "tick" { "scheduler" } else { "worker" }
+    for attempt in 0..2 {
+        if attempt == 1 { std.sys.Stdio.eprintln("Retrying the $role check.") }
+        let result = try { watched_build(cmd, signals)? } catch {
+            Diagnostic { code: "VAMP_CANCELLED", .. } => fail Diagnostic { code: "VAMP_CANCELLED", message: "Interrupted." },
+            std.sys.IoError { .. } => continue,
+            Diagnostic { .. } => continue,
+        }
+        if job_reply("jobs $operation", result).body.ok { return }
+    }
+    let code = if role == "scheduler" { "VAMP_DEV_SCHEDULER" } else { "VAMP_DEV_WORKER" }
+    fail Diagnostic { code, message: "The $role failed its jobs $operation check.",
+        hint: .Some("Check the development schema and run vamp jobs $operation with the same database.") }
+}
+
+priv fn retry_web(mut session: ServerSession) needs { std.sys.Stdio } fails { Diagnostic } {
+    if session.web_restarted {
+        fail Diagnostic { code: "VAMP_DEV_WEB", message: "Web exited again after a restart. Check the server logs." }
+    }
+    session.web_restarted = true
+    std.sys.Stdio.eprintln("Web exited. Restarting Web.")
+}
+
+priv fn dev_tick(app: Project, options: ServerOptions, signals: std.sys.SignalWatcher, mut session: ServerSession)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Signals, std.sys.Process, std.sys.Stdio } fails { Diagnostic } {
+    if options.profile != .Some("full") || std.perf.now_ns() < session.next_tick { return }
+    dev_job_check(app, options, signals, "tick")?
+    session.next_tick = std.perf.now_ns() + 30_000_000_000
+}
+
+// Each replacement owns its own cleanup scope. The healthy sibling stays in
+// the enclosing scope. Each role has one restart per successful source build,
+// so at most two replacement scopes can be active.
+priv fn dev_pair(app: Project, request: ServerRequest, signals: std.sys.SignalWatcher,
+    mut session: ServerSession, mut web: std.sys.IoChild, mut worker: std.sys.IoChild,
+    ready: vamp_web.ServerReady) -> ServerEvent
+    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client }
+    fails { std.sys.IoError, Diagnostic } {
+    let startup = true
+    loop {
+        let exited = if startup { worker.wait_within(150_000_000)? } else { worker.try_wait()? }
+        if exited is .Some {
+            if session.worker_restarted {
+                fail Diagnostic { code: "VAMP_DEV_WORKER", message: "Worker exited again after a restart. Check config/jobs.blood." }
+            }
+            session.worker_restarted = true
+            std.sys.Stdio.eprintln("Worker exited. Restarting the worker.")
+            return dev_worker_session(app, request, signals, mut session, mut web, ready)?
+        }
+        dev_tick(app, request.options, signals, mut session)?
+        if startup {
+            announce_server(mut session, request, ready)?
+            startup = false
+        }
+        let next = poll_server(app, request, signals, mut session, mut web)?
+        if next is .Poll { continue }
+        if next is .Exited {
+            retry_web(mut session)?
+            let replacement = std.sys.spawn_io(session.cmd, stdin: .Null, stdout: .Capture, stderr: .Inherit,
+                own_group: true, reset_sigpipe: true)?
+            defer replacement.abort()
+            errdefer { let _ = drain(mut replacement, .Term, request.limits.drain_ms) ?? std.sys.Exit.Code(1) }
+            let updated = read_ready(mut replacement, signals, request)?
+            return dev_pair(app, request, signals, mut session, mut replacement, mut worker, updated)?
+        }
+        if drain(mut worker, .Term, 59_000)? != .Code(0) {
+            fail Diagnostic { code: "VAMP_DEV_WORKER", message: "Worker failed while draining its current job." }
+        }
+        return next
+    }
+}
+
+priv fn dev_worker_session(app: Project, request: ServerRequest, signals: std.sys.SignalWatcher,
+    mut session: ServerSession, mut web: std.sys.IoChild, ready: vamp_web.ServerReady) -> ServerEvent
+    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client }
+    fails { std.sys.IoError, Diagnostic } {
+    // The generated work command stays silent until shutdown. Verify schema
+    // and protocol on the same database and queue before starting it.
+    dev_job_check(app, request.options, signals, "list")?
+    let cmd = dev_job(app, request.options, "work")?
+    let worker = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true)
+        ?? fail Diagnostic { code: "VAMP_DEV_WORKER", message: "Could not launch the worker." }
+    defer worker.abort()
+    errdefer { let _ = drain(mut worker, .Term, 59_000) ?? std.sys.Exit.Code(1) }
+    dev_pair(app, request, signals, mut session, mut web, mut worker, ready)?
+}

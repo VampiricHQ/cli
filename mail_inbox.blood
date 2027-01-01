@@ -1,0 +1,86 @@
+namespace vamp
+
+priv const MAIL_DIR: str = "tmp/vamp-mail"
+priv const MAIL_LIMIT: u64 = 20
+priv const NOTICE_BYTES: u64 = 16_384
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct MailNotice { version: u64, kind: str, letter: vamp_web.MailEnvelope }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct MailInbox { messages: Vec<MailNotice> }
+
+priv fn inbox_problem() -> Diagnostic {
+    Diagnostic { code: "VAMP_MAIL_INBOX", path: .Some("$MAIL_DIR/inbox.json"),
+        message: "Cannot use the private local inbox. Check the file, directory permissions and any concurrent delivery." }
+}
+
+priv fn valid_notice(item: MailNotice) -> bool {
+    // App workers can contribute fictional deliveries without making arbitrary
+    // application events executable through the account test command.
+    let event = item.kind.strip_prefix("app.") ?? ""
+    let custom = event.len() <= 48 && valid_identifier(event)
+    item.version == 1 && (item.kind == "signup" || item.kind == "reset" || custom) &&
+        item.letter.recipient == "alex@example.invalid" && item.letter.sender.ends_with(".invalid") &&
+        (try vamp_web.validate_mail(item.letter)) is .Ok(_) && std.json.encode(item).len() <= NOTICE_BYTES
+}
+
+priv fn read_inbox(root: str) -> MailInbox needs { std.sys.Fs } fails { Diagnostic } {
+    let issue = inbox_problem()
+    let empty = MailInbox { messages: [] }
+    if !(inspect_path(root, MAIL_DIR, true) ?? fail issue) { return empty }
+    let dir = "$root/$MAIL_DIR"
+    if ((std.sys.Fs.lstat(dir) ?? fail issue).mode & 63) != 0 { fail issue }
+    if !(inspect_path(dir, "inbox.json", false) ?? fail issue) { return empty }
+    let path = "$dir/inbox.json"
+    let info = std.sys.Fs.lstat(path) ?? fail issue
+    if info.nlink > 1 || (info.mode & 63) != 0 { fail issue }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAIL_LIMIT * (NOTICE_BYTES + 1) + 16) ?? fail issue
+    let inbox = std.json.decode_bytes<MailInbox>(bytes) ?? fail issue
+    if inbox.messages.len() > MAIL_LIMIT { fail issue }
+    for item in inbox.messages { if !valid_notice(item) { fail issue } }
+    inbox
+}
+
+priv fn inbox_reply(inbox: MailInbox) -> Reply {
+    let count = inbox.messages.len()
+    let summary = if count == 0 { "The offline inbox is empty." } else { "Offline inbox · newest first" }
+    success("mail inbox", Data { summary, count: .Some(count), inbox: .Some(inbox.clone()) })
+}
+
+// Keep the lock separate from the replaced file so concurrent CLI processes
+// cannot drop a delivery. A reader always sees a complete previous or next inbox.
+priv fn record_notice(root: str, kind: str, child: ChildReport) -> Reply
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let bad = Diagnostic { code: "VAMP_MAIL_REPORT", message: "The app did not record a valid offline test message.",
+        path: .Some("config/mail.blood") }
+    if child.status != 0 || child.stdout.len() > NOTICE_BYTES + 1 { fail bad }
+    let item = std.json.decode<MailNotice>(child.stdout) ?? fail bad
+    if item.kind != kind || !valid_notice(item) { fail bad }
+    let dir = "$root/$MAIL_DIR"
+    for path in ["tmp", MAIL_DIR.clone()] {
+        if !inspect_path(root, path, true)? { std.sys.Fs.create_dir_mode("$root/$path", 448)? }
+    }
+    if (std.sys.Fs.lstat(dir)?.mode & 63) != 0 { fail inbox_problem() }
+    let fd = std.sys.Fs.open("$dir/lock", .ReadWriteCreateNoFollow) ?? fail inbox_problem()
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.kind != .File { fail inbox_problem() }
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) ?? fail inbox_problem()
+    let before = read_inbox(root)?
+    let messages: Vec<MailNotice> = [item.clone()]
+    for prior in before.messages {
+        if messages.len() == MAIL_LIMIT { break }
+        messages.push(prior.clone())
+    }
+    let file = std.sys.AtomicFile.create("$dir/inbox.json", 384)?
+    if (try file.write_all(std.json.encode(MailInbox { messages }))) is .Err(error) {
+        file.abort()
+        fail error
+    }
+    file.commit()?
+    let reply = success("mail test", Data { mail: .Some(item.letter.clone()), summary: "Recorded $kind in the offline inbox. No email sent." })
+    reply.body.next = ["vamp mail inbox"]
+    reply
+}

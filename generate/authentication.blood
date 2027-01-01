@@ -45,6 +45,22 @@ priv fn active_identity(actor: u64) -> Option<Identity> needs { sql.Db } {
     let id = vamp_web.positive_id("$actor") ?? return .None
     try sql"SELECT id, active FROM identities WHERE id = $id AND active = 1".query_one<Identity>()
 }
+
+/// Call from a trusted enrollment callback with the provider's actor ID.
+/// Repeated enrollment never changes an existing account.
+priv fn pending_identity(actor: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    let id = vamp_web.positive_id("$actor") ?? return false
+    sql"INSERT INTO identities (id, active) VALUES ($id, 0) ON CONFLICT (id) DO NOTHING".exec()? == 1
+}
+
+/// Refresh the local gate after verified activation or deactivation.
+/// The provider must revoke shared sessions on recovery or deactivation.
+/// Do not accept an active flag or actor ID from a browser.
+priv fn sync_identity(actor: u64) -> bool needs { sql.Db, vamp_web.Identities } fails { sql.Error } {
+    let id = vamp_web.positive_id("$actor") ?? return false
+    let enabled = vamp_web.Identities.active(actor)
+    sql"UPDATE identities SET active = $enabled WHERE id = $id".exec()? == 1
+}
 "#
 
 priv const AUTH_POLICY: str = r#"namespace __APP__
@@ -263,6 +279,23 @@ test "live providers are disabled and all private operations require an explicit
         for op in [vamp_web.Access.Read, vamp_web.Access.Write, vamp_web.Access.Command, vamp_web.Access.Download,
                    vamp_web.Access.Subscribe, vamp_web.Access.Deliver] {
             assert !vamp_web.AccessPolicy.allows(1, 1, op)
+        }
+    }
+}
+
+test "pending identities follow provider activation and deactivation without implicit enrollment" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        assert !pending_identity(0)?
+        assert pending_identity(1)? && !pending_identity(1)?
+        assert active_identity(1) is .None
+        provide { FixtureIdentities } {
+            assert !sync_identity(2)?
+            assert sync_identity(1)? && active_identity(1) is .Some
+            assert !pending_identity(1)? && active_identity(1) is .Some
+        }
+        provide { vamp_web.Identities.Disabled } {
+            assert sync_identity(1)? && active_identity(1) is .None
         }
     }
 }

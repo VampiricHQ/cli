@@ -11,14 +11,25 @@ priv struct RunnerOptions {
 }
 
 priv struct InvocationTask { name: str, payload: str, write: bool }
-priv struct RunnerRequest { name: str, options: DatabaseOptions, task: Option<InvocationTask> = .None }
+priv struct RunnerRequest {
+    name: str
+    options: DatabaseOptions
+    task: Option<InvocationTask> = .None
+    workspace: Option<WorkspaceTaskOptions> = .None
+}
 
 priv fn runner_commands() -> Vec<Command> {
     let settings: Vec<str> = ["[--environment development|test]", "[--database PATH]"]
     [
         Command { handler: .Runner, info: CommandInfo {
-            path: "tasks", usage: "vamp tasks", description: "List task signatures without running handlers.",
+            path: "tasks", usage: "vamp tasks", description: "List application signatures or plain Blood workspace tasks without running them.",
             requires_app: true, examples: ["vamp tasks --json"],
+        } },
+        Command { handler: .Runner, info: CommandInfo {
+            path: "tasks run", usage: "vamp tasks run [MEMBER:]NAME [--parallel 1|2] [--dry-run]",
+            description: "Plan or run named Blood scripts and their prerequisites in a plain workspace.",
+            requires_app: true, mutating: true, arguments: ["[MEMBER:]NAME", "[--parallel 1|2]", "[--dry-run]"],
+            examples: ["vamp tasks run verify --dry-run --json", "vamp tasks run app:verify"],
         } },
         Command { handler: .Runner, info: CommandInfo {
             path: "runner", usage: "vamp runner NAME [JSON] [--write] [--environment NAME] [--database PATH]",
@@ -47,6 +58,7 @@ priv fn task_call(name: str, payload: str, write: bool) -> Option<InvocationTask
 }
 
 priv fn runner_action(name: str, args: Vec<str>) -> Action {
+    if name == "tasks run" { return parse_workspace_tasks(args) }
     let invalid = usage_error(name, code: "VAMP_TASK_ARGUMENTS",
         message: "Check the task name, JSON object and local database options.", next: "vamp help $name")
     let options = cli.parse<RunnerOptions>(args) ?? return .Print(invalid)
@@ -125,13 +137,18 @@ priv fn run_named(app: TaskApp, task: Option<InvocationTask>) -> Reply
 }
 
 priv fn execute_runner(req: RunnerRequest, json: bool) -> Reply
-    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, ToolRunner } {
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, ToolRunner, std.tasks.Tasks } {
     let name = req.name
     if (name == "console" || name == "dbconsole") && (json || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1)) {
         return usage_error(name, code: "VAMP_TERMINAL_REQUIRED", message: "This command requires an interactive terminal.", next: "vamp help runner")
     }
     try {
-        let app = compatible_project(std.sys.Fs.resolve(".")?)?
+        let start = std.sys.Fs.resolve(".")?
+        if req.workspace is .Some(options) { return execute_workspace_tasks(start, options)? }
+        if name == "tasks" && plain_task_project(start)? {
+            return execute_workspace_tasks(start, WorkspaceTaskOptions {})?
+        }
+        let app = compatible_project(start)?
         let path = task_database(app, req)?
         if name == "dbconsole" {
             if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.kind != .File {

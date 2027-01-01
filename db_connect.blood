@@ -1,0 +1,188 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct DbConnectOptions {
+    ca: Option<str>
+    from_env: bool = false
+    origin: Option<str>
+    project: Option<u64>
+    client: Option<u64>
+    app_origin: Option<str>
+    types: Option<str>
+    check: Option<str>
+    output: Option<str>
+}
+
+priv struct DbConnectTarget {
+    origin: str
+    project: u64
+    client: u64
+    app_origin: str
+    types: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ConnectedSchema {
+    connection: DbConnection
+    schema: hc_schema.Document
+}
+
+@derive(std.Json, Eq)
+priv struct DbConnection {
+    project: u64
+    client: u64
+    origin: str
+}
+
+priv fn db_connect_command() -> Command {
+    Command { handler: .DbConnect, info: CommandInfo {
+        path: "db connect", mutating: true,
+        usage: "vamp db connect (--from-env | --origin URL --project ID --client ID --app-origin URL) [--types typescript|ruby] [--check PATH | --output PATH] [--ca PATH]",
+        description: "Verify registration and print settings or app types. --output creates a new relative file. --from-env uses HEMOCORTEX_URL, HEMOCORTEX_CLIENT_ID and HEMOCORTEX_APP_ORIGIN. --check detects stale types.",
+        arguments: ["--from-env | --origin URL --project ID --client ID --app-origin URL", "[--types typescript|ruby]", "[--check PATH | --output PATH]", "[--ca PATH]"],
+        examples: ["vamp db connect --origin http://127.0.0.1:4181 --project 2 --client 1 --app-origin http://localhost:3000",
+                   "vamp db connect --from-env --types typescript --output database.ts",
+                   "vamp db connect --from-env --types typescript --check database.ts"],
+    } }
+}
+
+priv fn connect_error(message: str) -> Reply {
+    failure("db connect", Diagnostic { code: "VAMP_DB_CONNECT", message: message.clone() })
+}
+
+// Only print canonical ASCII origins that can be used as unquoted dotenv values.
+priv fn connect_origin(value: str) -> bool {
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') &&
+            c != ':' && c != '/' && c != '.' && c != '-' { return false }
+    }
+    schema_origin(value) == .Some(value.clone())
+}
+
+priv fn connect_id(value: str) -> Option<u64> {
+    let id = std.num.parse_u64(value) ?? return .None
+    if id == 0 || "$id" != value { return .None }
+    .Some(id)
+}
+
+priv struct BackendEndpoint {
+    origin: str
+    project: u64
+}
+
+priv fn app_endpoint() -> Option<BackendEndpoint> needs { std.sys.Env } {
+    let url = std.sys.Env.var("HEMOCORTEX_URL") ?? return .None
+    let parts = url.split_once("/api/v1/") ?? return .None
+    let project = connect_id(parts.after) ?? return .None
+    if !connect_origin(parts.before) { return .None }
+    .Some(BackendEndpoint { origin: parts.before, project })
+}
+
+// Resolve one complete registration. Never fill gaps in explicit arguments
+// from the environment of a different deployment.
+priv fn connect_target(args: DbConnectOptions) -> Option<DbConnectTarget> needs { std.sys.Env } {
+    if !args.from_env {
+        return .Some(DbConnectTarget {
+            origin: args.origin.clone() ?? return .None, project: args.project ?? return .None,
+            client: args.client ?? return .None, app_origin: args.app_origin.clone() ?? return .None,
+            types: args.types.clone(),
+        })
+    }
+    if args.origin is .Some(_) || args.project is .Some(_) || args.client is .Some(_) || args.app_origin is .Some(_) {
+        return .None
+    }
+    let target = app_endpoint() ?? return .None
+    let client = connect_id(std.sys.Env.var("HEMOCORTEX_CLIENT_ID") ?? "") ?? return .None
+    let app_origin = std.sys.Env.var("HEMOCORTEX_APP_ORIGIN") ?? return .None
+    .Some(DbConnectTarget { origin: target.origin, project: target.project, client, app_origin, types: args.types.clone() })
+}
+
+priv fn matches_registration(options: DbConnectTarget, receipt: DbConnection) -> bool {
+    receipt.project == options.project && receipt.client == options.client && receipt.origin == options.app_origin
+}
+
+priv fn confirmed_connection(options: DbConnectTarget, body: str, expected: Option<str> = .None) -> Reply {
+    if options.types is .Some(lang) {
+        let reply = std.json.decode<ConnectedSchema>(body) ?? return connect_error("Invalid app schema response.")
+        if !matches_registration(options, reply.connection) || hc_schema.encode(reply.schema) is .None {
+            return connect_error("Studio did not confirm a valid schema for this registration.")
+        }
+        let summary = backend_schema_types(reply.schema, lang)
+        if expected is .Some(file) {
+            if file != summary && file != "$summary\n" {
+                return failure("db connect", Diagnostic { code: "VAMP_TYPES_DRIFT",
+                    message: "The generated types differ. Regenerate without --check and review the changes." })
+            }
+            summary = "Generated types match the current app schema."
+        }
+        return success("db connect", Data { summary, connection: .Some(reply.connection) })
+    }
+    let receipt = std.json.decode<DbConnection>(body) ?? return connect_error("Invalid connection response.")
+    if !matches_registration(options, receipt) {
+        return connect_error("Studio did not confirm the requested registration.")
+    }
+    let url = "${options.origin}/api/v1/${options.project}"
+    let settings = "HEMOCORTEX_URL=$url\nHEMOCORTEX_CLIENT_ID=${options.client}\nHEMOCORTEX_APP_ORIGIN=${options.app_origin}"
+    success("db connect", Data { summary: settings, connection: .Some(receipt) })
+}
+
+// Keep partial writes out of the app and publish without replacing a concurrent edit.
+priv fn save_backend_file(path: str, text: str) needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let root = std.sys.Fs.resolve(".")?
+    if inspect_path(root, path, false)? { fail plan_problem(path, "Choose a new file.") }
+    let destination = std.path.join(root, path)
+    let parent = std.path.parent(destination) ?? fail plan_problem(path, "Choose an app directory.")
+    let work = std.r#test.TempDir.new_in(parent, "vamp-backend")?
+    defer work.close_quiet()
+    let stage = work.join("output")?
+    // A schema can include hidden definitions. Restrict access even under a permissive umask.
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(stage), .CreateNew, 384)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+    publish_new(stage, destination)?
+}
+
+priv fn connect_output(move reply: Reply, output: Option<str>) -> Reply needs { std.sys.Fs } {
+    if !reply.body.ok { return reply }
+    let path = output ?? return reply
+    save_backend_file(path, "${reply.body.data.summary}\n") ?? return failure("db connect", Diagnostic {
+        code: "VAMP_CONNECT_OUTPUT", message: "Choose an unused filename in an existing writable directory. Check for symlinks and case collisions." })
+    reply.body.data.summary = "Created verified app file"
+    reply.body.data.files = [path.clone()]
+    reply
+}
+
+priv fn run_db_connect(args: DbConnectOptions) -> Reply needs { http.Client, std.sys.Fs, std.sys.Env } {
+    if args.output is .Some(path) {
+        if args.check is .Some { return spec_error("db connect", "--output", "Choose --output or --check") }
+        if !safe_relative(path) { return spec_error("db connect", "--output", "Choose a relative filename inside the app") }
+    }
+    let options = connect_target(args) ?? return connect_error("Use all four registration flags or --from-env alone with HEMOCORTEX_URL ending in /api/v1/ID, HEMOCORTEX_CLIENT_ID and HEMOCORTEX_APP_ORIGIN.")
+    if !db_ca_valid(options.origin, args.ca) { return connect_error("Use --ca PATH with an HTTPS backend.") }
+    if !connect_origin(options.origin) || !connect_origin(options.app_origin) {
+        return connect_error("Use a canonical HTTPS or loopback HTTP origin without a path or trailing slash.")
+    }
+    if options.project == 0 || options.client == 0 { return connect_error("Supply positive project and client IDs.") }
+    let action = "connect"
+    let limit = 4096u64
+    if options.types is .Some(lang) {
+        if lang != "typescript" && lang != "ruby" { return spec_error("db connect", "--types", "Choose typescript or ruby") }
+        action = "schema"
+        limit += hc_schema.MAX_BYTES
+    }
+    let expected: Option<str> = .None
+    if args.check is .Some(path) {
+        if options.types is .None { return spec_error("db connect", "--check", "Use --check with --types typescript or ruby") }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65_536) ?? return connect_error("Expected a regular types file up to 64 KiB.")
+        expected = .Some(bytes.to_str() ?? return connect_error("Expected UTF-8 types."))
+    }
+    let request = http.ClientRequest.get("${options.origin}/api/v1/${options.project}/$action")
+        .with_max_response_bytes(limit).with_timeout(.{ total_ms: 10000 })
+    request.headers.append("Origin", options.app_origin) ?? return connect_error("Invalid app origin.")
+    request.headers.append("X-Client-Id", "${options.client}") ?? return connect_error("Invalid client ID.")
+    let response = http.Client.execute(request) ?? return connect_error("Studio did not reply.")
+    if response.status != 200 { return connect_error("Studio returned HTTP ${response.status}. Check API clients in the selected project.") }
+    connect_output(confirmed_connection(options, response.text() ?? "", expected), args.output)
+}

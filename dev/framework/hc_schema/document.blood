@@ -59,3 +59,100 @@ pub fn encode(file: Document) -> Option<str> {
     if raw.len() > MAX_BYTES { return .None }
     .Some(move raw)
 }
+
+// A blank column denotes a table body. A blank kind denotes an absent
+// definition. Keep ordered names separate from type and capacity changes.
+@derive(std.Json, Eq)
+pub struct Definition {
+    pub table: str
+    pub column: str = ""
+    pub source: str = ""
+    pub target: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Ordering {
+    pub table: str
+    pub expected: Vec<str>
+    pub projected: Vec<str>
+}
+
+@derive(std.Json, Eq)
+pub struct Comparison {
+    pub additions: Vec<Definition> = []
+    pub retained: Vec<Definition> = []
+    pub conflicts: Vec<Definition> = []
+    pub limits: Vec<str> = []
+    pub ordering: Vec<Ordering> = []
+}
+
+priv fn compare_order(table: str, expected: Vec<str>, current: Vec<str>) -> Option<Ordering> {
+    // An additive import leaves existing positions intact. Compare only
+    // source definitions so retained extras never cause a second warning.
+    let projected: Vec<str> = []
+    for name in current { if expected.contains(name) { projected.push(name.clone()) } }
+    for name in expected { if !current.contains(name) { projected.push(name.clone()) } }
+    if projected == expected { return .None }
+    .Some(Ordering { table: table.clone(), expected: expected.clone(), projected })
+}
+
+/// Compare validated v1 exports in the direction source -> target. The host
+/// still authorizes, rechecks and commits the actual import.
+pub fn compare(source: Document, target: Document) -> Comparison {
+    let report = Comparison {}
+    let incoming: Vec<str> = []
+    let existing: Vec<str> = []
+    for table in target.tables { existing.push(table.name.clone()) }
+    let total = target.tables.len()
+    for table in source.tables {
+        let name = table.name
+        incoming.push(name.clone())
+        let current: Vec<Column> = []
+        if !existing.contains(name) {
+            report.additions.push(Definition { table: name.clone(), source: table.kind.clone() })
+            total += 1
+        } else {
+            for prior in target.tables {
+                if prior.name != name { continue }
+                current = prior.columns.clone()
+                if table.kind != prior.kind {
+                    report.conflicts.push(Definition { table: name.clone(), source: table.kind.clone(), target: prior.kind.clone() })
+                }
+                break
+            }
+        }
+        let expected: Vec<str> = []
+        let present: Vec<str> = []
+        for field in current { present.push(field.name.clone()) }
+        let count = current.len()
+        for field in table.columns {
+            expected.push(field.name.clone())
+            let change = Definition { table: name.clone(), column: field.name.clone(), source: field.kind.clone() }
+            for prior in current {
+                if prior.name == field.name { change.target = prior.kind.clone(); break }
+            }
+            if change.target.is_empty() {
+                report.additions.push(change)
+                count += 1
+            } else if change.source != change.target {
+                report.conflicts.push(change)
+            }
+        }
+        if count > 12 { report.limits.push("$name would exceed the 12-field limit") }
+        for field in current {
+            if !expected.contains(field.name) {
+                report.retained.push(Definition { table: name.clone(), column: field.name.clone(), target: field.kind.clone() })
+            }
+        }
+        if compare_order(name, expected, present) is .Some(order) { report.ordering.push(order) }
+    }
+    if total > 32 { report.limits.push("The target would exceed the 32-table limit") }
+    for table in target.tables {
+        if !incoming.contains(table.name) {
+            // A retained table includes all its fields.
+            report.retained.push(Definition { table: table.name.clone(), target: table.kind.clone() })
+        }
+    }
+    if compare_order("", incoming, existing) is .Some(order) { report.ordering.push(order) }
+    report
+}

@@ -1,0 +1,82 @@
+namespace vamp_test
+
+@timeout(ms: 180_000)
+test "history locates an exact timestamp across independently sealed rotated archives" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_OBJECT_EXAMPLE")
+        if selected is .None || client is .None {
+            std.r#test.skip("Select a history locate operator and rotated story example")
+        }
+        let helper = selected ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let fixture = std.sys.command(example)
+        fixture.env = .Some([])
+        fixture.cwd = root.clone()
+        fixture.timeout_ns = 30_000_000_000
+        fixture.args = ["--rotated-story", "demo"]
+        assert std.sys.Process.run_status(fixture)?.status == .Code(0)
+        for dir in ["first state", "second state", "fixture-private-vault"] {
+            std.sys.Fs.create_dir_mode("$root/$dir", 448)?
+        }
+        std.sys.Fs.write("$root/fixture-private-key", std.sys.Random.bytes(32)?)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 30_000_000_000
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", "HC_BACKUP_DEST_OFFSITE=$root/fixture-private-vault",
+            "HC_BACKUP_KEY_BACKUP_KEY=$root/fixture-private-key", "HC_BACKUP_ORIGINALS_MEDIA=$root/demo/objects"])
+        let policy = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":300,"retainCopies":2,"originals":"media"}"#
+        std.sys.write_text("$root/config.json", policy)?
+        let ids = Vec.new<str>()
+        for (archive,status,state) in [("history","afternoon","first state"),("next-history","status","second state")] {
+            let plan = protection_call(cmd, ["plan","config.json","demo/$archive","demo/$status.json",state.clone()])?
+            let approval = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+            let _ = protection_call(cmd, ["apply","config.json","demo/$archive","demo/$status.json",state.clone(),approval.clone()])?
+            let tick = protection_call(cmd, ["tick",state.clone()])?
+            let id = tick.get("id")?.as_str() ?? fail std.NotFound {}
+            ids.push(id.clone())
+        }
+        let morning = std.json.Value.parse(std.sys.Fs.read_text("$root/demo/morning.json")?)?.get("receipt")?
+        let afternoon = std.json.Value.parse(std.sys.Fs.read_text("$root/demo/afternoon.json")?)?.get("receipt")?
+        std.sys.Fs.remove_tree("$root/demo")?
+        let first = protection_call(cmd, ["status", "first state"])?
+        let second = protection_call(cmd, ["status", "second state"])?
+        let first_copy = first.get("copies")?.at(0)?
+        let second_copy = second.get("copies")?.at(0)?
+        let first_bytes = (first_copy.get("bytes")?.as_u64() ?? 0) + (first_copy.get("object_bytes")?.as_u64() ?? 0)
+        let second_bytes = (second_copy.get("bytes")?.as_u64() ?? 0) + (second_copy.get("object_bytes")?.as_u64() ?? 0)
+        let boundary = afternoon.get("utc_ns")?
+        for (receipt, index, side) in [(morning,0u64,"first"),(afternoon,1u64,"second")] {
+            let at = std.json.encode(receipt.get("utc_ns")?)
+            let args = ["locate","first state",ids[0].clone(),"second state",ids[1].clone(),at.clone()]
+            let result = sealed_call(cmd, args)?
+            assert result.get("source")? == .Str(side.clone()) && result.get("id")? == .Str(ids[index].clone())
+            assert result.get("originals")? == .Bool(true)
+            assert result.get("plan")?.get("sequence")? == receipt.get("sequence")?
+            assert result.get("plan")?.get("target_ns")? == receipt.get("utc_ns")?
+            let query = ["retention", "first state", ids[0].clone(), "second state", ids[1].clone(), at.clone()]
+            let review = sealed_call(cmd, query)?
+            assert review.get("first_id")? == .Str(ids[0].clone()) && review.get("second_id")? == .Str(ids[1].clone())
+            assert review.get("boundary_ns")? == boundary && review.get("from_ns")? == receipt.get("utc_ns")?
+            assert review.get("requires_first")? == .Bool(index == 0)
+            assert review.get("first_bytes")?.as_u64() == .Some(first_bytes)
+            assert review.get("second_bytes")?.as_u64() == .Some(second_bytes)
+            assert review.get("bytes_outside_window")?.as_u64() == .Some(if index == 0 { 0u64 } else { first_bytes })
+            assert review.get("originals")? == .Bool(true) && review.get("shared_versions")?.as_u64() == .Some(2)
+            assert review.get("shared_original_bytes")?.as_u64() == .Some(2 * 1_114_112)
+        }
+        let current = sealed_call(cmd, ["retention", "first state", ids[0].clone(), "second state", ids[1].clone(), "latest"])?
+        assert current.get("from_ns")? == current.get("through_ns")? && current.get("requires_first")? == .Bool(false)
+        let reverse = ["retention","second state",ids[1].clone(),"first state",ids[0].clone(),"latest"]
+        assert sealed_call(cmd, reverse, 1)?.get("code")? == .Str("VAMP_HISTORY_FAILED")
+        assert protection_call(cmd, ["status", "first state"])? == first
+        assert protection_call(cmd, ["status", "second state"])? == second
+        let invalid = ["locate","second state",ids[1].clone(),"first state",ids[0].clone(),"latest"]
+        assert sealed_call(cmd, invalid, 1)?.get("code")? == .Str("VAMP_HISTORY_FAILED")
+    }
+}

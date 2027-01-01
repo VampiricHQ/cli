@@ -1,14 +1,60 @@
 namespace vamp
 
+priv struct TestWatchProject { app: Project, members: Vec<str> = [] }
+
+// Resolve from the original working directory. A deleted package manifest
+// must not silently widen a focused test to the entire workspace.
+priv fn test_watch_project(start: str, expected: str = "") -> TestWatchProject
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let app = tool_project(start)?
+    if !expected.is_empty() && app.root != expected {
+        fail Diagnostic { code: "VAMP_WATCH_MEMBER", message: "The selected package changed. Restart the watcher from the intended package." }
+    }
+    let manifest = std.path.join(app.workspace, "workspace.blood")
+    if app.plain && pin_file(manifest)? {
+        let doc = pin_manifest(manifest, true)?
+        return TestWatchProject { app, members: doc.members }
+    }
+    TestWatchProject { app, members: ["."] }
+}
+
+priv fn test_watch_snapshot(scope: TestWatchProject) -> Vec<Source>
+    needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    if !scope.app.plain { return source_snapshot(scope.app)? }
+    // A newly created or removed wildcard member has no workspace manifest
+    // edit. Find package boundaries from the same snapshot as the sources.
+    let root = scope.app.clone()
+    root.root = root.workspace.clone()
+    let files = source_snapshot(root)?
+    let members: std.Set<str> = std.Set.new()
+    for file in files {
+        if file.path.ends_with("/package.blood") {
+            let dir = std.path.parent(file.path) ?? continue
+            if pin_member(scope.members, std.path.relative(root.root, dir)) { let _ = members.insert(dir.clone()) }
+        }
+    }
+    let result: Vec<Source> = []
+    let manifest = std.path.join(root.root, "workspace.blood")
+    for file in move files {
+        let dir = std.path.parent(file.path) ?? continue
+        while dir != root.root && !members.contains(dir) { dir = std.path.parent(dir) ?? break }
+        if file.path == manifest || members.contains(dir) { result.push(file) }
+    }
+    let lock = std.path.join(root.root, "package.lock")
+    if pin_file(lock)? { result.push(snapshot_entry(lock)?) }
+    result
+}
+
 /// Run the same scoped request after each edit. The watch never starts a
 /// server. Only the final report is returned to main for stdout and --json.
 priv fn watch_tests(tool: ToolRequest) -> Reply
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Signals, std.sys.Process, std.sys.Stdio } {
     try {
-        let app = provide { ToolRunner.Local } { tool_project(std.sys.Fs.resolve(".")?)? }
+        let start = std.sys.Fs.resolve(".")?
+        let scope = provide { ToolRunner.Local } { test_watch_project(start)? }
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer signals.close()?
-        let edits = EditWatch { snapshot: source_snapshot(app)? }
+        let edits = EditWatch { snapshot: test_watch_snapshot(scope)? }
         loop {
             let result = provide { ToolRunner.Watched(signals) } { execute_tool(tool) }
             if !result.body.errors.is_empty() {
@@ -19,7 +65,11 @@ priv fn watch_tests(tool: ToolRequest) -> Reply
             std.sys.Stdio.eprintln("Watching for changes. Press Ctrl-C to stop.")
             loop {
                 if std.sys.Signals.wait(signals, .Some(150_000_000))? is .Some(_) { return result }
-                if edit_ready(mut edits, source_snapshot(app)?) { break }
+                if edit_ready(mut edits, test_watch_snapshot(scope)?) { break }
+            }
+            if scope.app.plain {
+                scope = provide { ToolRunner.Watched(signals) } { test_watch_project(start, scope.app.root)? }
+                edits = EditWatch { snapshot: test_watch_snapshot(scope)? }
             }
         }
     } catch {

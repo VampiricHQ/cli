@@ -1,0 +1,62 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct SchemaDiffOptions {
+    source: str
+    target: str
+    check: bool = false
+}
+
+priv fn schema_diff_command() -> Command {
+    Command { handler: .SchemaDiff, info: CommandInfo {
+        path: "db schema diff",
+        usage: "vamp db schema diff --source PATH --target PATH [--check]",
+        description: "Compare two local backend exports before deployment. Includes hidden names unless --check is set.",
+        arguments: ["--source PATH", "--target PATH", "[--check]"],
+        examples: ["vamp db schema diff --source hemocortex.json --target cloud.json"],
+    } }
+}
+
+priv fn diff_document(path: str) -> Option<hc_schema.Document> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, hc_schema.MAX_BYTES) ?? return .None
+    hc_schema.parse(bytes.to_str() ?? return .None)
+}
+
+priv fn diff_name(item: hc_schema.Definition) -> str {
+    if item.column.is_empty() { "table ${item.table}" } else { "field ${item.table}.${item.column}" }
+}
+
+priv fn diff_result(report: hc_schema.Comparison, check: bool) -> Reply {
+    let command = "db schema diff"
+    let equal = report == hc_schema.Comparison {}
+    if check && !equal {
+        return failure(command, Diagnostic { code: "VAMP_SCHEMA_DRIFT",
+            message: "The ordered definitions differ. Run without --check privately to inspect names and types." })
+    }
+    let text = "The ordered definitions match."
+    if !equal {
+        text = if !report.conflicts.is_empty() || !report.limits.is_empty() {
+            "Import blocked. Resolve type or capacity conflicts."
+        } else if !report.retained.is_empty() || !report.ordering.is_empty() {
+            "The exports will still differ after importing additions."
+        } else { "Importing all additions would match the source." }
+        for item in report.additions { text.push("\n  Add ${diff_name(item)} (${item.source})") }
+        for item in report.retained { text.push("\n  Keep target ${diff_name(item)} (${item.target})") }
+        for item in report.conflicts {
+            text.push("\n  Conflict in ${diff_name(item)} (source ${item.source}, target ${item.target})")
+        }
+        for limit in report.limits { text.push("\n  $limit") }
+        for order in report.ordering {
+            let scope = if order.table.is_empty() { "tables" } else { "${order.table} fields" }
+            text.push("\n  Order of $scope (source ${std.text.join(order.expected, ", ")}, projected ${std.text.join(order.projected, ", ")})")
+        }
+    }
+    if check { return success(command, Data { summary: text }) }
+    success(command, Data { summary: text, schema_diff: .Some(report.clone()) })
+}
+
+priv fn run_schema_diff(options: SchemaDiffOptions) -> Reply needs { std.sys.Fs } {
+    let source = diff_document(options.source) ?? return failure("db schema diff", backend_schema_issue())
+    let target = diff_document(options.target) ?? return failure("db schema diff", backend_schema_issue())
+    diff_result(hc_schema.compare(source, target), options.check)
+}

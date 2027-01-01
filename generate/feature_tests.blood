@@ -1,0 +1,128 @@
+namespace vamp
+
+priv fn feature_root() needs { std.sys.Fs } fails { std.sys.IoError } {
+    job_root()?
+    std.sys.Fs.make_dir_all("/project/config/features")?
+    std.sys.write_text("/project/config/features/notify.json",
+        r#"{"version":1,"generators":["scaffold","policy","helper","job","mailer"]}"#)?
+    std.sys.write_text("/project/config/mail.blood", "namespace blog\n    // vamp:begin mailers\n    // vamp:end mailers\n")?
+}
+
+priv fn comment_feature(preview: bool) -> Reply needs { std.sys.Fs } {
+    execute_generation("/project", generators(), .{ name: "generate feature", args: ["notify", "Comment", "body:str"], dry_run: preview })
+}
+
+test "a feature previews generated additions privately and publishes one repeatable batch" {
+    provide { std.sys.MemFs } {
+        feature_root()?
+        let routes = "/project/config/routes.blood"
+        let original_routes = std.sys.Fs.read_text(routes)?
+        std.sys.write_text(routes, "$original_routes// private host setting\n")?
+        let preview = comment_feature(true)
+        std.r#test.assert_eq(std.json.encode(preview.body.errors), preview.body.ok, true)
+        for path in ["config/routes/comments.blood", "app/permissions/comment.blood", "database/changes/001_create_vamp_jobs.blood",
+            "database/changes/002_create_comments.blood", "app/jobs/notify_comment.blood", "app/mailers/comment_notice.blood",
+            "test/permissions/comment_tests.blood", "config/jobs.blood"] {
+            assert preview.body.data.diff.contains("+++ $path\n")
+        }
+        assert !preview.body.data.diff.contains("private host setting")
+        assert !std.sys.Fs.exists("/project/.vamp")?
+        let first = comment_feature(false)
+        assert first.body.ok && first.body.data.changes == preview.body.data.changes && first.body.data.diff.is_empty()
+        assert std.sys.Fs.list("/project/.vamp/generators")?.len() == 1
+        let again = comment_feature(true)
+        assert again.body.ok && again.body.data.diff.is_empty()
+        for change in again.body.data.changes { assert change.operation == "unchanged" }
+        let edited = "${std.sys.Fs.read_text(routes)?}// hand edit\n"
+        std.sys.write_text(routes, edited)?
+        let batch = registered_batch("/project", "blog", .{ kind: "feature", record: "Comment" })?
+        let inverse = inverse_batch("/project", batch)?
+        apply_plan("/project", inverse)?
+        assert std.sys.Fs.read_text(routes)? == "$original_routes// private host setting\n// hand edit\n"
+        assert std.sys.Fs.list("/project/database/changes")?.is_empty()
+        assert std.sys.Fs.list("/project/.vamp/generators")?.is_empty()
+    }
+}
+
+test "a conflict in a late feature step writes nothing and edited outputs stop the entire inverse" {
+    provide { std.sys.MemFs } {
+        feature_root()?
+        let path = "/project/app/mailers/comment_notice.blood"
+        std.sys.Fs.make_dir_all("/project/app/mailers")?
+        std.sys.write_text(path, "handwritten")?
+        assert !comment_feature(false).body.ok
+        assert std.sys.Fs.read_text(path)? == "handwritten"
+        assert !std.sys.Fs.exists("/project/database/changes")?
+        assert !std.sys.Fs.exists("/project/.vamp")?
+    }
+    provide { std.sys.MemFs } {
+        feature_root()?
+        assert comment_feature(false).body.ok
+        let batch = registered_batch("/project", "blog", .{ kind: "feature", record: "Comment" })?
+        let path = "/project/app/jobs/notify_comment.blood"
+        std.sys.write_text(path, "reviewed by hand")?
+        assert (try inverse_batch("/project", batch)) is .Err(_)
+        assert !comment_feature(false).body.ok
+        assert std.sys.Fs.read_text(path)? == "reviewed by hand"
+        assert std.sys.Fs.exists("/project/database/changes/002_create_comments.blood")?
+    }
+}
+
+test "a feature shares an existing queue without claiming it and keeps the installer alive" {
+    provide { std.sys.MemFs } {
+        feature_root()?
+        assert generate_job("ProcessEntry", false).body.ok
+        assert comment_feature(false).body.ok
+        let owner = registered_batch("/project", "blog", .{ kind: "job", record: "ProcessEntry" })?
+        assert (try inverse_batch("/project", owner)) is .Err(_)
+        let batch = registered_batch("/project", "blog", .{ kind: "feature", record: "Comment" })?
+        assert !installs_queue(receipt_for(batch))
+        apply_plan("/project", inverse_batch("/project", batch)?)?
+        assert std.sys.Fs.exists("/project/database/changes/001_create_vamp_jobs.blood")?
+        assert (try inverse_batch("/project", owner)) is .Ok(_)
+    }
+}
+
+test "resource recipes supply their recorded schema to later components, associations and field changes" {
+    provide { std.sys.MemFs } {
+        feature_root()?
+        std.sys.write_text("/project/config/features/notify.json", r#"{"version":1,"generators":["resource","policy"]}"#)?
+        assert comment_feature(false).body.ok
+        assert std.sys.Fs.list("/project/database/changes")?.len() == 1
+        let spec = parse_resource(["Comment"])?
+        let linked = linked_spec("/project", "generate view", spec)?
+        assert normalized_fields(linked) == ["body:str"]
+        let (parent, migration) = registered_parent("/project", "comment")?
+        assert normalized_fields(parent) == ["body:str"] && migration == "database/changes/001_create_comments.blood"
+        let field = component_resource("generate field", ["Comment", "rank:i64=0"])?
+        assert field_target("/project", field)?.names.plural == "comments"
+        let json = component_resource("generate controller", ["Comment", "--output", "json"])?
+        assert public_spec("/project", json)?.fields[0].name == "body"
+    }
+}
+
+test "recipes reject unknown steps, duplicate layers, paths and edits between preview and publication" {
+    provide { std.sys.MemFs } {
+        feature_root()?
+        assert dispatch(["destroy", "feature", "Comment", "--dry-run"]).action is .Destroy(_)
+        let invalid: Vec<Vec<str>> = [["../x", "Post"], ["notify", "Post", "--owned"], ["notify", "Post", "x:references"]]
+        for args in invalid {
+            assert (try feature_input(args)) is .Err(_)
+        }
+        let spec = feature_input(["notify", "Comment", "body:str"])?
+        let batch = feature_batch("/project", "notify", spec)?
+        let work = prepare("/project", batch)?
+        let path = "/project/config/features/notify.json"
+        std.sys.write_text(path, r#"{"version":1,"generators":["resource","policy"]}"#)?
+        assert (try prepare("/project", batch)) is .Err(_)
+        assert (try apply_plan("/project", work)) is .Err(_)
+        assert !std.sys.Fs.exists("/project/database/changes")?
+        for input in [r#"{"version":1,"generators":[]}"#, r#"{"version":2,"generators":["resource"]}"#,
+            r#"{"version":1,"generators":["job"]}"#, r#"{"version":1,"generators":["scaffold","job","job"]}"#,
+            r#"{"version":1,"generators":["scaffold","plugin/foo"]}"#, r#"{"version":1,"generators":["resource"],"run":"foo"}"#] {
+            std.sys.write_text(path, input)?
+            assert !comment_feature(false).body.ok
+        }
+        assert !std.sys.Fs.exists("/project/.vamp")?
+    }
+}

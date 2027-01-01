@@ -1,0 +1,137 @@
+namespace vamp
+
+priv layer ToolRunner.TaskPreview: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        fail blood_issue("The preview must not invoke a compiler.")
+    }
+}
+
+priv fn workspace_task_files() needs { std.sys.Fs } fails { std.sys.IoError } {
+    graph_fixture()?
+    std.sys.write_text("/repo/vamp.tasks.json", r#"{"v":1,"tasks":[{"name":"prep","script":"prep.blood"}]}"#)?
+    std.sys.write_text("/repo/apps/cli/vamp.tasks.json", r#"{"v":1,"tasks":[
+        {"name":"verify","script":"verify.blood","depends":["local","renderer:prep"]},
+        {"name":"local","script":"local.blood","depends":["renderer:prep","renderer:prep"]}
+    ]}"#)?
+    std.sys.write_text("/repo/preview/vamp.tasks.json", r#"{"v":1,"tasks":[
+        {"name":"verify","script":"other.blood","depends":["renderer:prep"]}]}"#)?
+    for path in ["prep.blood", "apps/cli/local.blood", "apps/cli/verify.blood", "preview/other.blood"] {
+        std.sys.write_text("/repo/$path", "pub fn main() {}")?
+    }
+}
+
+test "task selection rejects invalid names and unbounded parallelism" {
+    let .Runner(req) = dispatch(["tasks", "run", "cli:verify", "--dry-run", "--parallel", "2", "--json"]).action else {
+        fail std.NotFound {}
+    }
+    assert req.workspace is .Some(opts) && opts.dry_run && opts.target == .Some("cli:verify") && opts.parallel == .Some(2)
+    let invalid: Vec<Vec<str>> = [["tasks", "run"], ["tasks", "run", "a:b:c"], ["tasks", "run", "a:"],
+        ["tasks", "run", "../file"], ["tasks", "run", "a", "b"], ["tasks", "run", "x", "--parallel", "0"],
+        ["tasks", "run", "x", "--parallel", "3"], ["tasks", "run", "x", "--write"]]
+    for args in invalid { assert exit_code(immediate(args).status) == 2 }
+}
+
+test "workspace task previews compute the shared closure and parallel batches without a compiler" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.TaskPreview, std.tasks.PoolTasks } {
+        workspace_task_files()?
+        assert plain_task_project("/repo/apps/cli/sub")?
+        let opts = WorkspaceTaskOptions { target: .Some("verify"), parallel: .Some(2), dry_run: true }
+        let result = execute_workspace_tasks("/repo/apps/cli/sub", opts)?
+        let plan = result.body.data.task_plan ?? fail std.NotFound {}
+        assert plan.steps.len() == 4 && plan.toolchain == "0.0.24"
+        assert plan.steps[0].id == "renderer:prep" && plan.steps[0].batch == 1
+        assert plan.steps[1].id == "cli:local" && plan.steps[1].batch == 2 && plan.steps[1].depends == ["renderer:prep"]
+        assert plan.steps[2].id == "preview:verify" && plan.steps[2].batch == 2
+        assert plan.steps[3].id == "cli:verify" && plan.steps[3].batch == 3
+        for step in plan.steps { assert step.status == "planned" }
+        let one = execute_workspace_tasks("/repo", .{ target: .Some("cli:verify"), dry_run: true })?
+        assert one.body.data.count == .Some(3) && !render(one).contains("preview:verify")
+        assert render(one).contains("after cli:local, renderer:prep")
+        let missing = try task_schedule([], .{ target: .Some("unknown") }, "")
+        assert missing is .Err(Diagnostic { code: "VAMP_UNKNOWN_TASK", .. })
+    }
+}
+
+test "task planning rejects malformed, missing, cyclic and escaping declarations before execution" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.TaskPreview, std.tasks.PoolTasks } {
+        workspace_task_files()?
+        for source in [
+            r#"{"v":2,"tasks":[]}"#,
+            r#"{"v":1,"tasks":[{"name":"prep","script":"prep.blood","depend":["missing"]}]}"#,
+            r#"{"v":1,"tasks":[{"name":"prep","script":"prep.blood","depends":["missing"]}]}"#,
+            r#"{"v":1,"tasks":[{"name":"prep","script":"prep.blood","depends":["cli:verify"]}]}"#,
+            r#"{"v":1,"tasks":[{"name":"prep","script":"prep.blood"},{"name":"prep","script":"prep.blood"}]}"#,
+            r#"{"v":1,"tasks":[{"name":"prep","script":"apps/cli/local.blood"}]}"#,
+            r#"{"v":1,"tasks":[{"name":"prep","script":"../other.blood"}]}"#,
+            r#"{"v":1,"tasks":[{"name":"prep","script":"missing.blood"}]}"#,
+            r#"{"v":1,"tasks":[{"name":"prep","script":"-run.blood"}]}"#,
+        ] {
+            std.sys.write_text("/repo/vamp.tasks.json", source)?
+            let code = try { let _ = execute_workspace_tasks("/repo", .{ target: .Some("verify") })?; "" } catch {
+                Diagnostic { code, .. } => code.clone(),
+                _ => ?,
+            }
+            assert code.starts_with("VAMP_TASK_")
+        }
+    }
+}
+
+priv layer ToolRunner.TaskScript(remove_peer: bool): ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if !(cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.24") { fail blood_issue("Incorrect pin.") }
+        if cmd.args == ["--json", "--version"] { return ChildReport { status: 0, stdout: r#"{"version":"0.0.24"}"# } }
+        if cmd.args == ["run", "--frozen", "/repo/prep.blood"] && cmd.cwd == "/repo" {
+            if remove_peer {
+                std.sys.Fs.remove("/repo/preview/other.blood") ?? fail blood_issue("Could not remove the test script.")
+            }
+            return ChildReport { status: 0, stdout: "untrusted output" }
+        }
+        if cmd.args == ["run", "--frozen", "/repo/apps/cli/local.blood"] && cmd.cwd == "/repo/apps/cli" {
+            return ChildReport { status: 17, stdout: "untrusted output" }
+        }
+        if cmd.args == ["run", "--frozen", "/repo/preview/other.blood"] && cmd.cwd == "/repo/preview" {
+            return ChildReport { status: 23, stdout: "untrusted output" }
+        }
+        fail blood_issue("Unexpected task.")
+    }
+}
+
+test "a failed task hides child output and stops before the dependent step" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.TaskScript(false), std.tasks.PoolTasks } {
+        workspace_task_files()?
+        let result = execute_workspace_tasks("/repo", .{ target: .Some("cli:verify") })?
+        assert !result.body.ok && result.body.errors[0].code == "VAMP_TASK_FAILED"
+        assert render(result).contains("cli:local") && render(result).contains("17")
+        assert !std.json.encode(result.body).contains("untrusted output")
+        let plan = result.body.data.task_plan ?? fail std.NotFound {}
+        assert plan.steps[0].status == "passed" && plan.steps[1].status == "failed" && plan.steps[2].status == "planned"
+    }
+}
+
+test "a failed parallel batch reports both errors in plan order and leaves dependents planned" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.TaskScript(false), std.tasks.PoolTasks } {
+        workspace_task_files()?
+        let result = execute_workspace_tasks("/repo", .{ target: .Some("verify"), parallel: .Some(2) })?
+        assert exit_code(result.status) == 1 && !result.body.ok && result.body.errors.len() == 2
+        let errors = result.body.errors
+        assert errors[0].code == "VAMP_TASK_FAILED" && errors[0].message == "cli:local failed. Blood exited with status 17."
+        assert errors[1].code == "VAMP_TASK_FAILED" && errors[1].message == "preview:verify failed. Blood exited with status 23."
+        assert !std.json.encode(result.body).contains("untrusted output") && !render(result).contains("untrusted output")
+        let plan = result.body.data.task_plan ?? fail std.NotFound {}
+        assert plan.steps[0].status == "passed" && plan.steps[1].status == "failed"
+        assert plan.steps[2].status == "failed" && plan.steps[3].status == "planned"
+    }
+}
+
+test "a prerequisite removing a script fails that step before its parallel peer starts" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.TaskScript(true), std.tasks.PoolTasks } {
+        workspace_task_files()?
+        let result = execute_workspace_tasks("/repo", .{ target: .Some("verify"), parallel: .Some(2) })?
+        assert exit_code(result.status) == 1 && !result.body.ok && result.body.errors.len() == 1
+        assert result.body.errors[0].code == "VAMP_TASK_SCRIPT" && render(result).contains("preview:verify failed.")
+        assert !std.json.encode(result.body).contains("untrusted output")
+        let plan = result.body.data.task_plan ?? fail std.NotFound {}
+        assert plan.steps[0].status == "passed" && plan.steps[1].status == "planned"
+        assert plan.steps[2].status == "failed" && plan.steps[3].status == "planned"
+    }
+}

@@ -1,0 +1,301 @@
+namespace vamp
+
+priv struct PerformanceRequest {
+    verb: str
+    mode: str = "run"
+    name: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct Measurement {
+    name: str
+    time_ns: f64
+    @std.Json(omit_empty) p95_ns: Option<f64> = .None
+    @std.Json(omit_empty) baseline_ns: Option<f64> = .None
+    @std.Json(omit_empty) change_pct: Option<f64> = .None
+    @std.Json(omit_empty) heap_allocs: Option<u64> = .None
+    @std.Json(omit_empty) instructions: Option<u64> = .None
+}
+
+@derive(std.Json, Eq)
+priv struct PerformanceReport {
+    blood: str
+    mode: str
+    @std.Json(omit_empty) baseline: str = ""
+    verdict: str
+    results: Vec<Measurement>
+}
+
+priv fn performance_commands() -> Vec<Command> {
+    let commands: Vec<Command> = [
+        Command { handler: .Performance, info: .{
+            path: "fmt", usage: "vamp fmt --check", description: "Check formatting with the project compiler when supported. Never rewrite files.",
+            requires_app: true, arguments: ["--check"], examples: ["vamp fmt --check --json"],
+        } }
+    ]
+    for verb in ["bench", "profile"] {
+        let target = if verb == "bench" { "public bench_* functions" } else { "the package entry" }
+        commands.push(Command { handler: .Performance, info: .{
+            path: verb.clone(), usage: "vamp $verb [--save NAME | --compare NAME]",
+            description: "Run $target with Blood. Save a local baseline or compare against an existing one.",
+            requires_app: true, mutating: true, arguments: ["[--save NAME | --compare NAME]"],
+            examples: ["vamp $verb", "vamp $verb --save before", "vamp $verb --compare before --json"],
+        } })
+    }
+    commands
+}
+
+priv fn parse_performance(verb: str, args: Vec<str>) -> Action {
+    if verb == "fmt" {
+        if args == ["--check"] { return .Performance(.{ verb: "fmt", mode: "check" }) }
+        return .Print(usage_error(verb, code: "VAMP_FMT_OPTIONS", message: "Only --check is supported.", next: "vamp fmt --check"))
+    }
+    if args.is_empty() { return .Performance(.{ verb: verb.clone() }) }
+    if args.len() != 2 || (args[0] != "--save" && args[0] != "--compare") ||
+       !pkg_label(args[1]) || args[1].len() > 64 {
+        return .Print(usage_error(verb, code: "VAMP_PERFORMANCE_OPTIONS",
+            message: "Choose --save NAME or --compare NAME. Use a short local name without paths.", next: "vamp help $verb"))
+    }
+    .Performance(.{ verb: verb.clone(), mode: if args[0] == "--save" { "save" } else { "compare" }, name: args[1].clone() })
+}
+
+// Decode only measurements and comparison evidence. Source paths, arbitrary
+// program output, command lines, compiler notes and caches stay out of replies.
+@derive(std.Json)
+priv struct PerformanceStatus { ok: bool, error: str = "", exit_code: Option<u8> = .None }
+@derive(std.Json)
+priv struct BenchPoint { name: str, ck: u64, median_ns: f64, p95_ns: f64 }
+@derive(std.Json)
+priv struct BenchBaseline { v: u64, target: str, rows: Vec<BenchPoint> }
+@derive(std.Json)
+priv struct BenchRun { baseline: BenchBaseline }
+@derive(std.Json)
+priv struct ProfileReceipt { schema: str, entry: str, triple: str, wall_ns: u64, checksum: u64 }
+@derive(std.Json)
+priv struct ProfileTarget { entry: str, triple: str, checksum: u64 }
+@derive(std.Json, Copy)
+priv struct ProfileSummary { wall_ns: u64, heap_allocs: Option<u64> = .None, insns: Option<u64> = .None }
+@derive(std.Json)
+priv struct ProfileComparison { verdict: str, checksum_ok: bool }
+@derive(std.Json)
+priv struct ProfileRun {
+    schema: str
+    target: ProfileTarget
+    summary: ProfileSummary
+    compare: Option<ProfileComparison> = .None
+}
+
+priv fn performance_invalid() -> Diagnostic {
+    Diagnostic { code: "VAMP_PERFORMANCE_REPORT",
+        message: "Blood did not return a supported measurement report. Check the pinned compiler and target." }
+}
+
+priv fn performance_mismatch() -> Diagnostic {
+    Diagnostic { code: "VAMP_PERFORMANCE_MISMATCH",
+        message: "The target, measured functions or result checksum differ from the baseline.",
+        hint: .Some("Use the same program and inputs. Return a stable checksum from every benchmark.") }
+}
+
+priv fn validate_bench(scan: BenchBaseline) fails { Diagnostic } {
+    if scan.v != 1 || !safe_token(scan.target) || scan.rows.is_empty() || scan.rows.len() > 256 { fail performance_invalid() }
+    let names = Set.new<str>()
+    for row in scan.rows {
+        if !safe_token(row.name) || names.contains(row.name) || !row.median_ns.is_finite() || row.median_ns < 0.0 ||
+           !row.p95_ns.is_finite() || row.p95_ns < 0.0 { fail performance_invalid() }
+        let _ = names.insert(row.name.clone())
+    }
+}
+
+priv fn profile_receipt(text: str, app: Project) -> ProfileReceipt fails { Diagnostic } {
+    let receipt = std.json.decode<ProfileReceipt>(text) ?? fail performance_invalid()
+    if receipt.schema != "blood.profile.receipt.v2" || receipt.entry != app.entry || !safe_token(receipt.triple) {
+        fail performance_mismatch()
+    }
+    receipt
+}
+
+priv fn measured_change(mut result: Measurement, previous: f64) fails { Diagnostic } {
+    result.baseline_ns = .Some(previous)
+    if previous > 0.0 {
+        let percent = (result.time_ns / previous - 1.0) * 100.0
+        if !percent.is_finite() { fail performance_invalid() }
+        result.change_pct = .Some(percent)
+    }
+}
+
+priv fn performance_data(app: Project, request: PerformanceRequest, child: ChildReport, baseline: str) -> PerformanceReport
+    fails { Diagnostic } {
+    let compare = request.mode == "compare"
+    let report = PerformanceReport { blood: app.pin.clone(), mode: request.mode.clone(), baseline: request.name.clone(),
+        verdict: if compare { "compared" } else if request.mode == "save" { "saved" } else { "measured" }, results: [] }
+    if request.verb == "bench" {
+        let run = std.json.decode<BenchRun>(child.stdout) ?? fail performance_invalid()
+        validate_bench(run.baseline)?
+        let old = if compare {
+            let before = std.json.decode<BenchBaseline>(baseline) ?? fail performance_invalid()
+            validate_bench(before)?
+            if before.target != run.baseline.target || before.rows.len() != run.baseline.rows.len() { fail performance_mismatch() }
+            before.rows
+        } else { Vec.new<BenchPoint>() }
+        for row in run.baseline.rows {
+            let result = Measurement { name: row.name.clone(), time_ns: row.median_ns, p95_ns: .Some(row.p95_ns) }
+            if compare {
+                for point in old {
+                    if point.name != row.name { continue }
+                    if point.ck != row.ck { fail performance_mismatch() }
+                    measured_change(mut result, point.median_ns)?
+                }
+                if result.baseline_ns is .None { fail performance_mismatch() }
+            }
+            report.results.push(result)
+        }
+    } else {
+        let run = std.json.decode<ProfileRun>(child.stdout) ?? fail performance_invalid()
+        if run.schema != "blood.profile.v1" || run.target.entry != app.entry { fail performance_invalid() }
+        let result = Measurement { name: app.entry.clone(), time_ns: run.summary.wall_ns.to_f64(),
+            instructions: run.summary.insns, heap_allocs: run.summary.heap_allocs }
+        if compare {
+            let old = profile_receipt(baseline, app)?
+            let evidence = run.compare ?? fail performance_invalid()
+            if !evidence.checksum_ok || old.checksum != run.target.checksum || old.triple != run.target.triple { fail performance_mismatch() }
+            if !safe_token(evidence.verdict) { fail performance_invalid() }
+            report.verdict = evidence.verdict.clone()
+            measured_change(mut result, old.wall_ns.to_f64())?
+        }
+        report.results.push(result)
+    }
+    report
+}
+
+priv fn performance_summary(report: PerformanceReport, verb: str) -> str {
+    let unit = if verb == "bench" { "ns/iteration (median)" } else { "ms wall time" }
+    let scale = if verb == "bench" { 1.0 } else { 1000000.0 }
+    let text = "Blood ${report.blood} · $verb · ${report.verdict}"
+    if !report.baseline.is_empty() { text.push(" · baseline ${report.baseline}") }
+    for row in report.results {
+        text.push("\n${row.name}  ${std.text.fmt_f64_fixed(row.time_ns / scale, 3)} $unit")
+        if row.baseline_ns is .Some(base) {
+            text.push("  baseline ${std.text.fmt_f64_fixed(base / scale, 3)}")
+            if row.change_pct is .Some(change) { text.push("  change ${std.text.fmt_f64_fixed(change, 2)}%") }
+        }
+        if row.p95_ns is .Some(p95) { text.push("  p95 ${std.text.fmt_f64_fixed(p95, 3)} ns") }
+        if row.instructions is .Some(count) { text.push("  instructions $count") }
+        if row.heap_allocs is .Some(allocs) { text.push("  heap allocations $allocs") }
+    }
+    text
+}
+
+priv fn performance_call(app: Project, request: PerformanceRequest, staged: str) -> ChildReport
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let args: Vec<str> = ["--json", request.verb.clone()]
+    if request.verb == "fmt" { args.push("--check"); args.push(app.member.clone()) }
+    else {
+        args.push(if request.verb == "bench" { app.member.clone() } else { app.entry.clone() })
+        args.push("--frozen")
+        // An ephemeral save gives bench the same v1 result shape in every mode.
+        args.push(if request.mode == "compare" { "--compare" } else { "--save" })
+        args.push(staged.clone())
+    }
+    let cmd = tool_command(app.workspace, "blood", move args, app.pin)
+    cmd.timeout_ns = 600_000_000_000
+    ToolRunner.run(cmd)?
+}
+
+priv fn performance_status(app: Project, verb: str, child: ChildReport) -> PerformanceStatus fails { Diagnostic } {
+    if child.stdout.len() > 1_048_576 { fail performance_invalid() }
+    let status = std.json.decode<PerformanceStatus>(child.stdout) ?? fail performance_invalid()
+    if status.error == "unknown_command" || status.error == "unknown_flag" {
+        let feature = if verb == "fmt" { "formatting checks" } else { "$verb baseline measurements" }
+        fail Diagnostic { code: "VAMP_PERFORMANCE_UNSUPPORTED",
+            message: "Blood ${app.pin} does not support $feature. No fallback was run." }
+    }
+    if status.error == "no_benchmarks" {
+        fail Diagnostic { code: "VAMP_NO_BENCHMARKS", message: "No matching Blood benchmarks.",
+            hint: .Some("Define a public bench_* function taking mut b: std.perf.Bencher and returning u64.") }
+    }
+    if status.ok != (child.status == 0) || (status.exit_code is .Some(code) && code != child.status) { fail performance_invalid() }
+    status
+}
+
+priv fn baseline_path(request: PerformanceRequest, app: Project) -> str {
+    ".vamp/performance/${request.verb}-${app.pin}-${request.name}.json"
+}
+
+priv fn measure_project(app: Project, request: PerformanceRequest) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let verb = request.verb
+    if verb == "fmt" {
+        let child = performance_call(app, request, "")?
+        let status = performance_status(app, verb, child)?
+        if !status.ok { fail Diagnostic { code: "VAMP_FMT_CHECK", message: "The Blood formatting check failed. Review blood fmt --check." } }
+        return success(verb, Data { summary: "Blood ${app.pin} · Formatting check passed.", child_status: .Some(0) })
+    }
+    if verb == "profile" && app.entry.is_empty() {
+        fail Diagnostic { code: "VAMP_BLOOD_LIBRARY", message: "Profile requires a package with an executable entry." }
+    }
+    let path = baseline_path(request, app)
+    let baseline = ""
+    if request.mode != "run" {
+        let exists = inspect_path(app.root, path, false)?
+        if request.mode == "save" && exists {
+            fail plan_problem(path, "This baseline already exists. Choose another name.")
+        }
+        if request.mode == "compare" {
+            if !exists {
+                fail Diagnostic { code: "VAMP_BASELINE_MISSING",
+                    message: "No $verb baseline named ${request.name} for Blood ${app.pin} in this project.",
+                    hint: .Some("Run vamp $verb --save ${request.name} first.") }
+            }
+            let file = std.sys.Fs.read_regular_bounded_nofollow("${app.root}/$path", 1_048_576) ?? fail performance_invalid()
+            baseline = file.to_str() ?? fail performance_invalid()
+            if verb == "bench" { validate_bench(std.json.decode<BenchBaseline>(baseline) ?? fail performance_invalid())? }
+            else { let _ = profile_receipt(baseline, app)? }
+        }
+    }
+    // Blood also creates a .lock sidecar. Keep both in a private scratch
+    // directory, and publish only a complete validated receipt on --save.
+    let scratch = if request.mode == "save" { std.r#test.TempDir.new_in(app.root, "vamp-measure")? }
+        else { std.r#test.TempDir.new()? }
+    defer scratch.close_quiet()
+    let staged = scratch.join("baseline.json")?
+    if request.mode == "compare" { exclusive(staged, baseline)? }
+    let child = performance_call(app, request, staged)?
+    let status = performance_status(app, verb, child)?
+    let report = performance_data(app, request, child, baseline)?
+    if !status.ok { report.verdict = if child.status == 2 && request.mode == "compare" { "regression" } else { "failed" } }
+    if request.mode == "save" && status.ok {
+        let file = std.sys.Fs.read_regular_bounded_nofollow(staged, 1_048_576) ?? fail performance_invalid()
+        let record = file.to_str() ?? fail performance_invalid()
+        if verb == "bench" { validate_bench(std.json.decode<BenchBaseline>(record) ?? fail performance_invalid())? }
+        else { let _ = profile_receipt(record, app)? }
+        for dir in [".vamp", ".vamp/performance"] {
+            if !inspect_path(app.root, dir, true)? { std.sys.Fs.create_dir_mode("${app.root}/$dir", 448)? }
+        }
+        if inspect_path(app.root, path, false)? { fail plan_problem(path, "Choose an unused baseline name.") }
+        publish_new(staged, "${app.root}/$path")?
+    }
+    let summary = performance_summary(report, verb)
+    let result = success(verb, Data { summary, performance: .Some(report), child_status: .Some(child.status) })
+    if !status.ok {
+        result.body.ok = false
+        result.status = .Failed
+        result.body.errors.push(Diagnostic { code: "VAMP_PERFORMANCE_FAILED", message: "Blood rejected the $verb result." })
+    }
+    result
+}
+
+priv fn execute_performance(request: PerformanceRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try {
+        let app = tool_project(std.sys.Fs.resolve(".")?)?
+        measure_project(app, request)?
+    } catch {
+        std.sys.IoError { .. } => failure(request.verb, Diagnostic { code: "VAMP_PERFORMANCE_IO",
+            message: "Check access to the package, temporary directory and local performance baselines." }),
+        issue => {
+            let conflict = issue.code == "VAMP_PLAN_CONFLICT"
+            let reply = failure(request.verb, issue)
+            if conflict { reply.status = .Conflict }
+            reply
+        },
+    }
+}

@@ -1,0 +1,46 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct WorkspaceChoice { v: u8, selected: Vec<str>, complete: bool, fallback: str }
+
+priv fn highlight_choice(home: str, cli: str, base: str = "HEAD") -> WorkspaceChoice
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let reply = offline_blood(home, cli, "$home/highlight/cli", ["workspace", "--changed", base.clone(), "--json"])?
+    let data = std.json.decode<CliResponse>(reply)?.data.get("workspace")?
+    std.json.decode<WorkspaceChoice>(std.json.encode(data))?
+}
+
+@timeout(ms: 90000)
+test "workspace selects only affected consumers in a disposable Blood Highlight checkout" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let source = std.sys.Env.var("VAMP_TEST_BLOOD_HIGHLIGHT") ?? ""
+        if source.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_HIGHLIGHT to a clean local Blood Highlight clone") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let home = temp.path()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = "$home/highlight"
+        let path = std.sys.Fs.resolve(source)?
+        assert std.sys.Fs.lstat("$path/.git")?.kind == .Dir
+        let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", path, root.clone()])?
+        let initial = highlight_choice(home, cli)?
+        assert initial.v == 1 && initial.complete && initial.fallback.is_empty() && initial.selected.is_empty()
+        let all: Vec<str> = ["blood_highlight", "blood_highlight_cli", "blood_obsidian"]
+        for file in ["highlight.blood", "cli/main.blood", "integrations/obsidian/bridge.blood", "workspace.blood"] {
+            let target = "$root/$file"
+            assert std.sys.Fs.resolve(target)? == target
+            let before = std.sys.Fs.read_text(target)?
+            std.sys.write_text(target, "$before\n// local test change\n")?
+            let choice = highlight_choice(home, cli)?
+            if file == "cli/main.blood" { assert choice.selected == ["blood_highlight_cli"] }
+            else if file == "integrations/obsidian/bridge.blood" { assert choice.selected == ["blood_obsidian"] }
+            else { assert choice.selected == all }
+            assert choice.fallback.is_empty() == (file != "workspace.blood")
+            std.sys.write_text(target, before)?
+        }
+        let missing = highlight_choice(home, cli, "missing-revision")?
+        assert missing.selected == all && !missing.fallback.is_empty()
+        assert highlight_choice(home, cli)?.selected.is_empty()
+    }
+}

@@ -115,6 +115,35 @@ test "Web commands use the supported compiler regardless of shell selection and 
     }
 }
 
+test "frozen fetch and compiler commands share the selected package cache without forwarding it to apps" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOOD_PKG_CACHE", "/cache/locked packages")
+        let cache = "BLOOD_PKG_CACHE=/cache/locked packages"
+        let fetch = blood_command("/private/stage", ["--json", "pkg", "fetch", "--offline", "--frozen"], "0.0.24")
+        assert (fetch.env ?? []).contains(cache)
+        for action in ["run", "check", "test", "build"] {
+            assert (tool_command("/repo", "blood", [action.clone()]).env ?? []).contains(cache)
+        }
+        assert !(tool_command("/repo", "/repo/tmp/bin/app", []).env ?? []).contains(cache)
+    }
+}
+
+test "only Blood children inherit explicit offline mode exactly once" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOOD_OFFLINE", "1")
+        std.sys.Env.Test.set("API_TOKEN", "private")
+        let lock = tool_command("/app", "blood", ["pkg", "lock"])
+        let managed = blood_command("/app", ["--json", "pkg", "fetch"], "0.0.28")
+        assert (lock.env ?? []) == ["BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_TOOLCHAIN=$VAMP_BLOOD", "BLOOD_OFFLINE=1"]
+        assert (managed.env ?? []) == ["BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_OFFLINE=1", "BLOOD_TOOLCHAIN=0.0.28"]
+        assert (tool_command("/app", "/app/tmp/bin/app", []).env ?? []) == ["BLOOD_TOOLCHAIN_AUTO=0"]
+        for value in ["0", "yes", "1 ", "private"] {
+            std.sys.Env.Test.set("BLOOD_OFFLINE", value)
+            assert (blood_command("/app", ["--version"], "").env ?? []) == ["BLOOD_TOOLCHAIN_AUTO=0"]
+        }
+    }
+}
+
 test "child failures cannot pass as a completed invocation" {
     let failure = std.sys.BytesOutput { status: .Code(0), stdout: [], truncated: true }
     assert (try child_report(failure)) is .Err(_)
@@ -160,6 +189,25 @@ test "test reports distinguish empty selections and retain focused replay inform
     let failed = adapt_report(app, "test", ChildReport { status: 1, stdout: r#"{"ok":false,"picked":1,"choices":[{"name":"news.hidden","observation":{"stop":"Failed","detail":"assertion failed","rerun":"blood test 'news.hidden' --replay bt1_fixture"}}]}"# })
     assert failed.body.next[0].contains("bt1_fixture")
     assert failed.body.errors[0].message.contains("news.hidden")
+}
+
+test "test discovery preserves compiler refusals before Blood can pick any tests" {
+    let app = Project { root: "/news", workspace: "/news", member: ".", name: "news", entry: "news.main", pin: "0.0.24" }
+    let duplicate = r#"{"ok":false,"picked":0,"refusals":[{"name":"request","why":"[load] rejected duplicate_definition: private symbol at previous.blood:3:1\n3 | source text"}]}"#
+    let failure = adapt_report(app, "test", ChildReport { status: 2, stdout: duplicate })
+    assert !failure.body.ok && failure.body.data.count == .Some(0)
+    assert failure.body.errors.len() == 1 && failure.body.data.failed == .Some(1)
+    let issue = failure.body.errors[0]
+    assert issue.code == "VAMP_COMPILER" && issue.compiler_code == "duplicate_definition"
+    assert issue.path == .Some("previous.blood") && issue.line == .Some(3) && issue.column == .Some(1)
+    let output = std.json.encode(failure.body)
+    assert !output.contains("private symbol") && !output.contains("source text")
+    let listing = r#"{"ok":false,"listing":true,"picked":0,"refusals":[{"why":"no matching tests"}],"diagnostics":["[load] rejected syntax_error at app.blood:8:2"]}"#
+    let failed = adapt_report(app, "test", ChildReport { status: 2, stdout: listing })
+    assert failed.body.errors[0].compiler_code == "syntax_error" && failed.body.data.failed == .Some(1)
+    let miss = r#"{"ok":false,"listing":true,"picked":0,"refusals":[{"why":"no matching tests"}]}"#
+    let empty = adapt_report(app, "test", ChildReport { status: 2, stdout: miss })
+    assert empty.body.errors[0].code == "VAMP_NO_TESTS"
 }
 
 test "test flags and discovery are validated before opening a project" {

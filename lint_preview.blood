@@ -1,0 +1,117 @@
+namespace vamp
+
+@derive(cli.Command, Copy)
+priv struct LintOptions {
+    fix: bool = false
+    dry_run: bool = false
+    limit: Option<u64> = .None
+    verbose: bool = false
+}
+
+// Omit source snippets, names and free-form compiler messages. The suggestion
+// for an applicable site describes the proposed edit without a source diff.
+@derive(std.Json)
+priv struct LintSite {
+    rule: str
+    severity: str
+    fixable: bool
+    span: Option<Span> = .None
+    suggestion: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct LintScan {
+    schema_version: u64
+    count: u64
+    findings: Vec<LintSite>
+}
+
+@derive(std.Json)
+priv struct LintDryRun {
+    ok: bool
+    lint: LintScan
+    sites: u64
+    written: bool
+    remaining: u64
+}
+
+@derive(std.Json)
+priv struct LintRefusal { error: str }
+
+priv fn lint_preview_reply(app: Project, child: ChildReport, options: ReportOptions) -> Reply fails { Diagnostic } {
+    let invalid = Diagnostic { code: "VAMP_LINT_REPORT",
+        message: "Blood did not return a valid lint preview. Check the project with vamp lint." }
+    let unsupported = Diagnostic { code: "VAMP_LINT_UNSUPPORTED",
+        message: "Blood ${app.pin} does not support lint fix previews.",
+        hint: .Some("Run vamp lint or check the selected compiler with vamp blood current.") }
+    if (try std.json.decode<LintRefusal>(child.stdout)) is .Ok(error) &&
+        (error.error == "unknown_flag" || error.error == "unknown_command") { fail unsupported }
+    // Both supported compilers return a plain lint report when no fixes exist.
+    let plan = if (try std.json.decode<LintDryRun>(child.stdout)) is .Ok(report) {
+        if report.written || report.ok != (child.status == 0) { fail invalid }
+        report
+    } else if (try std.json.decode<LintScan>(child.stdout)) is .Ok(scan) {
+        let remaining = 0u64
+        for item in scan.findings {
+            if item.fixable { fail unsupported }
+            if item.severity != "advice" { remaining += 1 }
+        }
+        LintDryRun { ok: child.status == 0, lint: scan, sites: 0, written: false, remaining }
+    } else {
+        if child.status != 0 && (try std.json.decode<Report>(child.stdout)) is .Ok(report) &&
+            !report.diagnostics.is_empty() { return adapt_report(app, "lint", child, options) }
+        fail invalid
+    }
+    if plan.lint.schema_version != 1 { fail unsupported }
+    if child.status > 1 || plan.lint.count != plan.lint.findings.len() ||
+       plan.ok != (plan.remaining == 0) || plan.remaining > plan.lint.count { fail invalid }
+    let limit = options.limit ?? if options.verbose { 20 } else { 5 }
+    let result = success("lint", Data { child_status: .Some(child.status), count: .Some(plan.sites),
+        lint_findings: .Some(plan.lint.count), failed: .Some(plan.remaining),
+        summary: "Blood ${app.pin} · Proposed fixes  ${plan.sites} · Unresolved warnings or errors  ${plan.remaining}\nNo sources changed." })
+    let sites = 0u64
+    let omitted = 0u64
+    for item in plan.lint.findings {
+        if !safe_token(item.rule) { fail invalid }
+        let path = "project"
+        let line = ""
+        if item.span is .Some(span) {
+            let file = span.file.strip_prefix("${app.member}/") ?? span.file
+            if !safe_relative(file) || !file.ends_with(".blood") || span.line == 0 || span.col == 0 { fail invalid }
+            path = file.clone()
+            line = ":${span.line}:${span.col}"
+        }
+        if item.fixable {
+            sites += 1
+            if sites > limit { omitted += 1; continue }
+            let reason = "${item.rule}$line"
+            if item.suggestion is .Some(text) { reason.push("  ${one_line(text)}") }
+            result.body.data.changes.push(Change { path, operation: "preview", reason })
+        } else if item.severity != "advice" {
+            if result.body.errors.len() >= limit { omitted += 1; continue }
+            let issue = Diagnostic { code: "VAMP_LINT", message: "$path$line  ${item.rule}" }
+            if item.span is .Some(span) {
+                issue.path = .Some(path)
+                issue.line = .Some(span.line)
+                issue.column = .Some(span.col)
+            }
+            result.body.errors.push(issue)
+        }
+    }
+    if sites != plan.sites { fail invalid }
+    if omitted > 0 {
+        result.body.data.truncated = .Some(omitted)
+        result.body.data.summary.push(" Omitted  $omitted. Increase --limit for details.")
+    }
+    if !plan.ok {
+        result.status = .Failed
+        result.body.ok = false
+        result.body.next = ["vamp lint"]
+    }
+    result
+}
+
+priv fn preview_lint(app: Project, options: ReportOptions) -> Reply needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let child = run_blood(app, ["lint", app.member.clone(), "--fix", "--dry-run", "--frozen"])?
+    lint_preview_reply(app, child, options)?
+}

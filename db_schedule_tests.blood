@@ -1,0 +1,134 @@
+namespace vamp
+
+test "schedule retirement keeps the group, journal, cancelled state and approval separate" {
+    let approval = std.text.repeat("a", 64)
+    for verb in ["schedule-plan", "schedule-retire"] {
+        let retire = verb == "schedule-retire"
+        let help = immediate(["help", "db", "protection", verb.clone()])
+        assert help.body.ok && help.body.data.commands.len() == 1
+        let info = help.body.data.commands[0]
+        assert info.path == "db protection $verb" && !info.requires_app && info.mutating == retire
+        assert info.usage.contains("GROUP_FILE JOURNAL STATE") && info.usage.contains("APPROVAL") == retire
+        let expected: Vec<str> = ["protection", verb.clone(), "private group.json", "app data.hcx", "daily state"]
+        if retire { expected.push(approval.clone()) }
+        let words: Vec<str> = ["db", "--json"]
+        for arg in expected { words.push(arg.clone()) }
+        let request = dispatch(words)
+        let .DbProtection(name, args) = request.action else { fail std.NotFound {} }
+        assert request.json && name == info.path && args == expected
+        assert immediate(["db", "protection", verb.clone(), "group", "journal"]).status is .Usage
+        for i in [4u64, 5, 6] {
+            for path in ["", " ", "--fixture-private", "private\0file"] {
+                let invalid = words.clone()
+                invalid[i] = path.clone()
+                let result = immediate(invalid)
+                assert result.status is .Usage && !render(result).contains("fixture-private")
+            }
+        }
+        words.push("extra")
+        assert immediate(words).status is .Usage
+    }
+    assert immediate(["db", "protection", "schedule-retire", "group", "journal", "state"]).status is .Usage
+    for token in [approval.upper(), std.text.repeat("g", 64), std.text.repeat("a", 63), std.text.repeat("b", 65)] {
+        assert immediate(["db", "protection", "schedule-retire", "group", "journal", "state", token.clone()]).status is .Usage
+    }
+}
+
+test "schedule retirement probes separately and forwards only shared storage aliases" {
+    provide { std.sys.Env.Test } {
+        for name in ["HC_BACKUP_DEST_OFFSITE", "HC_BACKUP_KEY_BACKUP_KEY", "HC_BACKUP_ORIGINALS_MEDIA",
+            "HC_BACKUP_RECEIPTS_RECOVERY", "HC_BACKUP_UNRELATED", "DATABASE_URL"] {
+            std.sys.Env.Test.set(name, "/private/$name")
+        }
+        let group = protection_command("/operator", ["protection", "original-group-plan", "group", "journal", "8", "1"])
+        let aliases = group.env ?? fail std.NotFound {}
+        assert aliases.len() == 4
+        for verb in ["schedule-plan", "schedule-retire"] {
+            let (probe, capability, limit) = protection_probe(verb)
+            assert probe == "--schedule-version" && capability == "protection_schedule=1" && limit == 16_385
+            assert maintenance_invocation("/operator", ["protection", probe]).env == .Some([])
+            let cmd = protection_command("/operator", ["protection", verb.clone(), "group", "journal", "state"])
+            assert cmd.env == group.env
+        }
+    }
+}
+
+priv fn schedule_fixture() -> ScheduleRetirement {
+    ScheduleRetirement { status: "review", retiring: std.text.repeat("a", 64), successor: std.text.repeat("b", 64),
+        destination: "offsite", replacement_destination: "backup-2", remaining: 15, oldest_ns: 20, through_ns: 30,
+        sequence: 7, copies: 64, replicated: true, receipts: 4096, approval: std.text.repeat("c", 64) }
+}
+
+priv fn schedule_stdout(raw: str) -> std.sys.BytesOutput {
+    std.sys.BytesOutput { status: .Code(0), stdout: std.bytes.of_str("$raw\n"), stderr: std.bytes.of_str("fixture-private") }
+}
+
+test "schedule retirement validates the successor independently of destination alias and binds the exact approval" {
+    let plan = ["protection", "schedule-plan", "group", "journal", "fixture-private"]
+    let report = schedule_fixture()
+    let apply = ["protection", "schedule-retire", "group", "journal", "fixture-private", report.approval.clone()]
+    let upper = std.json.encode(report)
+    report.replacement_destination = report.destination.clone()
+    report.remaining = 1
+    report.oldest_ns = 0
+    report.through_ns = 0
+    report.sequence = 1
+    report.copies = 0
+    report.receipts = 0
+    report.replicated = false
+    for raw in [upper, std.json.encode(report)] {
+        let retired = raw.replace("review", "retired")
+        assert !schedule_result(plan, retired) && !schedule_result(apply, raw)
+        assert !schedule_result(apply, retired.replace(report.approval, std.text.repeat("d", 64)))
+        let review = protection_output("db protection schedule-plan", plan, schedule_stdout(raw))
+        assert review.body.ok && render(review) == "$raw\n"
+        let applied = protection_output("db protection schedule-retire", apply, schedule_stdout(retired))
+        assert applied.body.ok && render(applied) == "$retired\n"
+        applied.json = true
+        assert render(applied).contains("\"protection\":$retired") && !render(applied).contains("fixture-private")
+    }
+}
+
+test "schedule retirement rejects malformed or private reports without disclosing operator output" {
+    let args = ["protection", "schedule-plan", "group", "journal", "fixture-private"]
+    let name = "db protection schedule-plan"
+    let report = schedule_fixture()
+    let raw = std.json.encode(report)
+    for bad in [raw.replace(report.successor, report.retiring), raw.replace(report.successor, report.successor.upper()),
+        raw.replace(report.retiring, std.text.repeat("d", 63)), raw.replace(report.approval, report.approval.upper()),
+        raw.replace("offsite", "../fixture-private"), raw.replace("backup-2", "BAD_NAME"), raw.replace("review", "cancelled"),
+        raw.replace("\"remaining\":15", "\"remaining\":0"), raw.replace("\"remaining\":15", "\"remaining\":16"),
+        raw.replace("\"oldest_ns\":20", "\"oldest_ns\":-1"), raw.replace("\"through_ns\":30", "\"through_ns\":19"),
+        raw.replace("\"sequence\":7", "\"sequence\":0"), raw.replace("\"copies\":64", "\"copies\":65"),
+        raw.replace("\"receipts\":4096", "\"receipts\":4097"), raw.replace("\"replicated\":true,", ""),
+        raw.replace("\"replicated\":true", "\"replicated\":true,\"file\":\"fixture-private\""),
+        raw.replace("\"copies\":64", "\"copies\":64,\"copies\":64"),
+        raw.replace("\"sequence\":7,\"copies\":64", "\"copies\":64,\"sequence\":7"),
+        "$raw\n$raw", " $raw", std.text.repeat("x", 16_385)] {
+        let denied = protection_output(name, args, schedule_stdout(bad))
+        assert !denied.body.ok && !render(denied).contains(report.approval) && !render(denied).contains("fixture-private")
+    }
+    let partial = schedule_stdout(raw)
+    partial.truncated = true
+    assert !protection_output(name, args, partial).body.ok
+    for code in [1u8, 2] {
+        let failed = schedule_stdout(raw)
+        failed.status = .Code(code)
+        let denied = protection_output(name, args, failed)
+        assert exit_code(denied.status) == code && !render(denied).contains(report.approval) && !render(denied).contains("fixture-private")
+    }
+}
+
+test "a withdrawn schedule stays retired across status, cancellation and ticks" {
+    let state = r#"{"status":"retired","policy":{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":60,
+        "retainCopies":2,"originals":"media"},"next_run":0,"missed":0,"overdue":false,"last_attempt":0,"last_result":"",
+        "last_verified":0,"duration_ms":0,"pending":"","last_unclaimed":"","copies":[],"retiring":[]}"#
+    for verb in ["status", "cancel"] {
+        let args = ["protection", verb.clone(), "state"]
+        assert protection_result(args, std.json.Value.parse(state)?)
+        assert !protection_result(args, std.json.Value.parse(state.replace("retired", "review"))?)
+    }
+    let tick = ["protection", "tick", "state"]
+    assert protection_result(tick, std.json.Value.parse(r#"{"status":"retired","id":"","sequence":0}"#)?)
+    assert !protection_result(tick, std.json.Value.parse(r#"{"status":"retired","id":"unexpected","sequence":1}"#)?)
+}

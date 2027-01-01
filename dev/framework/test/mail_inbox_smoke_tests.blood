@@ -1,0 +1,42 @@
+namespace vamp_test
+
+@timeout(ms: 1_800_000)
+test "an independent app records its own sign-up and reset mail across CLI invocations" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("garden")?
+        let web = std.sys.Fs.resolve("web")?
+        let create = app_invoke(cli, temp.path(), ["--json", "new", "garden", "--api", "--local", web])?
+        std.r#test.assert_eq(create.stdout, create.status, .Code(0))
+        let empty = app_invoke(cli, root, ["mail", "inbox", "--json"])?
+        assert std.json.decode<CliResponse>(empty.stdout)?.data.get("inbox")?.get("messages")?.len() == 0
+        assert !std.sys.Fs.exists("$root/tmp/vamp-mail")?
+        let path = "$root/config/mail.blood"
+        let source = std.sys.Fs.read_text(path)?
+        std.sys.write_text(path, source.replace("Confirm your garden sign-up", "Welcome to my garden"))?
+        let suite = app_invoke(cli, root, ["test", "test/mail_tests.blood", "--json"])?
+        std.r#test.assert_eq(suite.stdout, suite.status, .Code(0))
+        for event in ["signup", "reset"] {
+            let capture = app_invoke(cli, root, ["--json", "mail", "test", event.clone()])?
+            std.r#test.assert_eq(capture.stdout, capture.status, .Code(0))
+            let result = std.json.decode<CliResponse>(capture.stdout)?
+            assert result.ok && result.command == "mail test"
+            let letter = result.data.get("mail")?
+            let subject = if event == "signup" { "Welcome to my garden" } else { "Reset your garden password" }
+            assert letter.get("subject")? == .Str(subject)
+            assert letter.get("recipient")? == .Str("alex@example.invalid")
+            assert !capture.stdout.contains("ticket=") && !capture.stdout.contains("token=")
+        }
+        let show = app_invoke(cli, "$root/config", ["mail", "inbox", "--json"])?
+        let messages = std.json.decode<CliResponse>(show.stdout)?.data.get("inbox")?.get("messages")?
+        assert messages.len() == 2 && messages.at(0)?.get("kind")? == .Str("reset")
+        assert messages.at(1)?.get("letter")?.get("subject")? == .Str("Welcome to my garden")
+        let invalid = app_invoke(cli, root, ["mail", "test", "reset", "private@example.com", "--json"])?
+        assert invalid.status == .Code(2) && !invalid.stdout.contains("private") && !invalid.stderr.contains("private")
+        assert show.stdout == app_invoke(cli, root, ["mail", "inbox", "--json"])?.stdout
+        assert !std.sys.Fs.exists("$root/storage/databases")?
+    }
+}

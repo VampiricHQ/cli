@@ -1,0 +1,338 @@
+namespace vamp
+
+priv fn db_recovery_commands() -> Vec<Command> {
+    let commands: Vec<Command> = []
+    let examples: Vec<str> = []
+    for (verb, fields, description, sample) in [
+        ("plan", "JOURNAL_BACKUP NEW_DIRECTORY studio|ACCESS_FILE [ORIGINALS]",
+            "Rehearse access recovery on a private restore and review the approval.",
+            "journal-backup recovered access.json"),
+        ("preview", "PLAN_FILE",
+            "Export a counts-only Studio preview from a private plan using a trusted operator with recovery_access_preview=1.",
+            "private-plan.json"),
+        ("apply", "JOURNAL_BACKUP NEW_DIRECTORY studio|ACCESS_FILE APPROVAL [ORIGINALS]",
+            "Prepare a new offline directory with the approved access decisions.",
+            "journal-backup recovered access.json APPROVAL"),
+        ("related-plan", "EARLIER CURRENT NEW_DIRECTORY ACCESS_FILE SELECTION_FILE",
+            "Rehearse a deleted SQL child against its current parent using a trusted operator with recovery_related=1.",
+            "before current recovered access.json selection.json"),
+        ("related-preview", "PRIVATE_PLAN_FILE",
+            "Export a redacted related-row summary for Studio using a trusted operator with recovery_related=1.",
+            "private-related.json"),
+        ("related-apply", "EARLIER CURRENT NEW_DIRECTORY ACCESS_FILE SELECTION_FILE APPROVAL",
+            "Prepare or verify an approved SQL child recovery using a trusted operator with recovery_related=1.",
+            "before current recovered access.json selection.json APPROVAL"),
+        ("row-list", "EARLIER CURRENT PROJECT TABLE [TITLE_FILE]",
+            "Compare a Studio table by ID or name using recovery_row_list=1. Supply an optional private title file.",
+            "before current 8 stories title.txt"),
+        ("row-plan", "EARLIER CURRENT NEW_DIRECTORY PROJECT TABLE_ID ROW_ID [COMPARISON_ID]",
+            "Rehearse one Studio row with recovery_row=1. A comparison ID requires recovery_row_list=1.",
+            "before current recovered 8 4 17"),
+        ("row-preview", "PLAN_FILE",
+            "Export a Studio row summary from a private plan using a trusted operator with recovery_row=1.",
+            "private-row-plan.json"),
+        ("row-apply", "EARLIER CURRENT NEW_DIRECTORY PROJECT TABLE_ID ROW_ID APPROVAL",
+            "Prepare or verify the exact approved Studio row recovery using a trusted operator with recovery_row=1.",
+            "before current recovered 8 4 17 APPROVAL")
+    ] {
+        let name = "db recovery $verb"
+        let example = "vamp $name $sample"
+        examples.push(example.clone())
+        commands.push(Command { handler: .DbRecovery, info: CommandInfo {
+            path: name.clone(), usage: "vamp $name $fields", arguments: fields.split(" "),
+            description: description.clone(), examples: [example], mutating: verb == "apply" || verb.ends_with("-apply")
+        } })
+    }
+    commands.push(Command { handler: .DbRecovery, info: CommandInfo {
+        path: "db recovery", usage: "vamp db recovery COMMAND", arguments: ["COMMAND"],
+        description: "Recover access, a related SQL row or a Studio row on a private restore using VAMP_HC_MAINTAIN.", examples
+    } })
+    move commands
+}
+
+priv fn parse_db_recovery(info: CommandInfo, args: Vec<str>) -> Action {
+    let apply = info.path == "db recovery apply"
+    let preview = info.path == "db recovery preview" || info.path.ends_with("-preview")
+    let count = if apply { 4u64 } else { 3u64 }
+    let valid = if preview { args.len() == 1 }
+    else if info.path == "db recovery related-plan" || info.path == "db recovery related-apply" {
+        recovery_related_arguments(args, info.path == "db recovery related-apply")
+    }
+    else if info.path == "db recovery row-list" { recovery_list_arguments(args) }
+    else if info.path == "db recovery row-plan" || info.path == "db recovery row-apply" {
+        recovery_row_arguments(args, info.path == "db recovery row-apply")
+    } else {
+        (apply || info.path == "db recovery plan") && args.len() >= count && args.len() <= count + 1 &&
+            (args[2] != "studio" || args.len() == count) && (!apply || protection_digest(args[3]))
+    }
+    if !valid || args.any(|arg: str| arg.trim().is_empty() || arg.starts_with("-") || arg.contains("\0")) {
+        return .Print(usage_error(info.path, code: "VAMP_RECOVERY_ARGUMENTS",
+            message: "Use ${info.usage}.", next: "vamp help ${info.path}"))
+    }
+    let argv: Vec<str> = ["recovery", info.path.strip_prefix("db recovery ") ?? ""]
+    for arg in args { argv.push(arg.clone()) }
+    .DbRecovery(info.path.clone(), argv)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryStudio {
+    projects: i64
+    users: i64
+    rows: i64
+    files: i64
+    receipts: i64
+    clients: i64
+    sessions: i64
+    requests: i64
+    file_links: i64
+    cleanup_schedules: i64
+    enabled_functions: i64
+    recording_windows: i64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryAccess {
+    version: i64
+    current_members: u64
+    current_shares: u64
+    current_epoch: i64
+    members: u64
+    shares: u64
+    epoch: i64
+    current_digest: str
+    authority_digest: str
+}
+
+// The public preview omits both authority digests, the archive, the input
+// binding and the approval. A private receipt is never a valid preview.
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryCounts {
+    current_members: u64
+    current_shares: u64
+    current_epoch: i64
+    members: u64
+    shares: u64
+    epoch: i64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryPreview {
+    version: i64
+    review_id: str
+    sequence: u64
+    prepared_sequence: u64
+    records: u64
+    @std.Json(omit_empty) studio: Option<RecoveryStudio> = .None
+    @std.Json(omit_empty) access: Option<RecoveryCounts> = .None
+    @std.Json(omit_empty) originals: Option<u64> = .None
+    cancelled_uploads: u64
+    checks: Vec<str>
+}
+
+// Match the operator's field order so the same approval can be checked
+// against either its original review or its final, approval-free receipt.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryReceipt {
+    version: i64
+    status: str
+    archive: HistoryRecovery
+    binding: str
+    @std.Json(omit_empty) studio: Option<RecoveryStudio> = .None
+    @std.Json(omit_empty) access: Option<RecoveryAccess> = .None
+    @std.Json(omit_empty) originals: Option<u64> = .None
+    cancelled_uploads: u64
+    prepared_sequence: u64
+    checks: Vec<str>
+    @std.Json(omit_empty) approval: str = ""
+}
+
+priv fn recovery_checks(checks: Vec<str>, studio: bool, originals: bool, row: bool) -> bool {
+    let expected: Vec<str> = ["sql_reopen", "show_columns"]
+    if studio {
+        for check in ["studio_catalog", "sessions_invalidated", "requests_invalidated", "file_links_invalidated",
+            "studio_files", "clients_invalidated", "automations_paused"] { expected.push(check.clone()) }
+    } else {
+        if originals { expected.push("external_originals") }
+        for check in ["outbox_dispatch_disabled", "publishing_catalog", "schedules_disabled", "deployments_disabled",
+            "asset_versions", "rich_fields", "image_digests", "reciprocal_matches"] {
+            if checks.contains(check) { expected.push(check.clone()) }
+        }
+        if checks.contains("rich_fields") && !checks.contains("asset_versions") { return false }
+        expected.push("access_reconciled")
+    }
+    if row {
+        expected.push("journal_ancestor")
+        expected.push(if studio { "studio_row" } else { "related_row" })
+        expected.push("output_backup")
+    }
+    expected == checks
+}
+
+priv fn recovery_counts(records: u64, studio: Option<RecoveryStudio>, embedded: Option<RecoveryCounts>,
+    originals: Option<u64>, cancelled: u64, checks: Vec<str>, row: bool = false) -> bool {
+    if studio.is_some() == embedded.is_some() || (originals.is_none() && cancelled != 0) ||
+        !recovery_checks(checks, studio.is_some(), originals.is_some(), row) { return false }
+    if studio is .Some(s) {
+        if s.projects <= 0 { return false }
+        let available = records
+        for count in [s.projects, s.users, s.rows, s.files, s.receipts, s.clients, s.sessions, s.requests,
+            s.file_links, s.cleanup_schedules, s.enabled_functions, s.recording_windows] {
+            if count < 0 || count.to_u64() > available { return false }
+            available -= count.to_u64()
+        }
+        return originals.is_none()
+    }
+    let access = embedded ?? return false
+    if access.current_members > 1024 || access.current_shares > 1024 ||
+        access.current_members + access.current_shares > records || access.members > 1024 ||
+        access.shares > 1024 || access.current_epoch < 0 || access.epoch <= access.current_epoch ||
+        (access.current_members == 0) != (access.current_epoch == 0) ||
+        (access.shares > 0 && (access.members < 2 || access.shares > access.members * (access.members - 1))) { return false }
+    let available = records - access.current_members - access.current_shares
+    let files = originals ?? 0
+    files <= available && cancelled <= available - files
+}
+
+priv fn recovery_sequence(sequence: u64, prepared: u64) -> bool {
+    prepared >= sequence && prepared - sequence <= 2
+}
+
+priv fn recovery_preview(value: std.json.Value) -> bool {
+    let raw = std.json.encode(value)
+    let p = std.json.decode<RecoveryPreview>(raw) ?? return false
+    std.json.encode(p) == raw && p.version == 1 && protection_digest(p.review_id) &&
+        recovery_sequence(p.sequence, p.prepared_sequence) &&
+        recovery_counts(p.records, p.studio, p.access, p.originals, p.cancelled_uploads, p.checks)
+}
+
+priv fn recovery_archive(archive: HistoryRecovery) -> bool {
+    archive.format == 1 && (archive.journal == 1 || archive.journal == 2) &&
+        archive.tables >= 2 && archive.journal_bytes > 0 && archive.checkpoint_bytes > 0 &&
+        protection_digest(archive.journal_sha256) && protection_digest(archive.checkpoint_sha256)
+}
+
+priv fn recovery_archives(earlier: HistoryRecovery, current: HistoryRecovery, output: HistoryRecovery) -> bool {
+    recovery_archive(earlier) && recovery_archive(current) && recovery_archive(output) &&
+        earlier.journal == current.journal && current.journal == output.journal &&
+        earlier.journal_bytes < current.journal_bytes && current.journal_bytes < output.journal_bytes &&
+        earlier.sequence < current.sequence && current.sequence < output.sequence
+}
+
+priv fn recovery_access_counts(a: RecoveryAccess) -> Option<RecoveryCounts> {
+    if a.version != 1 || !protection_digest(a.current_digest) || !protection_digest(a.authority_digest) { return .None }
+    .Some(RecoveryCounts { current_members: a.current_members, current_shares: a.current_shares,
+        current_epoch: a.current_epoch, members: a.members, shares: a.shares, epoch: a.epoch })
+}
+
+priv fn recovery_result(args: [str], value: std.json.Value) -> bool {
+    if args.len() >= 2 && args[0] == "recovery" && args[1].starts_with("related-") {
+        return recovery_related_result(args, value)
+    }
+    if args.len() >= 2 && args[0] == "recovery" && args[1].starts_with("row-") {
+        return recovery_row_result(args, value)
+    }
+    if args.len() == 3 && args[0] == "recovery" && args[1] == "preview" { return recovery_preview(value) }
+    if args.len() < 5 || args[0] != "recovery" || (args[1] != "plan" && args[1] != "apply") { return false }
+    let apply = args[1] == "apply"
+    let count = if apply { 6u64 } else { 5u64 }
+    if args.len() < count || args.len() > count + 1 { return false }
+    let raw = std.json.encode(value)
+    let receipt = std.json.decode<RecoveryReceipt>(raw) ?? return false
+    let archive = receipt.archive
+    if std.json.encode(receipt) != raw || receipt.version != 1 || !protection_digest(receipt.binding) ||
+        !recovery_archive(archive) || !recovery_sequence(archive.sequence, receipt.prepared_sequence) ||
+        receipt.studio.is_some() != (args[4] == "studio") || receipt.originals.is_some() != (args.len() > count) {
+        return false
+    }
+    let counts: Option<RecoveryCounts> = .None
+    if receipt.access is .Some(a) {
+        counts = .Some(recovery_access_counts(a) ?? return false)
+    }
+    if !recovery_counts(archive.records, receipt.studio, counts, receipt.originals,
+        receipt.cancelled_uploads, receipt.checks) { return false }
+    let token = if apply { args[5].clone() } else { receipt.approval.clone() }
+    if !protection_digest(token) || (apply && (receipt.status != "prepared" || !receipt.approval.is_empty())) ||
+        (!apply && receipt.status != "review") { return false }
+    receipt.status = "review"
+    receipt.approval = ""
+    std.enc.hex_32(std.crypto.sha256("hc-recovery-approval-1/${std.json.encode(receipt)}")) == token
+}
+
+priv const RECOVERY_REPORT_BYTES: u64 = 8192
+priv const RECOVERY_PREVIEW_BYTES: u64 = 4096
+
+priv fn recovery_is_preview(args: [str]) -> bool {
+    args.len() >= 2 && (args[1] == "preview" || args[1].ends_with("-preview"))
+}
+
+priv fn recovery_limit(args: [str]) -> u64 {
+    if args.len() >= 2 && args[1] == "row-list" { return RECOVERY_LIST_BYTES + 1 }
+    if recovery_is_preview(args) { RECOVERY_PREVIEW_BYTES + 1 } else { RECOVERY_REPORT_BYTES }
+}
+
+priv fn recovery_probe(args: [str]) -> (str, str) {
+    let verb = args[1]
+    if verb.starts_with("related-") { return ("--related-version", "recovery_related=1") }
+    if verb == "row-list" || (verb == "row-plan" && args.len() == 9) {
+        return ("--list-version", "recovery_row_list=1")
+    }
+    if verb.starts_with("row-") { return ("--row-version", "recovery_row=1") }
+    if verb == "preview" { return ("--preview-version", "recovery_access_preview=1") }
+    ("--version", "recovery_access=1")
+}
+
+priv fn run_db_recovery(name: str, args: Vec<str>) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let missing = Diagnostic { code: "VAMP_RECOVERY_TOOL",
+        message: "Set VAMP_HC_MAINTAIN to the absolute path of a trusted hc_maintain executable." }
+    let program = hc_maintain_program() ?? return failure(name, missing)
+    let (probe, capability) = recovery_probe(args)
+    if !maintenance_version(program, ["recovery", probe], "hemocortex 0.0.1 $capability\n") {
+        return failure(name, Diagnostic { code: "VAMP_RECOVERY_INCOMPATIBLE",
+            message: "Select a trusted hc_maintain build that reports $capability." })
+    }
+    let result = std.sys.run_bytes(maintenance_invocation(program, args), recovery_limit(args)) ?? return failure(name, missing)
+    recovery_output(name, args, result)
+}
+
+priv fn recovery_output(name: str, args: [str], result: std.sys.BytesOutput) -> Reply {
+    let preview = recovery_is_preview(args)
+    let row = args.len() >= 2 && args[1].starts_with("row-")
+    let listing = row && args[1] == "row-list"
+    let bad = Diagnostic { code: "VAMP_RECOVERY_REPORT",
+        message: if listing { "The operator did not return a matching Studio row comparison." }
+            else if preview { "The operator did not return a valid recovery preview." }
+            else { "The operator did not return a complete matching receipt. Keep any new directory isolated." } }
+    if result.spawn is .Some || result.truncated || result.timed_out ||
+        result.stdout.len() > recovery_limit(args) { return failure(name, bad) }
+    if result.status == .Code(2) {
+        return usage_error(name, code: "VAMP_RECOVERY_USAGE",
+            message: if listing { "Check both backups, the project, table and optional private title file." }
+                else if preview && row { "Supply the private JSON plan from vamp db recovery row-plan." }
+                else if preview && args[1] == "related-preview" {
+                    "Supply the private JSON plan from vamp db recovery related-plan."
+                }
+                else if preview { "Supply the private JSON plan from vamp db recovery plan." }
+                else if row && args[1] == "row-plan" && args.len() == 9 {
+                    "Check the row and destination. Run row-list again to confirm both backups and the comparison ID."
+                }
+                else if row { "Check backup ancestry, destination, deleted row, Studio policy and approval." }
+                else if args.len() >= 2 && args[1].starts_with("related-") {
+                    "Check the backups, private destination, access and selection files, current parent and approval."
+                }
+                else { "Check the journal backup, private destination and access inputs." }, next: "vamp help $name")
+    }
+    if result.status != .Code(0) {
+        return failure(name, Diagnostic { code: "VAMP_RECOVERY_FAILED",
+            message: if listing { "Check backup integrity, private file permissions and available space." }
+                else if preview { "Check the private plan file, permissions and review approval." }
+                else { "Check the backup, current permissions, free space and approval. Keep any new directory isolated." } })
+    }
+    let value = maintenance_document(result.stdout) ?? return failure(name, bad)
+    if !recovery_result(args, value) { return failure(name, bad) }
+    success(name, Data { recovery: .Some(value) })
+}

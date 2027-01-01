@@ -1,0 +1,29 @@
+namespace vamp
+
+// SQL review, version probes and plaintext history use explicit arguments.
+// Backup policies and encrypted history share a separate alias allowlist.
+priv fn maintenance_invocation(program: str, args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.env = .Some([])
+    cmd.timeout_ns = 30_000_000_000
+    cmd
+}
+
+// Probe with an empty environment before forwarding any file names or aliases.
+priv fn maintenance_version(program: str, args: Vec<str>, expected: str) -> bool needs { std.sys.Process } {
+    let cmd = maintenance_invocation(program, args)
+    cmd.timeout_ns = 5_000_000_000
+    let result = std.sys.run_bytes(cmd, 4096) ?? return false
+    result.spawn is .None && !result.timed_out && !result.truncated && result.status == .Code(0) &&
+        (std.bytes.to_str(result.stdout) ?? "") == expected
+}
+
+// A saved report and its nanosecond integers must survive re-encoding.
+priv fn maintenance_document(bytes: [u8]) -> Option<std.json.Value> {
+    let text = std.bytes.to_str(bytes) ?? return .None
+    let value = std.json.Value.parse(text) ?? return .None
+    let encoded = std.json.encode(value)
+    if "$encoded\n" != text { return .None }
+    .Some(move value)
+}

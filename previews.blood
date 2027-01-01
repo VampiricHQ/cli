@@ -1,17 +1,10 @@
 namespace vamp
 
 priv fn preview_commands() -> Vec<Command> {
-    let commands: Vec<Command> = []
+    let commands = cloud_commands()
     for (path, purpose) in [
         ("cloud", "Explore Vampiric Cloud commands."),
-        ("cloud login", "Sign in to Vampiric Cloud."),
-        ("cloud logout", "Sign out of Vampiric Cloud."),
-        ("cloud whoami", "Show the active account."),
-        ("cloud link", "Connect an app to a Cloud project."),
-        ("cloud status", "Check deployment status."),
-        ("cloud logs", "Read deployment logs."),
         ("cloud promote", "Promote a preview to production."),
-        ("cloud rollback", "Restore a previous release."),
         ("cloud domains add", "Connect a domain."),
     ] {
         let description = if path == "cloud" { purpose.clone() } else { "Coming soon · $purpose" }
@@ -19,12 +12,19 @@ priv fn preview_commands() -> Vec<Command> {
             path: path.clone(), usage: "vamp $path", description, examples: ["vamp $path"],
         } })
     }
+    commands.push(.{ handler: .Preview, info: .{
+        path: "cloud rollback", usage: "vamp cloud rollback --rehearse --release ID [--apply CODE]",
+        description: "Review a previous verified edition in the local Cloud editor. No public traffic changes.",
+        arguments: ["--rehearse", "--release ID", "[--apply CODE]"],
+        examples: ["vamp cloud rollback --rehearse --release 1"], requires_app: true, mutating: true,
+    } })
     for path in ["deploy", "cloud deploy"] {
         commands.push(Command { handler: .Preview, info: CommandInfo {
             path: path.clone(), usage: "vamp $path --dry-run --project SLUG [--environment NAME] [--target TARGET]",
-            description: "Preview a local build and destination offline. Remote deployment is coming soon.",
-            arguments: ["--dry-run", "--project SLUG", "[--environment preview|staging|production]", "[--target linux-x64|linux-arm64]"],
-            examples: ["vamp $path --dry-run --project garden --json"], requires_app: true,
+            description: "Preview a build offline or rehearse a fixed local Cloud edition. Rehearsals never upload your app or serve public traffic.",
+            arguments: ["--dry-run --project SLUG [--environment preview|staging|production] [--target linux-x64|linux-arm64]",
+                "--rehearse (--edition 1|2 | --retry ID) [--apply CODE]"],
+            examples: ["vamp $path --dry-run --project garden --json", "vamp $path --rehearse --edition 1"], requires_app: true, mutating: true,
         } })
     }
     commands

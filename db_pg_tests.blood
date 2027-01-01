@@ -1,0 +1,41 @@
+namespace vamp
+
+test "PostgreSQL commands require only the documented file paths and never show rejected arguments" {
+    for verb in ["capabilities", "preflight", "verify"] {
+        let help = immediate(["help", "db", "pg", verb.clone()])
+        assert help.body.ok && help.body.data.commands.len() == 1
+        let info = help.body.data.commands[0]
+        assert info.path == "db pg $verb" && !info.requires_app && !info.mutating
+    }
+    let requests: Vec<Vec<str>> = [
+        ["capabilities"], ["preflight", "schema file.sql"], ["verify", "schema file.sql", "review file.json"],
+    ]
+    for fields in requests {
+        let words: Vec<str> = ["db", "--json", "pg"]
+        let expected: Vec<str> = ["pg"]
+        for field in fields { words.push(field.clone()); expected.push(field.clone()) }
+        let plan = dispatch(words)
+        let .DbPg(_, args) = plan.action else { fail std.NotFound {} }
+        assert plan.json && args == expected
+    }
+    let invalid: Vec<Vec<str>> = [
+        [], ["preflight"], ["preflight", ""], ["preflight", "-"], ["verify", "private"],
+        ["capabilities", "private"], ["verify", "schema.sql", "--token=private"],
+    ]
+    for fields in invalid {
+        let words: Vec<str> = ["db", "pg", "--json"]
+        for field in fields { words.push(field.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !render(reply).contains("private")
+    }
+}
+
+test "PostgreSQL subprocess uses no parent settings and refuses noncanonical or incomplete documents" {
+    let cmd = maintenance_invocation("/fixture/maintain", ["pg", "preflight", "example.sql"])
+    assert cmd.env == .Some([]) && cmd.timeout_ns > 0
+    assert maintenance_document(b"{ \"version\": 1 }\n") is .None
+    assert maintenance_document(b"{}\nprivate\n") is .None
+    assert maintenance_document(b"{}") is .None
+    let object = maintenance_document(b"{}\n") ?? fail std.NotFound {}
+    assert !pg_result_matches(object, object, 0)
+}

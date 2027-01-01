@@ -1,0 +1,48 @@
+namespace vamp
+
+priv const SPACE_REPORT_BYTES: u64 = 20_480
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SpacePreview {
+    version: i64
+    allocated_bytes: u64
+    shared_allocated_bytes: u64
+    @std.Json(omit_empty) original: Option<OriginalPreview> = .None
+    @std.Json(omit_empty) replica: Option<ReplicaRetirement> = .None
+}
+
+// A sealed history file has an 80-byte header and a nonempty payload.
+// An export with originals keeps its journal and asset files together.
+priv fn space_replica(args: [str], p: ReplicaRetirement) -> bool {
+    if !history_alias(args[3]) || p.status != "preview" || !valid_retirement(p, args[3]) ||
+        p.generation != args[5] || p.bytes > std.u64.MAX - p.shared_bytes ||
+        p.bytes < 81 * p.files || p.shared_bytes < 81 * p.shared_files { return false }
+    if p.original_bytes > 0 {
+        return p.files % 2 == 0 && p.shared_files % 2 == 0 &&
+            p.original_bytes >= 81 * (p.files / 2) && p.bytes - p.original_bytes >= 81 * (p.files / 2)
+    }
+    (p.files == 0 || p.files + p.shared_files <= 64) && (p.shared_files <= 64 || p.shared_files % 2 == 0)
+}
+
+// Allocated blocks can differ from the logical payload in either direction.
+// Keep the measured counts separate and require exactly one public preview.
+priv fn space_result(args: [str], raw: str) -> bool {
+    if args.len() != 6 || raw.len() > SPACE_REPORT_BYTES { return false }
+    let report = std.json.decode<SpacePreview>(raw) ?? return false
+    if report.version != 1 || report.allocated_bytes % 512 != 0 || report.shared_allocated_bytes % 512 != 0 ||
+        report.allocated_bytes > std.u64.MAX - report.shared_allocated_bytes || std.json.encode(report) != raw {
+        return false
+    }
+    if args[1] == "replica-space" {
+        let p = report.replica ?? return false
+        return report.original is .None && space_replica(args, p) &&
+            (p.files > 0 || report.allocated_bytes == 0) && (p.shared_files > 0 || report.shared_allocated_bytes == 0)
+    }
+    let group = args[1] == "original-group-space"
+    let p = report.original ?? return false
+    (group || args[1] == "original-space") && report.replica is .None &&
+        report.shared_allocated_bytes == 0 && p.version == 1 && protection_digest(p.review_id) &&
+        original_bounds(args, p.project, p.upload, p.object, p.revision, p.bytes, p.retired_at, p.eligible_at) &&
+        original_schedules(p.schedules, group)
+}

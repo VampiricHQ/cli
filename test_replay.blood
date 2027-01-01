@@ -1,0 +1,53 @@
+namespace vamp
+
+// Blood's bt1 witness begins with the byte length of the qualified test
+// name. Never copy the compiler's rerun string into a terminal command.
+priv fn witness_name(token: str) -> Option<str> {
+    if token.len() > 2048 { return .None }
+    let parts = (token.strip_prefix("bt1_") ?? return .None).split_once("_") ?? return .None
+    let size = parts.before.parse_u64() ?? return .None
+    if size == 0 || size > 256 || parts.before != "$size" || size + 1 >= parts.after.len() { return .None }
+    for i in 0..parts.after.len() {
+        let b = parts.after.byte(i)
+        if i < size {
+            if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' && b != '.' && b != ' ' { return .None }
+        } else if !std.text.is_ascii_digit(b) && b != '_' { return .None }
+    }
+    if parts.after.byte(size) != '_' || !std.text.is_ascii_digit(parts.after.byte(size + 1)) { return .None }
+    let name = parts.after[0..size]
+    if name.starts_with("-") || !name.contains(".") { return .None }
+    .Some(name.clone())
+}
+
+priv fn test_witness(name: str, obs: Observation) -> str {
+    for token in [obs.reduced.clone(), obs.original.clone()] {
+        if witness_name(token) is .Some(found) && found == name { return token.clone() }
+    }
+    ""
+}
+
+priv fn test_replay_options(opts: TestOptions) -> bool {
+    if opts.replay is .None && opts.seed is .None { return true }
+    if opts.list || opts.watch || opts.failed || opts.changed || opts.route is .Some { return false }
+    if opts.replay is .Some(token) {
+        return opts.seed is .None && opts.path is .None && opts.filter is .None && !opts.fail_fast &&
+            !opts.exact && opts.parallel is .None && witness_name(token) is .Some
+    }
+    true
+}
+
+// --replay accepts no target, so verify the exact test belongs to the
+// current member before invoking the witness from the workspace root.
+priv fn replay_arguments(app: Project, token: str) -> Vec<str>
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let invalid = Diagnostic { code: "VAMP_TEST_REPLAY", message: "Cannot match that replay to a test in this package.",
+        hint: .Some("Run vamp test --list and use a fresh replay from a failed property test.") }
+    let name = witness_name(token) ?? fail invalid
+    if app.member != "." {
+        let listed = run_blood(app, ["test", app.member.clone(), "--list", "--exact", "-k", name.clone()])?
+        let report = std.json.decode<Report>(listed.stdout) ?? fail invalid
+        if listed.status != 0 || report.choices.len() != 1 || report.choices[0].name != name ||
+            report.choices[0].reason != "Direct" { fail invalid }
+    }
+    ["test", "--replay", token.clone()]
+}

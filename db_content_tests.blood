@@ -1,0 +1,67 @@
+namespace vamp
+
+test "v2 content commands are read-only and validate arguments without opening an application" {
+    for verb in ["review", "validate"] {
+        let help = immediate(["help", "db", "content", verb.clone()])
+        assert help.body.ok && help.body.data.commands.len() == 1
+        let info = help.body.data.commands[0]
+        assert info.path == "db content $verb" && !info.mutating && !info.requires_app
+        let words: Vec<str> = ["db", "content", verb.clone(), "--json", "schema file.json"]
+        let expected: Vec<str> = ["content", verb.clone(), "schema file.json"]
+        if verb == "validate" {
+            for arg in ["stories", "body", "9223372036854775807", "value file.json"] {
+                words.push(arg.clone())
+                expected.push(arg.clone())
+            }
+        }
+        let plan = dispatch(words)
+        let .DbContent(name, args) = plan.action else { fail std.NotFound {} }
+        assert plan.json && name == info.path && args == expected
+        assert maintenance_invocation("/operator", args).env == .Some([])
+    }
+    for project in ["0", "-1", "01", "1.0", "1e5", "9223372036854775808", "fixture-private"] {
+        let bad = immediate(["db", "content", "validate", "schema", "stories", "body", project.clone(), "value", "--json"])
+        assert bad.status is .Usage && !render(bad).contains("fixture-private")
+    }
+    let invalid: Vec<Vec<str>> = [
+        [], ["review"], ["review", ""], ["review", "--file=fixture-private"], ["review", "schema", "extra"],
+        ["validate", "schema", "stories", "body", "8"],
+        ["validate", "schema", "bad.name", "body", "8", "value"],
+        ["validate", "schema", "stories", "fixture-private", "8", "value"],
+        ["validate", "schema", "stories", "gallery", "8", "--token=fixture-private"],
+    ]
+    for args in invalid {
+        let words: Vec<str> = ["db", "content", "--json"]
+        for arg in args { words.push(arg.clone()) }
+        let bad = immediate(words)
+        assert bad.status is .Usage && !render(bad).contains("fixture-private")
+    }
+}
+
+test "v2 content receipts permit only documented capabilities, bounded counts and exact field identities" {
+    let review = ["content", "review", "content.json"]
+    let raw = r#"{"status":"review","version":2,"tables":1,"columns":4,
+        "capabilities":["gallery","file","row_links","image","file_list","rich_text"]}"#
+    assert content_result(review, std.json.Value.parse(raw)?)
+    for invalid in [raw.replace("review", "valid"), raw.replace("2", "1"), raw.replace("file_list", "file"),
+        raw.replace("rich_text", "private"), raw.replace("4,", "-1,"),
+        raw.replace("4,", "13,"), raw.replace("1,", "0,"), raw.replace("1,", "33,"),
+        raw.replace("}", r#","schema":"fixture-private"}"#)] {
+        assert !content_result(review, std.json.Value.parse(invalid)?)
+    }
+    let request = ["content", "validate", "content.json", "stories", "body", "8", "article.json"]
+    let report = r#"{"status":"valid","table":"stories","field":"body","project":8,
+        "kind":"rich_text","placements":32,"row_links":32}"#
+    assert content_result(request, std.json.Value.parse(report)?)
+    for invalid in [report.replace("stories", "other"), report.replace("body", "cover"), report.replace("8,", "9,"),
+        report.replace("32", "33"), report.replace("row_links", "data"), report.replace("rich_text", "text"),
+        report.replace("valid", "invalid"), report.replace("}", r#","value":"fixture-private"}"#)] {
+        assert !content_result(request, std.json.Value.parse(invalid)?)
+    }
+    for kind in ["file", "image"] {
+        request[4] = "attachment"
+        let column = report.replace("body", "attachment").replace("rich_text", kind)
+        assert !content_result(request, std.json.Value.parse(column)?)
+        assert content_result(request, std.json.Value.parse(column.replace("32}", "0}"))?)
+    }
+}

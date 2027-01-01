@@ -1,7 +1,35 @@
 namespace vamp
 
-@derive(cli.Command, Copy)
-priv struct CiOptions { parallel: Option<u64> = .None, system: bool = false }
+@derive(cli.Command)
+priv struct CiOptions {
+    parallel: Option<u64> = .None
+    system: bool = false
+    review: bool = false
+    base: Option<str> = .None
+    asset_budget: Option<u64> = .None
+}
+
+priv fn parse_ci(move options: CiOptions) -> Action {
+    if options.parallel is .Some(n) && (n == 0 || n > 8) {
+        return .Print(usage_error("ci", code: "VAMP_INVALID_ARGUMENT", message: "Use --parallel 1 through 8.", next: "vamp help ci"))
+    }
+    if !options.review {
+        if options.base is .Some || options.asset_budget is .Some {
+            return .Print(usage_error("ci", code: "VAMP_INVALID_ARGUMENT",
+                message: "Use --review with --base or --asset-budget.", next: "vamp help ci"))
+        }
+        return .Tool(ToolRequest { name: "ci", options: .{ parallel: options.parallel }, system: options.system })
+    }
+    if options.base is .Some(base) && !valid_base(base) {
+        return .Print(usage_error("ci", code: "VAMP_INVALID_ARGUMENT",
+            message: "Supply one local Git revision such as HEAD or origin/main.", next: "vamp help ci"))
+    }
+    if options.asset_budget == .Some(0) {
+        return .Print(usage_error("ci", code: "VAMP_INVALID_ARGUMENT",
+            message: "Supply a positive byte limit for --asset-budget.", next: "vamp help ci"))
+    }
+    .CiReview(options)
+}
 
 @derive(std.Json, Eq)
 priv struct CiReport {
@@ -15,6 +43,7 @@ priv struct CiReport {
     skipped: u64 = 0
     failed: u64 = 0
     @std.Json(omit_empty) stopped_at: str = ""
+    @std.Json(omit_empty) review: Option<CiReview> = .None
 }
 
 priv fn valid_test_env(name: str) -> bool {
@@ -128,7 +157,7 @@ priv fn execute_ci(app: Project, workers: u64) -> Reply
     run.passed = detail.passed
     run.skipped = detail.skipped
     for choice in detail.choices {
-        if choice.observation is .Some(item) && item.stop == "Failed" { run.failed += 1 }
+        if choice.observation is .Some(item) && failed_test(item) { run.failed += 1 }
         let name = safe_label(choice.name)
         if !run.suites.contains(name) { run.suites.push(name) }
     }
@@ -143,7 +172,8 @@ priv fn execute_ci(app: Project, workers: u64) -> Reply
     }
     run.steps.push("test")
     if app.plain && app.entry.is_empty() {
-        let summary = "CI passed  ${run.passed}/${run.picked} tests  ${run.skipped} skipped  Blood library"
+        let kind = if app.name.is_empty() { "workspace" } else { "library" }
+        let summary = "CI passed  ${run.passed}/${run.picked} tests  ${run.skipped} skipped  Blood $kind"
         return success("ci", Data { ci: .Some(run), summary })
     }
     let built = build_project(app, .{}, true)?

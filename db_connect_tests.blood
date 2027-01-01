@@ -1,0 +1,100 @@
+namespace vamp
+
+test "db connect checks both origins and all registration fields before printing settings" {
+    let help = immediate(["help", "db", "connect"])
+    assert help.body.ok && help.body.data.commands[0].mutating
+    let args = dispatch(["db", "connect", "--origin", "https://cloud.test", "--project", "2",
+                         "--client", "7", "--app-origin", "http://localhost:3000", "--ca", "test.pem"])
+    let .DbConnect(flags) = args.action else { fail std.NotFound {} }
+    let options = provide { std.sys.Env.Test } { connect_target(flags) } ?? fail std.NotFound {}
+    assert flags.ca == .Some("test.pem") && db_ca_valid(options.origin, flags.ca)
+    assert !db_ca_valid("http://localhost", flags.ca) && !db_ca_valid(options.origin, .Some(""))
+    assert connect_origin(options.origin) && connect_origin(options.app_origin)
+    for bad in ["http://cloud.test", "https://x.test/", "https://x.test?q=a", "https://user@x.test",
+                "https://x.test\nX=1", "https://x.test#foo", "https://x.test/path", "https://x.test$"] {
+        assert !connect_origin(bad)
+    }
+    let receipt = r#"{"project":2,"client":7,"origin":"http://localhost:3000"}"#
+    let result = confirmed_connection(options, receipt)
+    assert result.body.ok && result.body.data.connection is .Some(_)
+    assert result.body.data.summary == "HEMOCORTEX_URL=https://cloud.test/api/v1/2\nHEMOCORTEX_CLIENT_ID=7\nHEMOCORTEX_APP_ORIGIN=http://localhost:3000"
+    for bad in ["{}", receipt.replace("3000","3001"), receipt.replace("2","3"), receipt.replace("7","8")] {
+        let reply = confirmed_connection(options, bad)
+        assert !reply.body.ok && !std.json.encode(reply.body).contains("HEMOCORTEX_URL")
+    }
+}
+
+test "live client types require an exact registration and a validated v1 document" {
+    let raw = r#"{"connection":{"project":2,"client":7,"origin":"http://localhost:3000"},"schema":{"format":"hemocortex-schema","version":1,"tables":[{"name":"notes","kind":"text","columns":[{"name":"done","kind":"boolean"}]}]}}"#
+    for lang in ["typescript", "ruby"] {
+        let plan = dispatch(["db", "connect", "--origin", "https://cloud.test", "--project", "2",
+            "--client", "7", "--app-origin", "http://localhost:3000", "--types", lang.clone()])
+        let .DbConnect(flags) = plan.action else { fail std.NotFound {} }
+        let options = provide { std.sys.Env.Test } { connect_target(flags) } ?? fail std.NotFound {}
+        let reply = confirmed_connection(options, raw)
+        assert reply.body.ok && reply.body.data.connection is .Some(_)
+        let text = reply.body.data.summary
+        let same = confirmed_connection(options, raw, .Some("$text\n"))
+        assert same.body.ok && !std.json.encode(same.body).contains("notes")
+        let drift = confirmed_connection(options, raw, .Some("old"))
+        assert !drift.body.ok && std.json.encode(drift.body).contains("VAMP_TYPES_DRIFT")
+        assert !std.json.encode(drift.body).contains("notes")
+        assert text.contains("notes") && text.contains("done") && !text.contains("HEMOCORTEX_URL")
+        if lang == "ruby" { assert text.contains("HemocortexSchema =") }
+        else { assert text.contains("export type Database") }
+        for bad in [raw.replace("done", "x;code"), raw.replace("text", "other"), raw.replace("3000", "3001"),
+                    raw.replace("7", "8"), raw.replace("2", "3"), raw.replace("version\":1", "version\":2")] {
+            let refused = confirmed_connection(options, bad)
+            assert !refused.body.ok && !std.json.encode(refused.body).contains("notes")
+        }
+    }
+}
+
+test "db connect from env uses only a complete unambiguous app registration" {
+    let plan = dispatch(["db", "connect", "--from-env", "--types", "ruby", "--check", "schema.rb"])
+    let .DbConnect(flags) = plan.action else { fail std.NotFound {} }
+    assert flags.from_env && flags.check == .Some("schema.rb")
+    provide { std.sys.Env.Test } {
+        assert connect_target(flags) is .None
+        std.sys.Env.Test.set("HEMOCORTEX_APP_ORIGIN", "https://notes.test")
+        std.sys.Env.Test.set("HEMOCORTEX_CLIENT_ID", "7")
+        std.sys.Env.Test.set("HEMOCORTEX_TOKEN", "ignored")
+        for suffix in ["", "0", "02", "+2", "2?project=3", "2/notes", "2#x", "2/api/v1/3", "2\n"] {
+            std.sys.Env.Test.set("HEMOCORTEX_URL", "https://cloud.test/api/v1/$suffix")
+            assert connect_target(flags) is .None
+        }
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "https://cloud.test/api/v1/2")
+        let target = connect_target(flags) ?? fail std.NotFound {}
+        assert target.origin == "https://cloud.test" && target.project == 2 && target.client == 7
+        assert target.app_origin == "https://notes.test" && target.types == .Some("ruby")
+        for pair in [("--client","7"), ("--project","2"), ("--origin","https://cloud.test"), ("--app-origin","https://notes.test")] {
+            let mixed = dispatch(["db", "connect", "--from-env", pair.0.clone(), pair.1.clone()])
+            let .DbConnect(bad) = mixed.action else { fail std.NotFound {} }
+            assert connect_target(bad) is .None
+        }
+        let .DbConnect(incomplete) = dispatch(["db", "connect", "--client", "7"]).action else { fail std.NotFound {} }
+        assert connect_target(incomplete) is .None
+        for value in ["0", "7 ", "-1", "07", "18446744073709551616"] {
+            std.sys.Env.Test.set("HEMOCORTEX_CLIENT_ID", value)
+            assert connect_target(flags) is .None
+        }
+    }
+}
+
+test "connection output refuses aliases, symlinks and paths outside the app" {
+    provide { std.sys.SystemFs } {
+        let root = std.sys.Fs.resolve(".")?
+        let temp = std.r#test.TempDir.new_in(root, "connect-test")?
+        defer temp.close_quiet()
+        let path = temp.path().strip_prefix("$root/") ?? fail std.NotFound {}
+        std.sys.write_text("$path/settings.env", "keep")?
+        std.sys.Fs.symlink("settings.env", "$path/link.env")?
+        std.sys.Fs.symlink(".", "$path/linked")?
+        for name in ["settings.env", "SETTINGS.env", "link.env", "linked/other.env", "../escape", ".git/config"] {
+            let reply = connect_output(success("db connect", Data { summary: "replace" }), .Some("$path/$name"))
+            assert !reply.body.ok && std.json.encode(reply.body).contains("VAMP_CONNECT_OUTPUT")
+        }
+        assert std.sys.Fs.read_text("$path/settings.env")? == "keep"
+        assert !std.sys.Fs.exists("$path/other.env")?
+    }
+}

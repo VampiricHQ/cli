@@ -95,7 +95,8 @@ fn variants(mut files: Vec<Input>, mut provider: Vec<Input>, move sources: Vec<I
 }
 
 fn shared_api(path: str) -> bool {
-    path == "test/database_path_tests.blood" || path == "config/credentials.json" || path == "test/profile_tests.blood" ||
+    path == "test/database_path_tests.blood" || path == "test/mail_tests.blood" ||
+        path == "config/credentials.json" || path == "test/profile_tests.blood" ||
         path.starts_with("config/environments/") || path == "config/inspector.blood" || path == "config/plugins.blood" ||
         path == "config/mailboxes.blood" || path == "config/mail.blood" || path == "config/workflows.blood" ||
         path == "config/schedules.blood" || path == "config/jobs.blood" || path == "config/tasks.blood" ||

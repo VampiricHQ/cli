@@ -1,0 +1,79 @@
+namespace vamp
+
+priv const RECOVERY_LIST_BYTES: u64 = 16_384
+
+priv fn recovery_list_arguments(args: [str]) -> bool {
+    (args.len() == 4 || args.len() == 5) && recovery_row_id(args[2], 2) &&
+        (recovery_row_id(args[3]) || hc_schema.identifier(args[3]))
+}
+
+// Both title-filtered and unfiltered lists identify the same two journal
+// snapshots and table. Only the operator opens the private title file.
+priv fn recovery_comparison_id(r: RecoveryRowReceipt) -> str {
+    let pick = r.change.pick
+    let pair = "${r.earlier.journal_sha256}/${r.current.journal_sha256}"
+    std.enc.hex_32(std.crypto.sha256("hc-row-comparison-1/$pair/${pick.project}/${pick.table}"))
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryDeletedRow {
+    row: i64
+    source_version: i64
+    app_owned: bool
+    cells: u64
+    exposed_cells: u64
+    status: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryRowList {
+    version: i64
+    comparison_id: str
+    earlier_sequence: u64
+    sequence: u64
+    project: i64
+    table: i64
+    policy: str
+    schema_changed: bool
+    earlier_rows: u64
+    current_rows: u64
+    added: u64
+    changed: u64
+    deleted: u64
+    filtered: bool
+    entries: Vec<RecoveryDeletedRow>
+}
+
+priv fn recovery_list_status(entry: RecoveryDeletedRow, changed: bool, full: bool) -> bool {
+    if changed { return entry.status == "schema_changed" }
+    match entry.status {
+        "candidate" => !full,
+        "already_recovered" => true,
+        "owner_changed" => entry.app_owned,
+        "table_full" => full,
+        _ => false,
+    }
+}
+
+priv fn recovery_list_result(args: [str], raw: str) -> bool {
+    if raw.len() > RECOVERY_LIST_BYTES || !recovery_list_arguments(args[2..args.len()]) { return false }
+    let r = std.json.decode<RecoveryRowList>(raw) ?? return false
+    if std.json.encode(r) != raw || r.version != 1 || !protection_digest(r.comparison_id) ||
+        r.earlier_sequence >= r.sequence || "${r.project}" != args[4] || r.table <= 0 ||
+        (!hc_schema.identifier(args[5]) && "${r.table}" != args[5]) || r.filtered != (args.len() == 7) ||
+        (r.policy != "public" && r.policy != "owner" && r.policy != "closed") ||
+        r.earlier_rows > 100 || r.current_rows > 100 || r.deleted > r.earlier_rows || r.added > r.current_rows ||
+        r.earlier_rows - r.deleted + r.added != r.current_rows || r.changed > r.earlier_rows - r.deleted ||
+        r.entries.len() > r.deleted || (!r.filtered && r.entries.len() != r.deleted) { return false }
+    let previous = 0i64
+    for entry in r.entries {
+        if entry.row <= previous || entry.source_version <= 0 || entry.cells > 12 ||
+            entry.exposed_cells > entry.cells || !recovery_list_status(entry, r.schema_changed, r.current_rows == 100) {
+            return false
+        }
+        previous = entry.row
+    }
+    true
+}

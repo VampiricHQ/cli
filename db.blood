@@ -14,6 +14,14 @@ priv fn database_commands() -> Vec<Command> {
     let entries: Vec<Command> = [rollback_command(), reset_command(), fixture_command(), studio_command()]
     for command in move backend_schema_commands() { entries.push(command) }
     for command in move db_service_commands() { entries.push(command) }
+    for command in move db_backup_commands() { entries.push(command) }
+    for command in move db_recovery_commands() { entries.push(command) }
+    for command in move db_pg_commands() { entries.push(command) }
+    for command in move db_history_commands() { entries.push(command) }
+    for command in move db_protection_commands() { entries.push(command) }
+    for command in move db_content_commands() { entries.push(command) }
+    for command in move db_worker_commands() { entries.push(command) }
+    for command in move db_explain_commands() { entries.push(command) }
     for verb in ["create", "status", "migrate", "prepare", "seed", "verify", "schema dump", "schema load"] {
         let description = match verb {
             "create" => "Create a database if absent.",
@@ -103,7 +111,7 @@ priv fn run_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std
         }
         if name == "cache clear" { return cache_clear(app.name, request.options.environment, path)? }
         if request.rollback is .Some(version) { return execute_rollback(app, path, version, request.preview)? }
-        let build = build_app(app)?
+        let build = build_local_app(app)?
         if !build.body.ok {
             build.body.command = name.clone()
             return build

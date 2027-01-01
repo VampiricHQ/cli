@@ -1,0 +1,15 @@
+namespace vamp
+
+// Released Web has no RoutePlan.deployment(). Only projects without a
+// private deployment contract can be packaged by this compatibility build.
+priv enum LegacyTarget { Static, Native, Container }
+
+priv fn check_deployment(root: str, _profile: LegacyTarget) needs { std.sys.Fs }
+    fails { Diagnostic, std.sys.IoError } {
+    let path = "config/deployment.json"
+    if inspect_path(root, path, false)? {
+        fail Diagnostic { code: "VAMP_DEPLOYMENT", path: .Some(path.clone()),
+            message: "This project requires Web deployment contracts.",
+            hint: .Some("Use a CLI built with Web's RoutePlan.deployment() support.") }
+    }
+}

@@ -1,0 +1,118 @@
+namespace vamp
+
+test "managed replicas expose standalone commands and restrict generation and approval arguments" {
+    let generation = std.text.repeat("b", 64)
+    let approval = std.text.repeat("a", 64)
+    for verb in ["replica-init", "replica-list", "replica-preview", "replica-plan", "replica-expire"] {
+        let help = immediate(["help", "db", "protection", verb.clone()])
+        assert help.body.ok && help.body.data.commands.len() == 1
+        let info = help.body.data.commands[0]
+        assert info.path == "db protection $verb" && !info.requires_app
+        assert info.mutating == (verb == "replica-init" || verb == "replica-expire")
+        let expected: Vec<str> = ["protection", verb.clone(), "private state", "mirror-2", "private receipts"]
+        if verb == "replica-preview" || verb == "replica-plan" || verb == "replica-expire" { expected.push(generation.clone()) }
+        if verb == "replica-expire" { expected.push(approval.clone()) }
+        let words: Vec<str> = ["db", "--json"]
+        for arg in expected { words.push(arg.clone()) }
+        let plan = dispatch(words)
+        let .DbProtection(name, actual) = plan.action else { fail std.NotFound {} }
+        assert name == info.path && plan.json && actual == expected
+        let missing = immediate(["db", "protection", verb.clone(), "private state", "mirror-2"])
+        assert missing.status is .Usage
+        for index in 4..words.len() {
+            let invalid = words.clone()
+            invalid[index] = if index == 5 || index >= 7 { "fixture-private/secret" } else { "" }
+            let result = immediate(invalid)
+            assert result.status is .Usage && !render(result).contains("fixture-private")
+        }
+        words.push("extra")
+        assert immediate(words).status is .Usage
+    }
+    for invalid in [generation.upper(), std.text.repeat("a", 63), std.text.repeat("a", 65), std.text.repeat("g", 64)] {
+        assert immediate(["db", "protection", "replica-preview", "state", "mirror", "receipts", invalid.clone()]).status is .Usage
+        assert immediate(["db", "protection", "replica-plan", "state", "mirror", "receipts", invalid.clone()]).status is .Usage
+        assert immediate(["db", "protection", "replica-expire", "state", "mirror", "receipts",
+            generation.clone(), invalid.clone()]).status is .Usage
+    }
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HC_BACKUP_DEST_MIRROR", "/mirror")
+        std.sys.Env.Test.set("HC_BACKUP_KEY_KEY", "/key")
+        std.sys.Env.Test.set("HC_BACKUP_ORIGINALS_MEDIA", "/media")
+        std.sys.Env.Test.set("HC_BACKUP_RECEIPTS_COPY", "/receipts")
+        std.sys.Env.Test.set("DATABASE_URL", "fixture-private")
+        let reference = protection_command("/operator", ["protection", "replicate", "state", "mirror", "receipts"])
+        for verb in ["replica-init", "replica-list", "replica-preview", "replica-plan", "replica-expire"] {
+            let cmd = protection_command("/operator", ["protection", verb.clone(), "state", "mirror", "receipts"])
+            assert cmd.env == reference.env
+        }
+        assert maintenance_invocation("/operator", ["protection", "--replica-retention-version"]).env == .Some([])
+    }
+}
+
+test "replica preview accepts a bounded comparison only when the approval field is entirely absent" {
+    let victim = std.text.repeat("a", 64)
+    let replacement = std.text.repeat("b", 64)
+    let args = ["protection", "replica-preview", "state", "mirror", "receipts", victim.clone()]
+    let raw = r#"{"status":"preview","destination":"mirror","generation":"OLD","replacement":"NEW",
+        "oldest_ns":10,"through_ns":20,"replacement_oldest_ns":15,"replacement_through_ns":30,
+        "retained_generations":1,"files":1,"bytes":200,"original_bytes":0,"shared_files":1,"shared_bytes":300}"#
+        .replace("OLD", victim).replace("NEW", replacement)
+    assert protection_result(args, std.json.Value.parse(raw)?)
+    let plan = ["protection", "replica-plan", "state", "mirror", "receipts", victim.clone()]
+    assert !protection_result(plan, std.json.Value.parse(raw)?)
+    assert !protection_result(plan, std.json.Value.parse(raw.replace("preview", "review"))?)
+    let with_field = raw.replace(r#""oldest_ns""#, r#""approval":"TOKEN","oldest_ns""#)
+    for bad in [with_field.replace("TOKEN", std.text.repeat("c", 64)), with_field.replace("TOKEN", ""),
+        with_field.replace(r#""TOKEN""#, "null"), raw.replace("preview", "review"), raw.replace("mirror", "other"),
+        raw.replace(victim, std.text.repeat("c", 64)), raw.replace(replacement, victim),
+        raw.replace("oldest_ns\":10", "oldest_ns\":21"), raw.replace("generations\":1", "generations\":256"),
+        raw.replace("shared_files\":1", "shared_files\":128"), raw.replace("original_bytes\":0", "original_bytes\":201")] {
+        assert !protection_result(args, std.json.Value.parse(bad)?)
+    }
+}
+
+test "replica retirement validates bounded inventory, pending review and exact generation plus approval" {
+    let victim = std.text.repeat("a", 64)
+    let replacement = std.text.repeat("b", 64)
+    let approval = std.text.repeat("c", 64)
+    let init = ["protection", "replica-init", "state", "mirror", "receipts"]
+    let list = ["protection", "replica-list", "state", "mirror", "receipts"]
+    let plan = ["protection", "replica-plan", "state", "mirror", "receipts", victim.clone()]
+    let expire = ["protection", "replica-expire", "state", "mirror", "receipts", victim.clone(), approval.clone()]
+    let empty = r#"{"status":"initialized","destination":"mirror","generations":[],"unique_files":0,"unique_bytes":0}"#
+    assert protection_result(init, std.json.Value.parse(empty)?)
+    assert !protection_result(list, std.json.Value.parse(empty)?)
+    let raw = r#"{"status":"review","destination":"mirror","generation":"OLD","replacement":"NEW","approval":"OK",
+        "oldest_ns":10,"through_ns":20,"replacement_oldest_ns":15,"replacement_through_ns":30,
+        "retained_generations":1,"files":1,"bytes":200,"original_bytes":0,"shared_files":1,"shared_bytes":300}"#
+        .replace("OLD", victim).replace("NEW", replacement).replace("OK", approval)
+    let receipt = raw.replace("review", "retired")
+    assert protection_result(plan, std.json.Value.parse(raw)?)
+    assert protection_result(expire, std.json.Value.parse(receipt)?)
+    assert !protection_result(expire, std.json.Value.parse(raw)?)
+    assert !protection_result(expire, std.json.Value.parse(receipt.replace(approval, replacement))?)
+    for bad in [raw.replace("mirror","different"), raw.replace(victim, approval), raw.replace(replacement, victim),
+        raw.replace(approval, "fixture-private"), raw.replace("through_ns\":20", "through_ns\":31"),
+        raw.replace("oldest_ns\":10", "oldest_ns\":21"), raw.replace("oldest_ns\":15", "oldest_ns\":35"),
+        raw.replace("generations\":1", "generations\":256"), raw.replace("shared_files\":1", "shared_files\":128"),
+        raw.replace("original_bytes\":0", "original_bytes\":201"), raw.replace("shared_bytes\":300", "shared_bytes\":0"),
+        raw.replace("shared_bytes\":300", r#"shared_bytes":300,"path":"fixture-private""#)] {
+        assert !protection_result(plan, std.json.Value.parse(bad)?)
+    }
+    let inventory = r#"{"status":"listed","destination":"mirror","generations":[
+        {"generation":"OLD","copies":2,"sequence":4,"through_ns":20,"bytes":500,"original_bytes":0},
+        {"generation":"NEW","copies":2,"sequence":5,"through_ns":30,"bytes":900,"original_bytes":0}],
+        "unique_files":3,"unique_bytes":1100}"#.replace("OLD", victim).replace("NEW", replacement)
+    assert protection_result(list, std.json.Value.parse(inventory)?)
+    assert !protection_result(init, std.json.Value.parse(inventory.replace("listed", "initialized"))?)
+    let waiting = inventory.replace("1100}", r#"1100,"pending":PLAN}"#).replace("PLAN", raw)
+    assert protection_result(list, std.json.Value.parse(waiting)?)
+    for bad in [inventory.replace(victim, replacement), inventory.replace(replacement, "fixture-private"),
+        inventory.replace("copies\":2", "copies\":65"), inventory.replace("through_ns\":20", "through_ns\":31"),
+        inventory.replace("1100", "800"), inventory.replace("unique_files\":3", "unique_files\":0"),
+        waiting.replace("review","retired"), waiting.replace("generations\":1", "generations\":2"),
+        waiting.replace(raw, raw.replace(replacement, approval)), waiting.replace(raw, raw.replace(victim, approval)),
+        waiting.replace(raw, raw.replace("through_ns\":20", "through_ns\":19")), waiting.replace("shared_bytes\":300", "shared_bytes\":301")] {
+        assert !protection_result(list, std.json.Value.parse(bad)?)
+    }
+}

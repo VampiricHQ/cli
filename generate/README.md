@@ -361,6 +361,29 @@ controller. The older `vamp generate api Post` spelling remains a shortcut.
 Use `vamp destroy controller Post --output json --dry-run` to preview
 removal of the JSON actions.
 
+### Check writes on an owned scaffold
+
+With a matching local Web and CLI build, adding JSON output to an owned
+`Post` scaffold also generates `PostsApiWriter`, `PostWrite` and `PostSaved`.
+The generated test exercises a private SQLite database and HTTP loopback.
+The production controller keeps its disabled sign-in providers until the
+app supplies reviewed providers and a trusted authority.
+
+```blood
+let writer = PostsApiWriter { session }
+let post = posts_api_create(writer, .{ title: "Snow", body: "At dawn" })?
+let saved = posts_api_update(writer, post.id, post.lock_version, .{ title: "Lake", body: "At dawn" })?
+posts_api_delete(writer, saved.id, saved.lock_version)?
+```
+
+Supply a `vamp_web.ApiSession` with a trusted origin, handle and form token,
+and an `http.Call` provider. Resolve `Stale` by refreshing the revision.
+Reconcile an `Uncertain` response with server state before taking another action.
+Store `std.json.encode(posts_write_contract()?)` with each supported
+client. Compare the next contract with `proposed.check_client(previous)?`
+before replacing a versioned route. The export includes error codes and
+the names of required headers. It excludes their values.
+
 For an older app, compare a fresh app built with the matching runtime.
 Port the route registration and dispatch in `config/routes.blood` and
 `config/controllers.blood`, preserving your own actions and access checks.
@@ -480,3 +503,18 @@ override with the generated files and the receipt. Changes to the override
 affect future generation. A repeat of an existing generation with a changed
 template stops for review. Restore the exact original bytes to replay or
 remove the old generation. The override remains an app-owned file.
+
+## Partner API recipe
+
+Use `vamp new dispatch --api --local /absolute/path/to/web/framework/web` in a disposable directory. The [Dispatch recipe](https://github.com/VampiricHQ/web/tree/main/examples/dispatch) registers the shipment endpoints, grants the local Webhooks package its runtime capabilities, installs the read-only OpenAPI exporter and adds two migrations. Keep the carrier policy, credentials and receiver database separate from the generated runtime. The recipe lives in the matching Web checkout and uses development sources.
+
+## Staff and membership recipes
+
+Start each project with `vamp new NAME --no-seo --local /absolute/path/to/web/framework/web` using the matching development checkout. The Web trial copies the app files, updates the package graph, registers routes and prepares the moved release in a new directory. Both recipes use Permissions 0.0.1, local Audit 0.0.1 and a separate first migration. Do not combine these registrations with the other staff or checkout exercises.
+
+| Name | Additional package | Registration | Editable example |
+| --- | --- | --- | --- |
+| `staff` | Reports 0.0.1 | `office_routes()`, `office_handle`, `create_program_001()`, `program_seed()` | [Schedules, approval and CSV](https://github.com/VampiricHQ/web/tree/main/examples/staff/office) |
+| `memberships` | Billing 0.0.1 | `workspace_routes()`, `workspace_handle`, `create_workspaces_001()`, `workspace_seed()` | [Invitations and removal](https://github.com/VampiricHQ/web/tree/main/examples/memberships/workspaces) |
+
+Audit and Billing each need Clock, Fs and Stdio. Reports requires no runtime grants. Only the trial harness provisions test sessions.

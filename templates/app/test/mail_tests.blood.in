@@ -1,0 +1,17 @@
+namespace __APP__
+
+test "offline sign-up and reset mail use the app hooks without a real provider" {
+    provide { OfflineMail } {
+        let target = vamp_web.MailTarget { address: "alex@example.invalid", title: "Alex", consent: true, visible: true }
+        let signup = signup_notice(target) ?? fail std.NotFound {}
+        let reset = reset_notice(target) ?? fail std.NotFound {}
+        assert signup.subject != reset.subject && signup.recipient == target.address && reset.recipient == target.address
+        assert signup.text.contains("example.invalid/signup") && signup.html.contains("example.invalid/signup")
+        assert reset.text.contains("example.invalid/reset") && reset.html.contains("example.invalid/reset")
+        target.consent = false
+        assert signup_notice(target) is .None && reset_notice(target) is .None
+        target.consent = true
+        target.address = "alex@example.com"
+        assert signup_notice(target) is .None && reset_notice(target) is .None
+    }
+}

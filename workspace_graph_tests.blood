@@ -1,0 +1,137 @@
+namespace vamp
+
+priv layer ToolRunner.WorkspaceChanges(edits: str, extra: str): ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.program != "git" || cmd.cwd != "/repo" { fail Diagnostic { code: "VAMP_UNEXPECTED", message: "Wrong tool" } }
+        if cmd.args[0] == "rev-parse" {
+            if cmd.args[3] == "missing^{commit}" { return ChildReport { status: 1, stdout: "" } }
+            return ChildReport { status: 0, stdout: "abc123\n" }
+        }
+        if cmd.args[0] == "diff" && cmd.args.contains("--no-renames") && cmd.args.contains("abc123") {
+            return ChildReport { status: 0, stdout: edits.clone() }
+        }
+        if cmd.args[0] == "ls-files" && cmd.args.contains("--others") {
+            return ChildReport { status: 0, stdout: extra.clone() }
+        }
+        fail Diagnostic { code: "VAMP_UNEXPECTED", message: "Unexpected Git command" }
+    }
+}
+
+priv fn graph_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/repo/apps/cli/sub")?
+    std.sys.Fs.make_dir_all("/repo/tools/browser/wasm")?
+    std.sys.Fs.make_dir_all("/repo/preview")?
+    std.sys.write_text("/repo/workspace.blood", r#"Workspace {
+    members: [".", "apps/*", "tools/**", "tools/browser/wasm", "preview"]
+    toolchain: "0.0.24"
+}"#)?
+    std.sys.write_text("/repo/package.blood", "Package { name: \"renderer\" }")?
+    std.sys.write_text("/repo/apps/cli/package.blood", r#"Package {
+    name: "cli"
+    entry: "cli.main"
+    deps: [
+        Dep { name: "sql", source: .Blood }
+        Dep { caps: [.Fs], name: "renderer" }, // local
+        Dep { source: .Git { url: "https://example.test/repo.git", path: "preview" }, name: "remote" }
+    ]
+}"#)?
+    std.sys.write_text("/repo/tools/browser/wasm/package.blood",
+        "Package { name: \"obsidian\", deps: [Dep { name: \"renderer\" }] }")?
+    std.sys.write_text("/repo/preview/package.blood",
+        "Package { name: \"preview\", test_deps: [Dep { name: \"obsidian\" }] }")?
+}
+
+test "workspace flags select one package or a safe Git revision" {
+    let plan = dispatch(["workspace", "--json", "--member", "renderer"])
+    let .Workspace(options) = plan.action else { fail std.NotFound {} }
+    assert plan.json && options.member == .Some("renderer") && options.changed is .None
+    assert dispatch(["workspace", "--changed", "HEAD~2"]).action is .Workspace(_)
+    let invalid: Vec<Vec<str>> = [["workspace", "--changed", "--all"], ["workspace", "--member", "../elsewhere"],
+        ["workspace", "--member", "a", "--changed", "base"], ["workspace", "--member"]]
+    for args in invalid { assert exit_code(immediate(args).status) == 2 }
+}
+
+test "workspace resolves root and nested wildcard members with direct and transitive consumers" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.WorkspaceChanges("", "") } {
+        graph_fixture()?
+        let report = workspace_report("/repo/apps/cli/sub", WorkspaceOptions { member: .Some("renderer") })?
+        assert report.v == 1 && report.complete && report.fallback.is_empty()
+        assert report.root == "/repo" && report.toolchain == "0.0.24"
+        assert report.selected == ["renderer", "cli", "preview", "obsidian"]
+        assert report.members[0].path == "." && report.members[0].dependents == ["cli", "obsidian"]
+        assert report.members[1].path == "apps/cli" && report.members[1].entry == "cli.main"
+        assert report.members[1].dependencies == ["renderer"] && report.members[1].reason == "depends on renderer"
+        assert report.members[2].reason == "depends on obsidian"
+        assert report.members[3].path == "tools/browser/wasm"
+        let cli = workspace_report("/repo", .{ member: .Some("cli") })?
+        assert cli.selected == ["cli"] && cli.members[1].skip_reason.is_empty()
+        assert cli.members[3].skip_reason == "does not depend on cli"
+        let invalid = execute_workspace("/repo", .{ member: .Some("absent") })
+        assert !invalid.body.ok && invalid.body.errors[0].code == "VAMP_WORKSPACE_MEMBER"
+        assert !render(execute_workspace("/repo", .{})).contains("example.test")
+    }
+}
+
+test "only untracked declared member outputs are excluded from changed workspace inputs" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        graph_fixture()?
+        let options = WorkspaceOptions { changed: .Some("HEAD") }
+        provide { ToolRunner.WorkspaceChanges("", "apps/cli/tmp/bin/cli\0apps/cli/tmp/bin/cli.wasm\0") } {
+            assert workspace_report("/repo", options)?.selected.is_empty()
+        }
+        provide { ToolRunner.WorkspaceChanges("apps/cli/tmp/bin/cli\0", "") } {
+            assert workspace_report("/repo", options)?.selected == ["cli"]
+        }
+        provide { ToolRunner.WorkspaceChanges("", "apps/cli/tmp/bin/other.blood\0") } {
+            assert workspace_report("/repo", options)?.selected == ["cli"]
+        }
+    }
+}
+
+test "changed workspace gives nested packages precedence and follows reverse test edges" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        graph_fixture()?
+        let options = WorkspaceOptions { changed: .Some("HEAD") }
+        provide { ToolRunner.WorkspaceChanges("apps/cli/main.blood\0", "") } {
+            let report = workspace_report("/repo", options)?
+            assert report.selected == ["cli"] && report.members[0].reason.is_empty()
+            assert report.members[1].skip_reason.is_empty()
+            assert report.members[3].skip_reason == "no changes in this package or its dependencies"
+            let reply = execute_workspace("/repo", options)
+            assert render(reply).contains("obsidian  tools/browser/wasm  skipped (no changes in this package or its dependencies)")
+        }
+        provide { ToolRunner.WorkspaceChanges("", "tools/browser/wasm/input.html\0") } {
+            assert workspace_report("/repo", options)?.selected == ["preview", "obsidian"]
+        }
+        provide { ToolRunner.WorkspaceChanges("highlight.blood\0", "") } {
+            let all = workspace_report("/repo", options)?
+            assert all.selected.len() == 4 && all.fallback.is_empty()
+        }
+        provide { ToolRunner.WorkspaceChanges("", "") } {
+            let clean = workspace_report("/repo", options)?
+            assert clean.selected.is_empty() && clean.members[3].skip_reason == "no workspace changes"
+            let all = workspace_report("/repo", .{ changed: .Some("missing") })?
+            assert all.complete && all.selected.len() == 4 && !all.fallback.is_empty()
+            for item in all.members { assert item.skip_reason.is_empty() }
+        }
+        provide { ToolRunner.WorkspaceChanges("workspace.blood\0", "") } {
+            let all = workspace_report("/repo", options)?
+            assert all.selected.len() == 4 && all.fallback == "manifest or lockfile changed"
+        }
+    }
+}
+
+test "incomplete graphs select every known package without weakening pin safety" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.WorkspaceChanges("", "") } {
+        graph_fixture()?
+        let file = "/repo/preview/package.blood"
+        for list in ["[Dep { name: \"missing\" }]", "[Dep { name: \"renderer\", source: .Future }]", "custom_deps"] {
+            std.sys.write_text(file, "Package { name: \"preview\", deps: $list }")?
+            let report = workspace_report("/repo", .{ member: .Some("cli") })?
+            assert !report.complete && report.selected.len() == 4 && report.fallback == "incomplete workspace graph"
+            assert (try blood_project_pin("/repo")) is .Ok(_)
+        }
+        std.sys.write_text(file, "Package { name: \"preview\", toolchain: \"0.0.28\" }")?
+        assert execute_workspace("/repo", .{}).body.errors[0].code == "VAMP_BLOOD_CONFLICT"
+    }
+}

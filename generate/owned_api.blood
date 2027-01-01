@@ -8,6 +8,8 @@ priv const OWNED_API_ROUTES: str = r#"    if schema is .Ok(reads) {
             let operation = entry.1
             let path = reads.endpoints[if method == .Post { 0 } else { 1 }].path.clone()
             let params: Vec<vamp_web.ApiParam> = [
+                .{ name: "Origin", source: "header", kind: "str", required: true },
+                .{ name: "Cookie", source: "header", kind: "str", required: true },
                 .{ name: "X-CSRF-Token", source: "header", kind: "str", required: true },
             ]
             if method != .Post {
@@ -24,7 +26,7 @@ priv const OWNED_API_ROUTES: str = r#"    if schema is .Ok(reads) {
             let status: u16 = if method == .Delete { 204 } else if method == .Post { 201 } else { 200 }
             let response = if method == .Delete { "void" } else { "__RECORD__Version" }
             full.endpoints.push(.{ method: method.name(), path: path.clone(), operation: operation.clone(),
-                params, status, response, fields })
+                params, status, response, fields, failures: vamp_web.write_failures(method != .Delete) })
             endpoints.push(Endpoint { method, pattern: path, name: "api_v1___PLURAL___$operation", handler: "__PLURAL___json", output: "json" })
         }
         schema = .Ok(full)
@@ -35,3 +37,55 @@ priv const OWNED_API_ROUTES: str = r#"    if schema is .Ok(reads) {
 priv const OWNED_API_DISPATCH: str = r#"needs { sql.Db, vamp_web.AssetUrls, vamp_web.Events } {
     if req.method() != .Get && req.method() != .Head { return __PLURAL___private(req, true) }
     let collection"#
+
+priv const OWNED_API_CLIENT: str = r#"
+@derive(std.Json)
+pub struct __RECORD__Write { pub title: str, pub body: str }
+
+@derive(std.Json)
+priv struct __RECORD__Update { title: str, body: str, lock_version: i64 }
+
+@derive(std.Json, Copy)
+priv struct __RECORD__Delete { lock_version: i64 }
+
+@derive(std.Json)
+pub struct __RECORD__Saved { pub id: i64, pub title: str, pub body: str, pub lock_version: i64 }
+
+pub struct __API__Writer { pub session: vamp_web.ApiSession }
+
+priv fn __PLURAL___write_contract() -> vamp_web.WriteContract fails { vamp_web.ApiBreak } {
+    let routes = __PLURAL___json_routes()
+    let .Some(.Ok(schema)) = routes.contract else {
+        fail vamp_web.ApiBreak { method: "", path: "", field: "controller" }
+    }
+    schema.write_contract()?
+}
+
+priv fn __PLURAL___api_create(client: __API__Writer, input: __RECORD__Write) -> __RECORD__Saved
+    needs { http.Call } fails { vamp_web.WriteIssue } {
+    let path = __API__.Http.contract().endpoints[0].path.clone()
+    let text = vamp_server.write_json(client.session, .Create, path, input)?
+    let row = std.json.decode<__RECORD__Saved>(text) ?? fail vamp_web.WriteIssue.Uncertain
+    if row.id < 1 || row.lock_version < 1 { fail .Uncertain }
+    row
+}
+
+priv fn __PLURAL___api_update(client: __API__Writer, id: i64, revision: i64, input: __RECORD__Write) -> __RECORD__Saved
+    needs { http.Call } fails { vamp_web.WriteIssue } {
+    if id < 1 || (try vamp_web.mutation_version("$revision")) is .Err(_) { fail .Invalid }
+    let path = __API__.Http.contract().endpoints[1].path.replace("{id}", "$id")
+    let change = __RECORD__Update { title: input.title.clone(), body: input.body.clone(), lock_version: revision }
+    let text = vamp_server.write_json(client.session, .Update, path, change)?
+    let row = std.json.decode<__RECORD__Saved>(text) ?? fail vamp_web.WriteIssue.Uncertain
+    if row.id != id || (row.lock_version != revision + 1 && row.lock_version != revision) { fail .Uncertain }
+    if row.title != vamp_web.normalized_text(input.title) || row.body != vamp_web.normalized_text(input.body) { fail .Uncertain }
+    row
+}
+
+priv fn __PLURAL___api_delete(client: __API__Writer, id: i64, revision: i64)
+    needs { http.Call } fails { vamp_web.WriteIssue } {
+    if id < 1 || (try vamp_web.mutation_version("$revision")) is .Err(_) { fail .Invalid }
+    let path = __API__.Http.contract().endpoints[1].path.replace("{id}", "$id")
+    let _ = vamp_server.write_json(client.session, .Destroy, path, __RECORD__Delete { lock_version: revision })?
+}
+"#

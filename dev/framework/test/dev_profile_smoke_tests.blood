@@ -1,0 +1,129 @@
+namespace vamp_test
+
+// Extend the binding Web probe with the generated application's jobs protocol.
+// Failure switches live under tmp so that tests can distinguish an isolated
+// restart from a source change that replaces the whole build.
+priv const PROFILE_JOBS_PROBE: str = r#"let words = std.os.args()
+    if words.len() == 5 && words[0] == "jobs" {
+        if words[3] != "mail" || words[2] != (std.sys.Fs.read_text("tmp/received") ?? "") { return 2 }
+        if words[1] == "tick" {
+            std.sys.write_text("tmp/tick", words[2])?
+            if std.sys.Fs.exists("tmp/refuse-tick")? { return 1 }
+        } else if words[1] == "work" {
+            if std.sys.Fs.exists("tmp/refuse-work")? { return 1 }
+            provide { std.sys.Signals.Live } {
+                let signals = std.sys.Signals.open([.Term, .Int])?
+                defer signals.close()?
+                std.sys.write_text("tmp/working", words[2])?
+                while std.sys.Signals.wait(signals, .Some(25_000_000))? is .None {
+                    if std.sys.Fs.exists("tmp/restart-worker")? {
+                        std.sys.Fs.remove("tmp/restart-worker")?
+                        std.sys.Fs.remove("tmp/working")?
+                        return 1
+                    }
+                }
+                std.sys.Fs.remove("tmp/working")?
+                std.sys.write_text("tmp/worker-stopped", words[2])?
+            }
+        } else if words[1] != "list" { return 2 }
+        std.sys.Stdio.write_out("{\"jobs\":[],\"attempted\":0,\"retried\":0,\"enqueued\":0,\"skipped\":0}\n")?
+        return 0
+    }"#
+
+priv const PROFILE_WEB_WAIT: str = r#"while std.sys.Signals.wait(signals, .Some(25_000_000))? is .None {
+            if std.sys.Fs.exists("tmp/restart-web")? {
+                std.sys.Fs.remove("tmp/restart-web")?
+                return 1
+            }
+        }
+        std.sys.write_text("tmp/web-stopped", "$port")?"#
+
+priv fn profile_command(cli: str, root: str, json: bool) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = dev_database_command(cli, root, json)
+    for word in ["--profile", "full", "--queue", "mail"] { cmd.args.push(word.clone()) }
+    cmd
+}
+
+@timeout(ms: 540_000)
+test "dev profile preflight, failed roles, independent restarts and owned shutdown" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let studio = std.sys.Env.var("VAMP_TEST_HC_STUDIO")
+        if studio is .None { std.r#test.skip("Set VAMP_TEST_HC_STUDIO to a locally built hc_studio") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = stage_studio(temp.path(), studio ?? fail std.NotFound {})?
+        let root = temp.join("shop")?
+        std.sys.Fs.make_dir_all("$root/config")?
+        std.sys.write_text("$root/package.blood", "Package {\n name: \"shop\"\n entry: \"shop.main\"\n toolchain: \"0.0.24\"\n caps: [.Env, .Fs, .Net, .Process, .Stdio]\n}")?
+        let source = DEV_DATABASE_PROBE.replace("let words = std.os.args()", PROFILE_JOBS_PROBE)
+            .replace("let _ = std.sys.Signals.wait(signals, .Some(60_000_000_000))?", PROFILE_WEB_WAIT)
+        std.sys.write_text("$root/main.blood", source)?
+        std.sys.write_text("$root/config/database.blood", "namespace shop\n// vamp:database hemocortex\n")?
+        let flags: Vec<str> = ["dev", "--with-db", "--profile", "full", "--queue", "mail", "--dry-run", "--json"]
+        std.sys.write_text("$root/config/credentials.json", "[\"VAMP_SECRET_MAIL\"]")?
+        let missing = machine_call(cli, root, flags, 1)?
+        assert missing.errors[0].get("field")? == .Str("VAMP_SECRET_MAIL")
+        std.sys.write_text("$root/config/credentials.json", "[]")?
+        let preview = machine_call(cli, root, flags, 0)?.data.get("dev_profile")?
+        assert preview.get("profile")? == .Str("full") && preview.get("queue")? == .Str("mail")
+        assert preview.get("state")? == .Str("planned")
+        assert !std.sys.Fs.exists("$root/tmp")? && !std.sys.Fs.exists("$root/storage")?
+        defer { let _ = try app_invoke(cli, root, ["db", "stop"]) }
+        let _ = database_service_call(cli, root, "start")?
+        let _ = database_service_call(cli, root, "stop")?
+        for (file, code) in [("refuse-work", "VAMP_DEV_WORKER"), ("refuse-tick", "VAMP_DEV_SCHEDULER")] {
+            std.sys.write_text("$root/tmp/$file", "stop")?
+            let failed = std.sys.Process.run_status(profile_command(cli, root, true))?
+            std.r#test.assert_eq(failed.stdout, failed.status, .Code(1))
+            let reply = std.json.decode<CliResponse>(failed.stdout)?
+            std.r#test.assert_eq(failed.stdout, reply.errors[0].get("code")?, .Str(code.clone()))
+            assert !failed.stderr.contains("/#") && !failed.stderr.contains("\"event\":\"ready\"")
+            assert !std.sys.Fs.exists("$root/tmp/working")?
+            let _ = database_service_call(cli, root, "health", false)?
+            std.sys.Fs.remove("$root/tmp/$file")?
+        }
+        std.sys.Fs.remove("$root/tmp/worker-stopped")?
+        std.sys.Fs.remove("$root/tmp/tick")?
+        for reuse in [false, true] {
+            let existing = if reuse { database_service_call(cli, root, "start")?.address } else { "" }
+            let child = std.sys.spawn_io(profile_command(cli, root, false), .{
+                stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+            })?
+            defer child.abort()
+            let web = ready_port(mut child, 120_000_000_000)?
+            let address = database_service_call(cli, root, "health")?.address
+            assert address == std.sys.Fs.read_text("$root/tmp/received")?
+            assert address == std.sys.Fs.read_text("$root/tmp/working")?
+            assert address == std.sys.Fs.read_text("$root/tmp/tick")?
+            std.sys.write_text("$root/tmp/restart-worker", "exit")?
+            assert ready_port(mut child, 10_000_000_000)? == web
+            assert std.sys.Fs.read_text("$root/tmp/working")? == address
+            std.sys.write_text("$root/tmp/restart-web", "exit")?
+            let replacement = ready_port(mut child, 10_000_000_000)?
+            assert !std.sys.Fs.exists("$root/tmp/restart-web")? && !std.sys.Fs.exists("$root/tmp/worker-stopped")?
+            assert database_service_call(cli, root, "health")?.address == address
+            if reuse {
+                std.sys.Fs.make_dir_all("$root/app/assets")?
+                std.sys.write_text("$root/app/assets/site.css", "body { color: black }")?
+                let changed = ready_port(mut child, 120_000_000_000)?
+                assert std.sys.Fs.read_text("$root/tmp/web-stopped")? == "$replacement"
+                assert std.sys.Fs.read_text("$root/tmp/worker-stopped")? == address
+                assert std.sys.Fs.read_text("$root/tmp/working")? == address
+                assert database_service_call(cli, root, "health")?.address == address
+                std.sys.Fs.remove("$root/tmp/worker-stopped")?
+                replacement = changed
+            }
+            std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
+            assert child.wait_within(18_000_000_000)? == .Some(.Code(0))
+            assert std.sys.Fs.read_text("$root/tmp/web-stopped")? == "$replacement"
+            assert std.sys.Fs.read_text("$root/tmp/worker-stopped")? == address
+            assert !std.sys.Fs.exists("$root/tmp/working")?
+            std.sys.Fs.remove("$root/tmp/worker-stopped")?
+            if reuse {
+                assert address == existing && database_service_call(cli, root, "health")?.address == existing
+                let _ = database_service_call(cli, root, "stop")?
+            }
+            let _ = database_service_call(cli, root, "health", false)?
+        }
+    }
+}

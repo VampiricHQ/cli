@@ -1,0 +1,174 @@
+namespace vamp
+
+priv fn db_backup_commands() -> Vec<Command> {
+    let commands: Vec<Command> = []
+    let examples: Vec<str> = []
+    for (verb, fields, description, sample) in [
+        ("plan", "POLICY SOURCE STATE [PAGE_ID]", "Preview offline capture, scope, downtime and retention. Close the database first.", "daily.json live.hcx state"),
+        ("apply", "POLICY SOURCE STATE APPROVAL [PAGE_ID]", "Apply the reviewed backup policy with its exact approval.", "daily.json live.hcx state APPROVAL"),
+        ("run", "STATE", "Capture an offline backup now.", "state"),
+        ("tick", "STATE", "Check the schedule once and perform any due work.", "state"),
+        ("status", "STATE", "Show the policy status and backup receipts.", "state"),
+        ("cancel", "STATE", "Cancel the backup schedule.", "state"),
+        ("cleanup", "STATE ID", "Finish interrupted expiry using the latest retained ID from status. Keep the schedule unchanged.", "state ID"),
+        ("drill", "STATE ID", "Test a retained backup in isolation.", "state ID"),
+        ("restore", "STATE ID NEW_DIRECTORY", "Restore a retained backup into a new directory.", "state ID recovered"),
+    ] {
+        let name = "db backup $verb"
+        let example = "vamp $name $sample"
+        examples.push(example.clone())
+        commands.push(Command { handler: .DbBackup, info: CommandInfo {
+            path: name.clone(), usage: "vamp $name $fields", arguments: fields.split(" "),
+            description: description.clone(), examples: [example], mutating: verb != "plan" && verb != "status",
+        } })
+    }
+    commands.push(Command { handler: .DbBackup, info: CommandInfo {
+        path: "db backup", usage: "vamp db backup COMMAND", arguments: ["COMMAND"],
+        description: "Manage a Hemocortex offline backup policy. Set VAMP_HC_MAINTAIN to the absolute path of hc_maintain.",
+        examples,
+    } })
+    commands
+}
+
+// Accept only the documented positional arguments. Hemocortex owns policy
+// validation, target identity, approvals and the choice of when to capture.
+priv fn parse_db_backup(info: CommandInfo, args: Vec<str>) -> Action {
+    let count = info.arguments.len()
+    let valid = info.path != "db backup" &&
+        (args.len() == count || (args.len() + 1 == count && info.arguments[count - 1] == "[PAGE_ID]"))
+    if valid && info.path == "db backup cleanup" { valid = cleanup_approval(args[1]) }
+    for arg in args {
+        if arg.trim().is_empty() || arg.starts_with("-") { valid = false }
+    }
+    if !valid {
+        return .Print(usage_error(info.path, code: "VAMP_BACKUP_ARGUMENTS",
+            message: "Use ${info.usage}.", next: "vamp help ${info.path}"))
+    }
+    let verb = info.path.strip_prefix("db backup ") ?? ""
+    let argv: Vec<str> = ["policy", verb]
+    for arg in args { argv.push(arg.clone()) }
+    .DbBackup(info.path.clone(), argv)
+}
+
+// Both cleanup commands bind to the exact ID reviewed by the operator.
+// Only hc_maintain can compare it to the latest retained copy under lock.
+priv fn cleanup_approval(id: str) -> bool {
+    id.len() == 32 && std.enc.is_lower_hex(id)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CleanupReceipt { status: str, id: str, sequence: u64 }
+
+priv fn cleanup_result(id: str, value: std.json.Value) -> bool {
+    let receipt = std.json.decode<CleanupReceipt>(std.json.encode(value)) ?? return false
+    cleanup_approval(id) && receipt.status == "cleanup_complete" && receipt.id == id
+}
+
+priv fn render_db_backup(receipt: std.json.Value) -> str {
+    let .Object { keys, values } = receipt else { return "" }
+    let report = ""
+    for i in 0..keys.len() {
+        // Keep control characters escaped when printing even a successful receipt.
+        let label = std.json.encode(keys[i].replace("_", " "))
+        let raw = std.json.encode(values[i])
+        report.push("${label[1..label.len()-1]}  ")
+        if values[i] is .Str { report.push(raw[1..raw.len()-1]) }
+        else { report.push(raw) }
+        report.push("\n")
+    }
+    report
+}
+
+// Probe without the backup environment before passing a command or any paths.
+// The older backup=1 capability only supports individual manual archives.
+priv fn supports_backup_policy(program: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = ["--version"]
+    cmd.env = .Some([])
+    cmd.timeout_ns = 5_000_000_000
+    let output = std.sys.run_bytes(cmd, 4096) ?? return false
+    if output.spawn is .Some || output.status != .Code(0) || output.timed_out || output.truncated { return false }
+    let line = std.bytes.to_str(output.stdout) ?? return false
+    let fields = line.trim().split(" ")
+    fields.len() >= 3 && fields[0] == "hemocortex" && vamp_distribution.valid_version(fields[1]) &&
+        fields.contains("policy=1")
+}
+
+@derive(Copy)
+priv struct BackupAliases {
+    originals: bool = false
+    receipts: bool = false
+}
+
+priv fn db_backup_process(program: str, args: Vec<str>, aliases: BackupAliases = BackupAliases {})
+    -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if name.starts_with("HC_BACKUP_DEST_") || name.starts_with("HC_BACKUP_KEY_") ||
+            (aliases.originals && name.starts_with("HC_BACKUP_ORIGINALS_")) ||
+            (aliases.receipts && name.starts_with("HC_BACKUP_RECEIPTS_")) {
+            env.push("$name=$value")
+        }
+    }
+    cmd.env = .Some(env)
+    cmd
+}
+
+// Use an allowlisted code. Never echo child stderr or a failed receipt,
+// which may contain operator-specific file names or credentials.
+priv fn db_backup_error(name: str, status: u8, stderr: str) -> Reply {
+    let reason = if (try stderr.split_once(" ")) is .Ok(pair) { pair.before } else { "" }
+    let (code, message) = match reason {
+        "HC_BACKUP_USAGE" => ("VAMP_BACKUP_USAGE", "Check the policy, paths, arguments and backup environment."),
+        "HC_BACKUP_BUSY" => ("VAMP_BACKUP_BUSY", "The database or backup state is in use. Finish the active operation before retrying."),
+        "HC_BACKUP_INVALID" => ("VAMP_BACKUP_INVALID", "Hemocortex could not validate the backup. Preserve the source and check the receipt and key."),
+        "HC_BACKUP_IO" => ("VAMP_BACKUP_IO", "Check the backup paths, permissions, available space and key file."),
+        "HC_BACKUP_MISSED" => ("VAMP_BACKUP_MISSED", "A scheduled backup was missed. Review the policy status."),
+        "HC_BACKUP_STALE" => ("VAMP_BACKUP_STALE", "The approval is stale. Review the plan again before applying it."),
+        _ => ("VAMP_BACKUP_FAILED", "Hemocortex maintenance failed. Check the backup status before retrying."),
+    }
+    let reply = failure(name, Diagnostic { code, message })
+    if status == 2 { reply.status = .Usage }
+    reply
+}
+
+priv fn hc_maintain_program() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let selected = std.sys.Env.var("VAMP_HC_MAINTAIN") ?? ""
+    if !std.path.is_abs(selected) { return .None }
+    std.sys.which(selected, .BinaryOnly)
+}
+
+priv fn run_db_backup(name: str, args: Vec<str>) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let missing = Diagnostic { code: "VAMP_BACKUP_TOOL",
+        message: "Set VAMP_HC_MAINTAIN to the absolute path of a compatible hc_maintain executable." }
+    let program = hc_maintain_program() ?? return failure(name, missing)
+    let cleanup = args[1] == "cleanup"
+    if cleanup && !maintenance_version(program, ["policy", "--cleanup-version"], "hemocortex 0.0.1 policy_cleanup=1\n") {
+        return failure(name, Diagnostic { code: "VAMP_BACKUP_INCOMPATIBLE",
+            message: "Select an hc_maintain build that reports policy_cleanup=1." })
+    }
+    if !cleanup && !supports_backup_policy(program) {
+        return failure(name, Diagnostic { code: "VAMP_BACKUP_INCOMPATIBLE",
+            message: "Select an hc_maintain build that reports policy=1 with --version." })
+    }
+    let output = std.sys.run_bytes(db_backup_process(program, args), if cleanup { 4096 } else { 4_194_304 })
+        ?? return failure(name, missing)
+    if output.spawn is .Some { return failure(name, missing) }
+    let bad = Diagnostic { code: "VAMP_BACKUP_REPORT", message: "No complete backup receipt. Check status before retrying." }
+    if output.truncated || output.timed_out { return failure(name, bad) }
+    let .Code(status) = output.status else { return failure(name, bad) }
+    if status != 0 { return db_backup_error(name, status, std.text.from_utf8_lossy(output.stderr)) }
+    if cleanup {
+        let value = maintenance_document(output.stdout) ?? return failure(name, bad)
+        if !cleanup_result(args[3], value) { return failure(name, bad) }
+        return success(name, Data { backup: .Some(value) })
+    }
+    let text = std.bytes.to_str(output.stdout) ?? return failure(name, bad)
+    let receipt = std.json.Value.parse(text) ?? return failure(name, bad)
+    let state = receipt.get("status") ?? return failure(name, bad)
+    if !(state is .Str(value) && !value.is_empty()) { return failure(name, bad) }
+    success(name, Data { backup: .Some(receipt) })
+}

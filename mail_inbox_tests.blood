@@ -1,0 +1,119 @@
+namespace vamp
+
+priv fn test_notice(kind: str, subject: str = "Offline test") -> MailNotice {
+    MailNotice { version: 1, kind: kind.clone(), letter: .{ sender: "accounts@example.invalid",
+        recipient: "alex@example.invalid", subject: subject.clone(), text: "Local message", html: "<p>Local message</p>" } }
+}
+
+test "offline mail commands take only a known event and never echo addresses, URLs or reset input" {
+    for kind in ["signup", "reset"] {
+        let request = dispatch(["--json", "mail", "test", kind.clone()])
+        assert request.json && request.action is .Mail(item) && item.argument == kind
+    }
+    assert dispatch(["mail", "inbox", "--json"]).action is .Mail
+    assert immediate(["help", "mail", "test"]).body.data.commands[0].mutating
+    assert !immediate(["help", "mail", "inbox"]).body.data.commands[0].mutating
+    let invalid: Vec<Vec<str>> = [["mail", "test"], ["mail", "test", "send"], ["mail", "test", "private@example.com"],
+        ["mail", "test", "reset", "--ticket", "private"], ["mail", "inbox", "https://private.invalid"]]
+    for args in invalid {
+        let reply = immediate(args)
+        assert reply.status is .Usage && !std.json.encode(reply.body).contains("private")
+    }
+}
+
+test "offline app deliveries are read only, bounded and limited to the same fictional target" {
+    assert valid_notice(test_notice("app.comment"))
+    for event in ["comment", "app.", "app.bad/name", "app.x\ny", "app.${std.text.repeat("a", 49)}"] {
+        assert !valid_notice(test_notice(event))
+    }
+    let message = test_notice("app.comment")
+    message.letter.recipient = "alex@example.org"
+    assert !valid_notice(message)
+    assert immediate(["mail", "test", "app.comment"]).status is .Usage
+}
+
+test "reading an empty offline inbox and refusing missing hooks do not build or write files" {
+    provide { std.sys.MemFs, EngineProject, std.sys.Env.Test, OfflineAdd } {
+        component_root()?
+        let read = execute_mail(.{ command: "mail inbox" })
+        assert read.body.ok && read.body.data.inbox is .Some(box) && box.messages.is_empty()
+        assert render(read).contains("empty")
+        let missing = execute_mail(.{ command: "mail test", argument: "signup" })
+        assert !missing.body.ok && missing.body.errors[0].code == "VAMP_MAIL_HOOKS"
+        assert !std.sys.Fs.exists("/project/tmp")?
+    }
+}
+
+test "mail test rejects wrong versions, events, addresses and failed or malformed providers before persistence" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app")?
+        for cause in ["version", "event", "recipient", "sender", "header", "truncated", "failed", "size"] {
+            let item = test_notice("signup")
+            if cause == "version" { item.version = 2 }
+            if cause == "event" { item.kind = "reset" }
+            if cause == "recipient" { item.letter.recipient = "private@example.com" }
+            if cause == "sender" { item.letter.sender = "private@example.com" }
+            if cause == "header" { item.letter.subject = "private\nheader" }
+            if cause == "size" { item.letter.text = std.text.repeat("x", NOTICE_BYTES) }
+            let child = ChildReport { status: if cause == "failed" { 1 } else { 0 },
+                stdout: if cause == "truncated" { "private" } else { std.json.encode(item) } }
+            let rejected: Option<Reply> = try record_notice("/app", "signup", child)
+            assert rejected is .None
+            assert !std.sys.Fs.exists("/app/tmp")?
+        }
+    }
+}
+
+test "the private inbox is bounded, project local, newest first and preserves a damaged or busy file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let file = "$root/$MAIL_DIR/inbox.json"
+        let child = ChildReport { status: 0, stdout: "" }
+        for i in 1..23u64 {
+            child.stdout = std.json.encode(test_notice("reset", "Message $i"))
+            assert record_notice(root, "reset", child)?.body.ok
+        }
+        let inbox = read_inbox(root)?
+        assert inbox.messages.len() == 20
+        assert inbox.messages[0].letter.subject == "Message 22" && inbox.messages[19].letter.subject == "Message 3"
+        assert render(inbox_reply(inbox)).contains("Message 22")
+        assert (std.sys.Fs.lstat(file)?.mode & 63) == 0
+        std.sys.Fs.create_dir("$root/second")?
+        assert read_inbox("$root/second")?.messages.is_empty()
+        let before = std.sys.Fs.read_text(file)?
+        let fd = std.sys.Fs.open("$root/$MAIL_DIR/lock", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+        let busy: Option<Reply> = try record_notice(root, "reset", child)
+        assert busy is .None
+        assert std.sys.Fs.read_text(file)? == before
+        std.sys.write_text(file, "private")?
+        assert (try read_inbox(root)) is .Err(_)
+        assert std.sys.Fs.read_text(file)? == "private"
+    }
+}
+
+test "mail never follows an aliased inbox directory or file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let child = ChildReport { status: 0, stdout: std.json.encode(test_notice("signup")) }
+        std.sys.Fs.create_dir("$root/other")?
+        std.sys.Fs.symlink("other", "$root/tmp")?
+        let directory: Option<Reply> = try record_notice(root, "signup", child)
+        assert directory is .None
+        assert std.sys.Fs.list("$root/other")?.is_empty()
+        std.sys.Fs.remove("$root/tmp")?
+        std.sys.Fs.create_dir("$root/tmp")?
+        std.sys.Fs.create_dir_mode("$root/$MAIL_DIR", 448)?
+        std.sys.write_text("$root/other/keep", "private")?
+        std.sys.Fs.symlink("$root/other/keep", "$root/$MAIL_DIR/inbox.json")?
+        assert (try read_inbox(root)) is .Err(_)
+        let file: Option<Reply> = try record_notice(root, "signup", child)
+        assert file is .None
+        assert std.sys.Fs.read_text("$root/other/keep")? == "private"
+    }
+}

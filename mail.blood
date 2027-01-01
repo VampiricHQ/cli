@@ -1,22 +1,40 @@
 namespace vamp
 
-priv struct MailRequest { mailer: str }
+priv struct MailRequest { command: str, argument: str = "" }
 
-priv fn mail_command() -> Command {
-    Command { handler: .Mail, info: CommandInfo {
+priv fn mail_commands() -> Vec<Command> {
+    [Command { handler: .Mail, info: CommandInfo {
         path: "mail preview", usage: "vamp mail preview NAME weekly",
         description: "Render a local fictional weekly message without delivery.",
         requires_app: true, arguments: ["NAME", "weekly"],
         examples: ["vamp mail preview Digest weekly --json"],
-    } }
+    } }, Command { handler: .Mail, info: CommandInfo {
+        path: "mail test", usage: "vamp mail test signup|reset",
+        description: "Record a fictional sign-up or password reset message in this app's offline inbox. No account changes or external delivery.",
+        requires_app: true, mutating: true, arguments: ["signup|reset"],
+        examples: ["vamp mail test signup", "vamp mail test reset --json"],
+    } }, Command { handler: .Mail, info: CommandInfo {
+        path: "mail inbox", usage: "vamp mail inbox",
+        description: "Read this app's last 20 local test messages, newest first.",
+        requires_app: true, examples: ["vamp mail inbox --json"],
+    } }]
 }
 
-priv fn mail_action(args: [str]) -> Action {
+priv fn mail_action(name: str, args: [str]) -> Action {
+    if name == "mail inbox" || name == "mail test" {
+        if name == "mail inbox" && args.is_empty() { return .Mail(.{ command: name.clone() }) }
+        if name == "mail test" && args.len() == 1 && (args[0] == "signup" || args[0] == "reset") {
+            return .Mail(.{ command: name.clone(), argument: args[0].clone() })
+        }
+        return .Print(usage_error(name, code: "VAMP_MAIL_ARGUMENTS",
+            message: "Use vamp mail test signup, vamp mail test reset or vamp mail inbox without addresses or tickets.",
+            next: "vamp help $name"))
+    }
     if args.len() != 2 || args[1] != "weekly" || (try resource_names(args[0], .None)) is .Err(_) {
         return .Print(usage_error("mail preview", code: "VAMP_MAIL_ARGUMENTS",
             message: "Choose a registered mailer and its weekly preview.", next: "vamp help mail preview"))
     }
-    .Mail(MailRequest { mailer: args[0].clone() })
+    .Mail(.{ command: name.clone(), argument: args[0].clone() })
 }
 
 priv fn mail_reply(child: ChildReport) -> Reply {
@@ -34,18 +52,33 @@ priv fn mail_reply(child: ChildReport) -> Reply {
 }
 
 priv fn execute_mail(request: MailRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
+    let command = request.command
     try {
         let app = compatible_project(std.sys.Fs.resolve(".")?)?
-        let build = build_app(app)?
+        if command == "mail inbox" { return inbox_reply(read_inbox(app.root)?) }
+        let testing = command == "mail test"
+        if testing {
+            let source = context_source(app.root, "config/mail.blood") ?? ""
+            if !source.lines().contains("// vamp:offline-mail 1") {
+                fail Diagnostic { code: "VAMP_MAIL_HOOKS", message: "This app has no offline account mail hooks.",
+                    path: .Some("config/mail.blood"), hint: .Some("Merge the offline mail hooks from a fresh vamp new app. Preserve your mailer registrations.") }
+            }
+            let _ = read_inbox(app.root)?
+        }
+        let build = build_app(app, .{}, testing)?
         if !build.body.ok {
-            build.body.command = "mail preview"
+            build.body.command = command.clone()
             return build
         }
         let binary = "${app.root}/${build.body.data.binary}"
-        mail_reply(ToolRunner.run(tool_command(app.root, binary, ["mail", "preview", request.mailer.clone(), "weekly"]))?)
+        if testing {
+            let child = ToolRunner.run(tool_command(app.root, binary, ["mail", "test", request.argument.clone()]))?
+            return record_notice(app.root, request.argument, child)?
+        }
+        mail_reply(ToolRunner.run(tool_command(app.root, binary, ["mail", "preview", request.argument.clone(), "weekly"]))?)
     } catch {
-        std.sys.IoError { .. } => failure("mail preview", Diagnostic { code: "VAMP_IO", message: "Cannot open the local application." }),
-        diagnostic => failure("mail preview", diagnostic),
+        std.sys.IoError { .. } => failure(command, Diagnostic { code: "VAMP_IO", message: "Check local application and temporary directory permissions." }),
+        diagnostic => failure(command, diagnostic),
     }
 }
 
@@ -151,6 +184,25 @@ test "the fictional __RECORD__ preview is escaped and performs no delivery" {
     let current = vamp_web.MailTarget { address: letter.recipient.clone(), title: "Tides", consent: true, visible: true }
     assert deliver___NAME__(mut mailbox, "immediate:1", current) == .Accepted
     assert mailbox.messages().len() == 1
+}
+
+test "a scheduled __RECORD__ announcement is recorded once at its deadline" {
+    let app = vamp_web.TestApp.new(120)?
+    let kinds = app_jobs()
+    let job = vamp_web.record_job("__RECORD__Mail", 7, queue: "mail", due_at: 180, key: .Some("announcement:7"))
+    app.schedule(kinds, job)?
+    app.schedule(kinds, job)?
+    assert app.pending() == 1 && app.drain("mail", 1)?.is_empty()
+    app.advance(60)?
+    let target = vamp_web.MailTarget { address: "lea@example.invalid", title: "Snow", consent: true, visible: true }
+    for due in app.drain("mail", 1)? {
+        assert vamp_web.validate_job(kinds, due)?.record_id == 7
+        let key = due.key ?? fail std.NotFound {}
+        assert deliver___NAME__(mut app.mailbox, key, target) == .Accepted
+    }
+    assert app.drain("mail", 1)?.is_empty()
+    let sent = app.mailbox.messages()
+    assert sent.len() == 1 && sent[0].recipient == target.address && sent[0].text.contains("Snow")
 }
 
 test "queued __RECORD__ delivery respects rollback and changes to consent and visibility at send time" {

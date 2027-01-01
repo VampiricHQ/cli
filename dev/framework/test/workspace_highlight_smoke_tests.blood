@@ -1,0 +1,141 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct HighlightMember { name: str, reason: str, skip_reason: str }
+
+@derive(std.Json)
+priv struct HighlightSelection {
+    toolchain: str
+    members: Vec<HighlightMember>
+    selected: Vec<str>
+    fallback: str
+}
+
+@derive(std.Json)
+priv struct HighlightBuild {
+    workspace: HighlightSelection
+    reuse: Vec<ReuseSmokeRecord>
+    files: Vec<str> = []
+}
+
+priv fn highlight_tests(home: str, members: [str]) -> u64
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let output = offline_blood(home, "$home/vamp", "$home/highlight", ["test", "--workspace", "--changed", "--json"])?
+    let reply = std.json.decode<CliResponse>(output)?
+    assert reply.ok && reply.command == "test" && reply.errors.is_empty()
+    let report = std.json.decode<HighlightSelection>(std.json.encode(reply.data.get("workspace")?))?
+    assert report.selected == members.to_vec() && report.fallback.is_empty()
+    reply.data.get("count")?.as_u64() ?? fail std.NotFound {}
+}
+
+priv fn highlight_build(home: str, linker_dir: str, preview: bool = false) -> HighlightBuild
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let cmd = std.sys.command("$home/vamp")
+    cmd.cwd = "$home/highlight"
+    cmd.args = ["build", "--workspace", "--changed", "--wasm-member", "blood_obsidian", "--reuse", "--json"]
+    if preview { cmd.args.push("--dry-run") }
+    cmd.timeout_ns = 1_200_000_000_000
+    cmd.env = .Some(["HOME=$home", "XDG_CACHE_HOME=$home/cache", "BLOOD_OFFLINE=1",
+        "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_JOBS=2", "PATH=$home/.blood/toolchains/v0.0.24:/usr/bin:/bin:$linker_dir"])
+    let output = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("${output.stdout}\n${output.stderr}", output.status, .Code(0))
+    let reply = std.json.decode<CliResponse>(output.stdout)?
+    assert reply.ok && reply.command == "build" && reply.errors.is_empty()
+    std.json.decode<HighlightBuild>(std.json.encode(reply.data))?
+}
+
+priv fn convert_markdown(binary: str, mode: str, input: str) -> str
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let cmd = std.sys.command(binary)
+    cmd.args = [mode.clone()]
+    cmd.env = .Some([])
+    let child = std.sys.spawn_io(cmd, .{ stdin: .Pipe, stdout: .Capture, stderr: .Inherit,
+        own_group: true, reset_sigpipe: true })?
+    defer child.abort()
+    child.write_all(input)?
+    child.close_stdin()
+    let output = std.bytes.Bytes.new()
+    while child.read_stdout_within(mut output, 10_000_000_000)? > 0 { assert output.len() <= 8192 }
+    assert child.wait_within(10_000_000_000)? == .Some(.Code(0))
+    output.to_str()?
+}
+
+@timeout(ms: 1_800_000)
+test "Blood Highlight rebuilds both renderer consumers, skips unrelated Wasm and invalidates a warm native cache on pin changes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let source = std.sys.Env.var("VAMP_TEST_BLOOD_HIGHLIGHT") ?? ""
+        let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
+        if source.is_empty() || store.is_empty() {
+            std.r#test.skip("Set VAMP_TEST_BLOOD_HIGHLIGHT and VAMP_TEST_BLOOD_STORE for the offline Linux x64 workspace test")
+        }
+        let linker = std.sys.which("wasm-ld", .BinaryOnly) ?? fail std.sys.io(.Invalid, "Add wasm-ld to PATH")
+        let validator = std.sys.which("wasm-validate", .BinaryOnly) ?? fail std.sys.io(.Invalid, "Add wasm-validate to PATH")
+        let linker_dir = std.path.parent(linker) ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let home = temp.path()
+        let root = "$home/highlight"
+        let tools = "$home/.blood/toolchains"
+        stage_cli("$home/vamp")?
+        std.sys.Fs.make_dir_all(tools)?
+        std.sys.Fs.make_dir_all("$home/cache")?
+        for version in ["0.0.24", "0.0.28"] {
+            let compiler = std.sys.Fs.resolve("$store/v$version")?
+            let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", compiler, "$tools/v$version"])?
+        }
+        fixture_git(home, ["clone", "--quiet", "--local", "--no-hardlinks", "--", std.sys.Fs.resolve(source)?, root.clone()])?
+        let lock = std.sys.Fs.read_text("$root/package.lock")?
+        let renderer = std.sys.Fs.read_text("$root/highlight.blood")?
+        std.sys.write_text("$root/highlight.blood", renderer.replace("<span class=", "<span data-edited class="))?
+        let all: Vec<str> = ["blood_highlight", "blood_highlight_cli", "blood_obsidian"]
+        let full_count = highlight_tests(home, all)?
+        let both = highlight_build(home, linker_dir)?
+        assert both.workspace.toolchain == "0.0.24" && both.workspace.selected == all && both.workspace.fallback.is_empty()
+        assert both.workspace.members[1].reason == "depends on blood_highlight"
+        assert both.workspace.members[2].reason == "depends on blood_highlight"
+        let native = "cli/tmp/bin/blood_highlight_cli"
+        let wasm = "integrations/obsidian/tmp/bin/blood_obsidian.wasm"
+        assert both.files == [native.clone(), wasm.clone()]
+        let _ = offline_blood(home, validator, root, [wasm.clone()])?
+        let wasm_before = std.sys.Fs.stat("$root/$wasm")?
+        let binary = "$root/$native"
+        std.sys.write_text("$home/article.md", "# Example\n\n```blood\npub fn check() -> bool { 1 < 2 } // café\n```\n")?
+        let article = std.sys.Fs.read_text("$home/article.md")?
+        let published = convert_markdown(binary, "--publish", article)?
+        assert published.contains("<span data-edited class=") && published.contains("&lt;")
+        assert convert_markdown(binary, "--source", published)? == article
+
+        // Establish a new comparison point without staging either artifact.
+        fixture_git(root, ["commit", "-qm", "Edit the renderer", "--", "highlight.blood"])?
+        let main = std.sys.Fs.read_text("$root/cli/main.blood")?
+        std.sys.write_text("$root/cli/main.blood", main.replace("Usage: blood-highlight", "Usage: edited-cli"))?
+        let cli_count = highlight_tests(home, ["blood_highlight_cli"])?
+        assert cli_count > 0 && cli_count < full_count
+        let one = highlight_build(home, linker_dir)?
+        assert one.workspace.selected == ["blood_highlight_cli"] && one.workspace.fallback.is_empty()
+        let skipped = one.workspace.members[2]
+        assert skipped.name == "blood_obsidian" && skipped.reason.is_empty()
+        assert skipped.skip_reason == "no changes in this package or its dependencies"
+        assert one.files == [native.clone()] && one.reuse.len() == 1 && one.reuse[0].changed.contains("cli/main.blood")
+        assert offline_blood(home, binary, root, ["--help"])?.contains("edited-cli")
+        let built = std.sys.Fs.read(binary)?
+        std.sys.Fs.remove(binary)?
+        let warm = highlight_build(home, linker_dir)?
+        assert warm.reuse[0].decision == "restore" && std.sys.Fs.read(binary)? == built
+        assert std.sys.Fs.stat("$root/$wasm")? == wasm_before
+
+        let _ = offline_blood(home, "$home/vamp", root, ["blood", "pin", "0.0.28"])?
+        let next = highlight_build(home, linker_dir, true)?
+        assert next.workspace.toolchain == "0.0.28" && next.workspace.selected == all
+        assert next.workspace.fallback == "manifest or lockfile changed" && next.files.is_empty()
+        assert next.reuse.len() == 2 && next.reuse[0].decision == "build" && next.reuse[1].decision == "build"
+        assert next.reuse[0].changed.contains("workspace.blood") && next.reuse[0].changed.contains("<toolchain>")
+        assert std.sys.Fs.read(binary)? == built && std.sys.Fs.stat("$root/$wasm")? == wasm_before
+        let rebuilt = highlight_build(home, linker_dir)?
+        assert rebuilt.files == both.files && rebuilt.reuse[0].decision == "build" && rebuilt.reuse[1].decision == "build"
+        assert std.sys.Fs.stat("$root/$wasm")?.file_id() != wasm_before.file_id()
+        let _ = offline_blood(home, validator, root, [wasm.clone()])?
+        assert convert_markdown(binary, "--source", published)? == article
+        assert std.sys.Fs.read_text("$root/package.lock")? == lock
+    }
+}

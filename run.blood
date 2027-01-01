@@ -1,0 +1,117 @@
+namespace vamp
+
+priv struct RunRequest { script: Option<str> = .None, args: Vec<str> = [] }
+
+@derive(std.Json, Eq)
+priv struct RunOutput { stdout: str, stderr: str }
+
+priv fn run_command() -> Command {
+    Command { handler: .Run, info: CommandInfo {
+        path: "run", usage: "vamp run [FILE.blood] [--json] [-- ARGS...]",
+        description: "Run the package entry or a Blood script with its selected compiler. Pass program arguments after --.",
+        arguments: ["[FILE.blood]", "[-- ARGS...]"], mutating: true,
+        examples: ["vamp run", "vamp run -- --help", "vamp run tools/report.blood --json -- today"],
+    } }
+}
+
+priv fn parse_run(args: Vec<str>) -> Action {
+    let request = RunRequest {}
+    for i in 0..args.len() {
+        let word = args[i]
+        if word == "--" {
+            request.args = args.slice(i + 1, args.len())
+            break
+        }
+        if i != 0 || word.starts_with("-") || !word.ends_with(".blood") {
+            return .Print(usage_error("run", code: "VAMP_RUN_OPTIONS",
+                message: "Choose one Blood script or omit it for the package entry. Put program arguments after --.",
+                next: "vamp help run"))
+        }
+        request.script = .Some(word.clone())
+    }
+    .Run(request)
+}
+
+// A standalone script is valid outside a package. Its own enclosing project,
+// when present, selects the compiler even if invoked from another directory.
+priv fn script_target(cwd: str, file: str) -> (str, str)
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let invalid = Diagnostic { code: "VAMP_RUN_FILE", message: "Choose an existing .blood source file." }
+    let path = std.sys.Fs.resolve(std.path.join(cwd, file)) ?? fail invalid
+    if (std.sys.Fs.stat(path) ?? fail invalid).kind != .File { fail invalid }
+    let directory = std.path.parent(path) ?? fail invalid
+    let selection = if blood_project_pin(directory)? is .Some(pin) {
+        pin.version.clone()
+    } else { std.sys.Env.var("BLOOD_TOOLCHAIN") ?? "" }
+    if !selection.is_empty() && selection != "local" && !vamp_distribution.valid_version(selection) {
+        fail blood_issue("Set BLOOD_TOOLCHAIN to an exact installed version or local, or unset it.")
+    }
+    (path.clone(), blood_version(directory, selection)?)
+}
+
+priv fn program_command(cwd: str, request: RunRequest) -> std.sys.Command
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let directory = cwd.clone()
+    let (target, pin) = if request.script is .Some(file) {
+        script_target(cwd, file)?
+    } else {
+        let app = tool_project(cwd)?
+        if app.entry.is_empty() {
+            fail Diagnostic { code: "VAMP_BLOOD_LIBRARY", message: "This package has no executable entry.",
+                hint: .Some("Select an executable package or run vamp run FILE.blood.") }
+        }
+        directory = app.root.clone()
+        (app.entry.clone(), blood_version(directory, app.pin)?)
+    }
+    let args: Vec<str> = ["run", "--frozen", target]
+    if !request.args.is_empty() {
+        args.push("--")
+        for arg in request.args { args.push(arg.clone()) }
+    }
+    let cmd = blood_command(directory, args, pin)
+    cmd.timeout_ns = 0
+    cmd
+}
+
+priv fn program_exit(status: std.sys.Exit) -> u8 fails { Diagnostic } {
+    match status {
+        .Code(code) => code,
+        .Signal(signal) => if signal < 128 { 128 + signal } else { 255 },
+        .Unknown => fail Diagnostic { code: "VAMP_RUN_EXIT", message: "Could not determine the program's exit status." },
+    }
+}
+
+priv fn run_result(status: std.sys.Exit, move output: Option<RunOutput>) -> Reply fails { Diagnostic } {
+    let code = program_exit(status)?
+    let captured = output is .Some
+    let data = Data { child_status: .Some(code), run: output }
+    let body = Envelope { command: "run", ok: code == 0, data }
+    // An interactive child has already written directly to the terminal.
+    if code != 0 && captured {
+        body.errors.push(Diagnostic { code: "VAMP_RUN_EXIT", message: "Blood run exited with status $code." })
+    }
+    Reply { status: .Child(code), body }
+}
+
+priv fn execute_run(request: RunRequest, json: bool) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner } {
+    let unavailable = Diagnostic { code: "VAMP_RUN_START", message: "Could not start or wait for Blood. Check vamp blood current." }
+    try {
+        let cmd = program_command(std.sys.Fs.resolve(".")?, request)?
+        if !json {
+            let child = std.sys.spawn_io(cmd, stdin: .Inherit, stdout: .Inherit, stderr: .Inherit,
+                own_group: false, reset_sigpipe: true)?
+            return run_result(child.wait()?, .None)?
+        }
+        let output = std.sys.run_bytes(cmd, 4_194_304)?
+        if output.spawn is .Some { fail unavailable }
+        if output.truncated {
+            fail Diagnostic { code: "VAMP_OUTPUT_LIMIT", message: "Captured program output exceeded 4 MiB. Run without --json to stream it." }
+        }
+        run_result(output.status, .Some(RunOutput { stdout: std.text.from_utf8_lossy(output.stdout),
+            stderr: std.text.from_utf8_lossy(output.stderr) }))?
+    } catch {
+        std.sys.IoError { .. } => failure("run", unavailable),
+        issue => failure("run", issue),
+    }
+}

@@ -1,0 +1,138 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct TaskSmokeStep { id: str, script: str, depends: Vec<str> = [], status: str }
+
+@derive(std.Json)
+priv struct TaskSmokePlan { toolchain: str, steps: Vec<TaskSmokeStep> }
+
+priv fn task_smoke_steps(home: str, cli: str, args: [str], status: str) -> Vec<str>
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let raw = offline_blood(home, cli, "$home/work", args)?
+    let reply = std.json.decode<CliResponse>(raw)?
+    assert reply.ok && reply.errors.is_empty()
+    let plan = std.json.decode<TaskSmokePlan>(std.json.encode(reply.data.get("task_plan")?))?
+    assert plan.toolchain == "0.0.24"
+    let ids: Vec<str> = []
+    for step in plan.steps {
+        assert !ids.contains(step.id) && step.status == status
+        ids.push(step.id.clone())
+        match step.id {
+            "common:prep" => { assert step.script == "tools/prep.blood" && step.depends.is_empty() },
+            "common:check" | "app:local" => {
+                assert step.depends == ["common:prep"]
+                assert step.script == (if step.id == "app:local" { "tools/local.blood" } else { "tools/check.blood" })
+            },
+            "app:check" => {
+                assert step.script == "tools/check.blood" && step.depends.len() == 2
+                assert step.depends.contains("common:prep") && step.depends.contains("app:local")
+            },
+            _ => fail std.NotFound {},
+        }
+    }
+    ids
+}
+
+@timeout(ms: 420000)
+test "workspace tasks plan across packages and execute shared Blood prerequisites once" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
+        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.24") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let home = temp.path()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let tools = "$home/.blood/toolchains"
+        std.sys.Fs.make_dir_all(tools)?
+        let compiler = std.sys.Fs.resolve("$store/v0.0.24")?
+        let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", compiler, "$tools/v0.0.24"])?
+        let root = "$home/work"
+        std.sys.Fs.make_dir_all("$root/common/tools")?
+        std.sys.Fs.make_dir_all("$root/app/tools")?
+        std.sys.write_text("$root/workspace.blood", "Workspace { members: [\"common\", \"app\"], toolchain: \"0.0.24\" }\n")?
+        let lock = "Lock {\n  deps: []\n}\n"
+        std.sys.write_text("$root/package.lock", lock)?
+        for name in ["common", "app"] {
+            std.sys.write_text("$root/$name/package.blood", "Package { name: \"$name\", caps: [.Fs] }\n")?
+        }
+        // Exclusive creation catches duplicate execution even if both branches
+        // of the dependency graph start concurrently.
+        std.sys.write_text("$root/common/tools/prep.blood", r#"namespace prep_task
+pub fn main() -> u8 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir("prep.once")?
+    std.sys.write_text("prep.once/result", "ready")?
+    0
+}
+"#)?
+        std.sys.write_text("$root/common/tools/check.blood", r#"namespace other_task
+pub fn main() -> u8 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("checked", "unexpected")?
+    0
+}
+"#)?
+        std.sys.write_text("$root/app/tools/local.blood", r#"namespace local_task
+pub fn main() -> u8 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let marker = std.sys.Fs.read_text("../common/prep.once/result") ?? return 2
+    std.sys.write_text("local.result", "$marker local")?
+    0
+}
+"#)?
+        std.sys.write_text("$root/app/tools/check.blood", r#"namespace check_task
+pub fn main() -> u8 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let marker = std.sys.Fs.read_text("local.result") ?? return 2
+    std.sys.write_text("checked", "$marker checked")?
+    0
+}
+"#)?
+        let common = r#"{"v":1,"tasks":[
+    {"name":"prep","script":"tools/prep.blood"},
+    {"name":"check","script":"tools/check.blood","depends":["prep"]}
+]}"#
+        let file = "$root/common/vamp.tasks.json"
+        std.sys.write_text(file, common)?
+        std.sys.write_text("$root/app/vamp.tasks.json", r#"{"v":1,"tasks":[
+    {"name":"local","script":"tools/local.blood","depends":["common:prep"]},
+    {"name":"check","script":"tools/check.blood","depends":["local","common:prep"]}
+]}"#)?
+        let listed = task_smoke_steps(home, cli, ["tasks", "--json"], "planned")?
+        assert listed.len() == 4
+        let plan = task_smoke_steps(home, cli, ["tasks", "run", "check", "--dry-run", "--json"], "planned")?
+        assert plan.len() == 4 && plan[0] == "common:prep"
+        let selected = task_smoke_steps(home, cli, ["tasks", "run", "app:check", "--dry-run", "--json"], "planned")?
+        assert selected == ["common:prep", "app:local", "app:check"]
+        assert !std.sys.Fs.exists("$root/common/prep.once")? && !std.sys.Fs.exists("$root/common/checked")?
+        assert !std.sys.Fs.exists("$root/app/local.result")? && !std.sys.Fs.exists("$root/app/checked")?
+
+        let cyclic = common.replace(r#""tools/prep.blood""#, r#""tools/prep.blood","depends":["app:check"]"#)
+        std.sys.write_text(file, cyclic)?
+        let run = ["tasks", "run", "app:check", "--json"]
+        let denied = std.json.decode<CliResponse>(offline_blood(home, cli, root, run, 1)?)?
+        assert !denied.ok && denied.errors[0].get("code")? == .Str("VAMP_TASK_CYCLE")
+        assert !std.sys.Fs.exists("$root/common/prep.once")? && !std.sys.Fs.exists("$root/app/checked")?
+        std.sys.write_text(file, common)?
+        assert task_smoke_steps(home, cli, run, "passed")? == selected
+        assert std.sys.Fs.read_text("$root/app/checked")? == "ready local checked"
+        assert !std.sys.Fs.exists("$root/common/checked")?
+        std.sys.Fs.rename("$root/common/prep.once", "$root/common/prep.first")?
+        let all = task_smoke_steps(home, cli, ["tasks", "run", "check", "--parallel", "2", "--json"], "passed")?
+        assert all == ["common:prep", "app:local", "common:check", "app:check"]
+        assert std.sys.Fs.read_text("$root/common/checked")? == "unexpected"
+
+        // Both running scripts fail. The dependent would recreate checked
+        // if execution continued after that batch.
+        std.sys.Fs.rename("$root/common/prep.once", "$root/common/prep.second")?
+        std.sys.Fs.remove("$root/app/checked")?
+        std.sys.write_text("$root/app/tools/local.blood", "namespace local_task\npub fn main() -> u8 { 17 }\n")?
+        std.sys.write_text("$root/common/tools/check.blood", "namespace other_task\npub fn main() -> u8 { 23 }\n")?
+        let raw = offline_blood(home, cli, root, ["tasks", "run", "check", "--parallel", "2", "--json"], 1)?
+        let failed = std.json.decode<CliResponse>(raw)?
+        assert !failed.ok && failed.errors.len() == 2
+        assert failed.errors[0].get("message")? == .Str("app:local failed. Blood exited with status 17.")
+        assert failed.errors[1].get("message")? == .Str("common:check failed. Blood exited with status 23.")
+        let steps = std.json.decode<TaskSmokePlan>(std.json.encode(failed.data.get("task_plan")?))?.steps
+        assert steps[0].status == "passed" && steps[1].status == "failed" && steps[2].status == "failed"
+        assert steps[3].status == "planned" && !std.sys.Fs.exists("$root/app/checked")?
+        assert std.sys.Fs.read_text("$root/package.lock")? == lock
+    }
+}

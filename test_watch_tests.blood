@@ -35,6 +35,91 @@ test "quick saves coalesce, including a change made during the last test run" {
     assert !edit_ready(mut watch, [])
 }
 
+test "a plain watch follows sibling packages, wildcard additions and the workspace lock only" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, ToolRunner.Local } {
+        std.sys.Fs.make_dir_all("/repo/app/src")?
+        std.sys.Fs.make_dir_all("/repo/libs/core/tmp")?
+        std.sys.Fs.make_dir_all("/repo/other")?
+        std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"app\", \"libs/*\"], toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/repo/app/package.blood", "Package { name: \"sample\" }")?
+        std.sys.write_text("/repo/libs/core/package.blood", "Package { name: \"core\" }")?
+        let scope = test_watch_project("/repo/app/src")?
+        let first = test_watch_snapshot(scope)?
+        std.sys.write_text("/repo/libs/core/tmp/generated.blood", "ignore")?
+        std.sys.write_text("/repo/app/package.lock", "ignore")?
+        std.sys.write_text("/repo/other/code.blood", "not a member")?
+        assert test_watch_snapshot(scope)? == first
+        std.sys.write_text("/repo/libs/core/code.blood", "namespace core")?
+        let edited = test_watch_snapshot(scope)?
+        assert edited != first
+        std.sys.write_text("/repo/package.lock", "Lock { deps: [] }")?
+        assert test_watch_snapshot(scope)? != edited
+        std.sys.Fs.remove("/repo/package.lock")?
+        assert test_watch_snapshot(scope)? == edited
+        std.sys.Fs.make_dir_all("/repo/libs/extra")?
+        std.sys.write_text("/repo/libs/extra/package.blood", "Package { name: \"extra\" }")?
+        assert test_watch_snapshot(scope)? != edited
+        std.sys.Fs.remove("/repo/libs/extra/package.blood")?
+        assert test_watch_snapshot(scope)? == edited
+    }
+}
+
+priv fn watch_refusal(start: str, expected: str) -> str
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { std.sys.IoError } {
+    try {
+        let _ = test_watch_project(start, expected)?
+        ""
+    } catch {
+        Diagnostic { code, .. } => code,
+        _ => ?,
+    }
+}
+
+test "a quiet edit refreshes the same package and compiler and refuses a malformed pin or lost member" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, ToolRunner.Local } {
+        std.sys.Fs.make_dir_all("/repo/app/sub")?
+        std.sys.Fs.make_dir_all("/repo/lib")?
+        let file = "/repo/workspace.blood"
+        let start = "/repo/app/sub"
+        std.sys.write_text(file, "Workspace { members: [\"app\"], toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/repo/app/package.blood", "Package { name: \"sample\" }")?
+        std.sys.write_text("/repo/lib/package.blood", "Package { name: \"support\" }")?
+        let first = test_watch_project(start)?
+        let edits = EditWatch { snapshot: test_watch_snapshot(first)? }
+        let updated = "Workspace { members: [\"app\", \"lib\"], toolchain: \"0.0.28\" }"
+        std.sys.write_text(file, updated)?
+        assert !edit_ready(mut edits, test_watch_snapshot(first)?)
+        assert edit_ready(mut edits, test_watch_snapshot(first)?)
+        let next = test_watch_project(start, first.app.root)?
+        assert next.app.root == "/repo/app" && next.app.member == "app" && next.app.pin == "0.0.28"
+        let cmd = test_command(next.app, ["test", next.app.member.clone()], 2, false)
+        assert (cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.28")
+        let snapshot = test_watch_snapshot(next)?
+        std.sys.write_text("/repo/lib/file.blood", "namespace support")?
+        assert test_watch_snapshot(next)? != snapshot
+        std.sys.write_text(file, updated.replace("0.0.28", "broken"))?
+        assert watch_refusal(start, first.app.root)? == "VAMP_BLOOD_CONFLICT"
+        std.sys.write_text(file, updated)?
+        std.sys.Fs.remove("/repo/app/package.blood")?
+        assert watch_refusal(start, first.app.root)? == "VAMP_WATCH_MEMBER"
+    }
+}
+
+test "standalone Blood watches include the package lock and Web watches retain the dev inputs" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, ToolRunner.Local } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/package.blood", "Package { name: \"probe\", toolchain: \"0.0.24\" }")?
+        let plain = test_watch_project("/repo")?
+        let before = test_watch_snapshot(plain)?
+        std.sys.write_text("/repo/package.lock", "Lock { deps: [] }")?
+        assert test_watch_snapshot(plain)? != before
+        let web = plain
+        web.app.plain = false
+        assert test_watch_snapshot(web)? == source_snapshot(web.app)?
+        assert test_watch_snapshot(web)? == before
+    }
+}
+
 test "an unscoped failure points to the nested test declaration without leaking the source" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/test/models")?

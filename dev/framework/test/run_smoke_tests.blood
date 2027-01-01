@@ -1,0 +1,100 @@
+namespace vamp_test
+
+priv const RUN_ENTRY: str = r#"namespace sample
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let selected = std.sys.Env.var("BLOOD_TOOLCHAIN") ?? ""
+    std.sys.Stdio.write_out("${support.label()} $selected ${std.json.encode(args)}\n")?
+    std.sys.Stdio.eprintln("sample stderr")
+    if args.contains("copy") {
+        let input = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in_max(mut input, 256)?
+        std.sys.Stdio.write_out(std.text.from_utf8_lossy(input.view_of()))?
+    }
+    37
+}
+"#
+
+priv const RUN_SCRIPT: str = r#"namespace hello
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.json.encode(std.os.args()))?
+    0
+}
+"#
+
+@timeout(ms: 600000)
+test "run pipes a pinned workspace entry and isolates JSON streams for an entry and a standalone file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
+        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.24 and v0.0.28") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let home = temp.path()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let tools = "$home/.blood/toolchains"
+        std.sys.Fs.make_dir_all(tools)?
+        for version in ["0.0.24", "0.0.28"] {
+            let source = std.sys.Fs.resolve("$store/v$version")?
+            let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", source, "$tools/v$version"])?
+        }
+        let _ = offline_blood(home, cli, home, ["blood", "default", "0.0.28"])?
+        let launcher = "$home/.blood/bin/blood"
+        let before = offline_blood(home, launcher, home, ["--version"])?
+        assert before.contains("0.0.28")
+        let root = "$home/repo"
+        std.sys.Fs.make_dir_all("$root/app/sub")?
+        std.sys.Fs.make_dir_all("$root/lib")?
+        let manifest = "Workspace { members: [\"app\", \"lib\"], toolchain: \"0.0.24\" }\n"
+        std.sys.write_text("$root/workspace.blood", manifest)?
+        std.sys.write_text("$root/lib/package.blood", "Package { name: \"support\" }\n")?
+        std.sys.write_text("$root/lib/lib.blood", "namespace support\npub fn label() -> str { \"library\" }\n")?
+        std.sys.write_text("$root/app/package.blood", "Package {\n name: \"sample\"\n entry: \"sample.main\"\n caps: [.Stdio, .Env]\n deps: [Dep { name: \"support\", caps: [] }]\n}\n")?
+        std.sys.write_text("$root/app/main.blood", RUN_ENTRY)?
+        let _ = offline_blood(home, launcher, root, ["pkg", "lock", "--offline"], 0, "0.0.24")?
+        let lock = std.sys.Fs.read_text("$root/package.lock")?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = "$root/app/sub"
+        cmd.env = .Some(["HOME=$home", "PATH=$home/.blood/bin:/usr/bin:/bin", "BLOOD_OFFLINE=1",
+            "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_TOOLCHAIN=0.0.28", "BLOOD_JOBS=2"])
+        cmd.args = ["run", "--", "copy", "--json", "--", "two words", "", "--help"]
+        let child = std.sys.spawn_io(cmd, .{ stdin: .Pipe, stdout: .Capture, stderr: .Capture,
+            own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let input = std.bytes.Bytes.new()
+        input.push_str("piped input\n")
+        child.write_all(input.view_of())?
+        child.close_stdin()
+        let out = std.bytes.Bytes.new()
+        let err = std.bytes.Bytes.new()
+        while child.read_stdout_within(mut out, 180_000_000_000)? > 0 { assert out.len() <= 4096 }
+        while child.read_stderr_within(mut err, 10_000_000_000)? > 0 { assert err.len() <= 16384 }
+        std.r#test.assert_eq("${out.to_str()?}\n${err.to_str()?}", child.wait_within(10_000_000_000)?, .Some(.Code(37)))
+        assert out.to_str()? == "library 0.0.24 [\"copy\",\"--json\",\"--\",\"two words\",\"\",\"--help\"]\npiped input\n"
+        assert err.to_str()? == "sample stderr\n"
+
+        cmd.timeout_ns = 180_000_000_000
+        cmd.args = ["run", "--json", "--", "--help"]
+        let result = std.sys.Process.run_status(cmd)?
+        std.r#test.assert_eq(result.stdout, result.status, .Code(37))
+        assert result.stderr.is_empty()
+        let reply = std.json.decode<CliResponse>(result.stdout)?
+        assert !reply.ok && reply.command == "run" && reply.errors[0].get("code")? == .Str("VAMP_RUN_EXIT")
+        assert reply.data.get("child_status")?.as_u64() == .Some(37)
+        let streams = reply.data.get("run")?
+        assert streams.get("stdout")? == .Str("library 0.0.24 [\"--help\"]\n")
+        assert streams.get("stderr")? == .Str("sample stderr\n")
+
+        std.sys.write_text("$home/hello.blood", RUN_SCRIPT)?
+        let plain = offline_blood(home, cli, home, ["--json", "run", "hello.blood", "--", "--json", "--help"], 0, "0.0.24")?
+        let hello = std.json.decode<CliResponse>(plain)?
+        assert hello.ok && hello.errors.is_empty() && hello.data.get("child_status")?.as_u64() == .Some(0)
+        assert hello.data.get("run")?.get("stdout")? == .Str("[\"--json\",\"--help\"]")
+        assert hello.data.get("run")?.get("stderr")? == .Str("")
+        assert std.sys.Fs.read_text("$root/package.lock")? == lock
+        assert std.sys.Fs.read_text("$root/workspace.blood")? == manifest
+        assert std.sys.Fs.read_text("$root/app/main.blood")? == RUN_ENTRY
+        assert !std.sys.Fs.exists("$root/app/tmp")? && !std.sys.Fs.exists("$root/tmp")?
+        assert offline_blood(home, launcher, home, ["--version"])? == before
+    }
+}

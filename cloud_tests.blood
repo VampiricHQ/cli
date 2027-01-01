@@ -1,0 +1,106 @@
+namespace vamp
+
+priv const CLI_ORIGIN: str = "http://127.0.0.1:4181"
+
+test "Cloud account commands explain how to sign in from a fresh home without creating files" {
+    provide { std.sys.MemFs, std.sys.Env.Test, http.Client.Stub(.{}) } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/fresh")
+        for name in ["cloud whoami", "cloud status", "cloud logs", "cloud logout"] {
+            let result = run_cloud(CloudRequest { name: name.clone() })
+            assert !result.body.ok && result.body.errors[0].code == "VAMP_CLOUD_LOGIN"
+        }
+        assert !std.sys.Fs.exists("/fresh")? && http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "Cloud credentials are never parsed from args and sign-in accepts only a canonical loopback editor" {
+    for value in ["http://localhost:4181", "https://other.test", "http://127.0.0.1:1/", "http://127.0.0.1:1@other.test",
+        "http://127.0.0.1:0008", "http://127.0.0.1:0", "http://127.0.0.1:65536", "fixture-private"] {
+        let error = immediate(["cloud", "login", "--origin", value.clone()])
+        assert error.status is .Usage && !render(error).contains(value)
+    }
+    assert dispatch(["cloud", "login", "--origin", CLI_ORIGIN.clone()]).action is .Cloud
+    assert dispatch(["cloud", "link", "--project", "3", "--replace"]).action is .Cloud(request) && request.replace
+    let invalid: Vec<Vec<str>> = [["login", "--token", "fixture-private"], ["link", "--project", "3", "--project", "4"],
+        ["logs", "fixture-private"], ["logout", "fixture-private"], ["whoami", "fixture-private"]]
+    for args in invalid {
+        let words: Vec<str> = ["cloud"]
+        for value in args { words.push(value.clone()) }
+        let error = immediate(words)
+        assert error.status is .Usage && !render(error).contains("fixture-private")
+    }
+}
+
+test "rehearsal approval is explicit and cannot be combined with offline planning or production targets" {
+    let code = std.enc.hex_str(std.crypto.sha256("approval"))
+    let valid: Vec<Vec<str>> = [["deploy", "--rehearse", "--edition", "2"], ["cloud", "deploy", "--retry", "7", "--rehearse"],
+        ["cloud", "rollback", "--rehearse", "--release", "1"]]
+    for args in valid {
+        let plan = args.clone()
+        assert dispatch(plan).action is .Cloud(review) && review.apply.is_empty()
+        plan.push("--apply")
+        plan.push(code.clone())
+        assert dispatch(plan).action is .Cloud(apply) && apply.apply == code
+    }
+    let invalid: Vec<Vec<str>> = [["--edition", "3"], ["--release", "1"], ["--retry", "0"], ["--edition", "1", "--rehearse"],
+        ["--edition", "1", "--environment", "production"], ["--edition", "1", "--apply", "fixture-private"],
+        ["--edition", "1", "--dry-run"], ["--edition", "1", "--retry", "2"]]
+    for args in invalid {
+        let words: Vec<str> = ["deploy", "--rehearse"]
+        for value in args { words.push(value.clone()) }
+        let error = immediate(words)
+        assert error.status is .Usage && !render(error).contains("fixture-private")
+    }
+}
+
+test "Cloud link metadata pins an account, origin, project, application and exact lockfile" {
+    provide { std.sys.MemFs } {
+        deployment_fixture()?
+        let app = compatible_project("/garden")?
+        let session = CloudSession { actor: 11, origin: CLI_ORIGIN.clone(), token: "private-fixture" }
+        let request = CloudRequest { name: "cloud link", project: 3 }
+        let link = cloud_link(app, session, request)?
+        assert !std.json.encode(link).contains(session.token)
+        std.sys.Fs.make_dir_all("/garden/tmp/vamp")?
+        cloud_save("/garden/tmp/vamp/cloud-link.json", std.json.encode(link))?
+        let status = CloudRequest { name: "cloud status" }
+        assert cloud_link(app, session, status)? == link
+        request.project = 4
+        let wrong: Option<CloudLink> = try cloud_link(app, session, request)
+        assert wrong is .None
+        request.replace = true
+        assert cloud_link(app, session, request)?.project == 4
+        session.actor = 12
+        let actor: Option<CloudLink> = try cloud_link(app, session, status)
+        assert actor is .None
+        session.actor = 11
+        session.origin = "http://127.0.0.1:4190"
+        let origin: Option<CloudLink> = try cloud_link(app, session, status)
+        assert origin is .None
+        session.origin = CLI_ORIGIN.clone()
+        std.sys.write_text("/garden/package.lock", "Lock { deps: [] }")?
+        let stale: Option<CloudLink> = try cloud_link(app, session, status)
+        assert stale is .None
+    }
+}
+
+test "Cloud reports exclude session tokens and reject misdirected account responses" {
+    let token = std.enc.hex_str(std.crypto.sha256("session"))
+    let session = CloudSession { actor: 11, origin: CLI_ORIGIN.clone(), token: token.clone() }
+    let who = CloudReport { actor: 11, email: "owner@field.test", expires: 123 }
+    who.state = "unrelated project state"
+    let reply = cloud_account("cloud login", std.json.encode(who), session)?
+    assert reply.body.ok && !std.json.encode(reply.body).contains(token) && !std.json.encode(reply.body).contains(who.state)
+    who.actor = 12
+    assert (try cloud_account("cloud whoami", std.json.encode(who), session)) is .Err(_)
+    who.actor = 11
+    who.email = token.clone()
+    assert (try cloud_account("cloud whoami", std.json.encode(who), session)) is .Err(_)
+    provide { http.Client.Stub(.{}) } {
+        let headers = http.ClientHeaders.new()
+        headers.append("Location", "https://other.test/")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, 302, headers, []))
+        assert (try cloud_call(CLI_ORIGIN, token, .Get, "account")) is .Err(_)
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}

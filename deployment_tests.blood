@@ -1,0 +1,38 @@
+namespace vamp
+
+test "a deployment contract stops incompatible packaging and reports every route" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let project = std.r#test.TempDir.new()?
+        defer project.close_quiet()
+        let root = project.path()
+        check_deployment(root, .Static)?
+        std.sys.Fs.create_dir("$root/config")?
+        let file = "$root/config/deployment.json"
+        let list = vamp_web.named_route(1, .{ method: "GET", name: "listing", pattern: "/items/",
+            origin: "config/routes.blood", handler: "listing" })
+        list.access = .Public
+        let plan = vamp_web.route_plan([list], [.En, .Fr])?
+        let contract = plan.deployment([.{ route: 1, durable: true, jobs: true }])?
+        std.sys.write_text(file, std.json.encode(contract))?
+        check_deployment(root, .Native)?
+        check_deployment(root, .Container)?
+        try { check_deployment(root, .Static)?; assert false } catch {
+            Diagnostic { code, message, .. } => {
+                assert code == "VAMP_DEPLOYMENT"
+                for locale in ["en", "fr"] {
+                    for item in ["server", "durable storage", "background work"] {
+                        assert message.contains("listing /$locale/items/ requires $item")
+                    }
+                }
+            },
+            _ => ?
+        }
+        for broken in ["{}", std.json.encode(contract).replace("\"schema\":1", "\"schema\":2")] {
+            std.sys.write_text(file, broken)?
+            try { check_deployment(root, .Native)?; assert false } catch {
+                Diagnostic { code, .. } => { assert code == "VAMP_DEPLOYMENT" },
+                _ => ?
+            }
+        }
+    }
+}

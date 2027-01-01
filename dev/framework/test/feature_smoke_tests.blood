@@ -1,0 +1,55 @@
+namespace vamp_test
+
+priv fn feature_cli(cli: str, root: str, args: [str], status: u8 = 0) -> str
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let words: Vec<str> = ["--json"]
+    for arg in args { words.push(arg.clone()) }
+    let result = app_invoke(cli, root, words)?
+    std.r#test.assert_eq("${std.text.join(words, " ")}\n${result.stdout}\n${result.stderr}", result.status, .Code(status))
+    result.stdout
+}
+
+@timeout(ms: 2_400_000)
+test "a generated feature compiles, reverses two pending migrations and proposes a forward change after applying" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("garden")?
+        let _ = feature_cli(cli, temp.path(), ["new", "garden", "--no-seo", "--no-wasm", "--local", std.sys.Fs.resolve("web")?])?
+        std.sys.Fs.make_dir_all("$root/config/features")?
+        std.sys.write_text("$root/config/features/notify.json", r#"{"version":1,"generators":["scaffold","policy","helper","job","mailer"]}"#)?
+        let generate: Vec<str> = ["generate", "feature", "notify", "Comment", "body:str"]
+        let undo: Vec<str> = ["destroy", "feature", "Comment"]
+        let preview = generate.clone()
+        preview.push("--dry-run")
+        assert feature_cli(cli, root, preview)?.contains("app/mailers/comment_notice.blood")
+        let file = "$root/app/jobs/notify_comment.blood"
+        assert !std.sys.Fs.exists(file)?
+        let _ = feature_cli(cli, root, generate)?
+        assert feature_cli(cli, root, generate)?.contains("unchanged")
+        let _ = feature_cli(cli, root, ["test", "--limit", "8"])?
+        let routes = "$root/config/routes.blood"
+        std.sys.write_text(routes, "${std.sys.Fs.read_text(routes)?}// Keep this local change\n")?
+        // A team can change the recipe for the next model without losing the
+        // ability to undo the earlier one. Regeneration must still conflict.
+        let recipe = "$root/config/features/notify.json"
+        let original_recipe = std.sys.Fs.read_text(recipe)?
+        std.sys.write_text(recipe, r#"{"version":1,"generators":["resource"]}"#)?
+        assert feature_cli(cli, root, generate, 3)?.contains("VAMP_PLAN_CONFLICT")
+        std.sys.Fs.remove(recipe)?
+        let plan = feature_cli(cli, root, ["destroy", "feature", "Comment", "--dry-run"])?
+        assert plan.contains("app/jobs/notify_comment.blood") && std.sys.Fs.exists(file)?
+        let _ = feature_cli(cli, root, undo)?
+        assert !std.sys.Fs.exists(file)? && std.sys.Fs.read_text(routes)?.contains("Keep this local change")
+        assert !std.sys.Fs.exists(recipe)?
+        std.sys.write_text(recipe, original_recipe)?
+        let _ = feature_cli(cli, root, generate)?
+        let _ = feature_cli(cli, root, ["db", "migrate"])?
+        let blocked = feature_cli(cli, root, undo, 3)?
+        assert blocked.contains("forward migration") && blocked.contains("retire_comments.blood")
+        assert std.sys.Fs.exists(file)? && std.sys.Fs.exists("$root/.vamp/generators/feature-comment.json")?
+        let _ = feature_cli(cli, root, ["db", "verify"])?
+    }
+}

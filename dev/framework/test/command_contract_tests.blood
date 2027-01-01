@@ -45,15 +45,27 @@ test "the installed executable documents every command and fails safely without 
             assert help.command == "help" && page.commands == [entry.clone()]
         }
         let invalid: Vec<Vec<str>> = [
+            ["tasks", "run", "--json"], ["tasks", "run", "verify", "--parallel", "3", "--json"],
+            ["pkg", "find", "--json"], ["pkg", "remove", "--json"], ["pkg", "add", "--json"], ["pkg", "update", "--json"],
+            ["fmt", "--write", "--json"], ["bench", "--save", "../x", "--json"], ["profile", "--compare", "--json"],
+            ["test", "--replay", "fixture-payload", "--json"], ["test", "--seed", "1", "--failed", "--json"],
+            ["lint", "--fix", "--json"], ["lint", "--dry-run", "--json"],
+            ["workspace", "--changed", "--all", "--json"], ["test", "--member", "../bad", "--json"],
+            ["pkg", "why", "--json"], ["pkg", "info", "../bad", "--json"],
+            ["build", "--workspace", "--member", "app", "--json"],
+            ["check", "--workspace", "--reuse", "--json"], ["build", "--workspace", "--dry-run", "--json"],
+            ["run", "--invalid", "--json"], ["setup", "--database", "--json"],
             ["--json", "blood", "pin"], ["blood", "default", "latest", "--json"],
             ["new", "--json"], ["credentials", "edit", "--json"],
             ["db", "schema", "push", "--json"], ["db", "schema", "pull", "--json"],
             ["routes", "--offset", "-1", "--json"],
+            ["cloud", "login", "fixture-payload", "--json"], ["cloud", "whoami", "--token", "fixture-payload", "--json"],
+            ["cloud", "link", "--project", "0", "--json"], ["cloud", "logs", "fixture-payload", "--json"],
             ["deploy", "--dry-run", "--json"], ["--json", "test", "--parallel", "0"],
         ]
         for args in invalid { let _ = machine_call(cli, root, args, 2)? }
         let rejected: Vec<Vec<str>> = [
-            ["cloud", "login", "fixture-payload", "--json"], ["deploy", "fixture-payload", "--json"],
+            ["cloud", "promote", "fixture-payload", "--json"], ["deploy", "fixture-payload", "--json"],
             ["cloud", "deploy", "--token", "fixture-payload", "--json"],
         ]
         for args in rejected {

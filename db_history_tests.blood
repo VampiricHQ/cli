@@ -1,0 +1,111 @@
+namespace vamp
+
+test "history commands forward exact nanoseconds, aliases and paths with spaces and declare mutations" {
+    let instant = "1798783516681001163"
+    let id = "1234567890abcdef1234567890abcdef"
+    let cases: Vec<Vec<str>> = [
+        ["list", "archive folder", "saved receipt.json"],
+        ["plan", "archive folder", "saved receipt.json", instant.clone()],
+        ["restore", "archive folder", "saved receipt.json", "latest", "new database"],
+        ["seal", "archive folder", "saved receipt.json", "window state", "offsite", "backup-key"],
+        ["inspect", "window state", id.clone()],
+        ["locate", "first state", id.clone(), "second state", id.clone(), instant.clone()],
+        ["retention", "first state", id.clone(), "second state", id.clone(), instant.clone()],
+        ["retention", "first state", id.clone(), "second state", id.clone(), "latest"],
+        ["recover", "window state", id.clone(), instant, "new database"],
+    ]
+    for args in cases {
+        let verb = args[0]
+        let help = immediate(["help", "db", "history", verb.clone()])
+        assert help.body.ok && help.body.data.commands.len() == 1
+        let info = help.body.data.commands[0]
+        let mutating = verb == "restore" || verb == "seal" || verb == "recover"
+        assert info.path == "db history $verb" && !info.requires_app && info.mutating == mutating
+        let words: Vec<str> = ["--json", "db", "history"]
+        let expected: Vec<str> = ["history"]
+        for arg in args { words.push(arg.clone()); expected.push(arg.clone()) }
+        let plan = dispatch(words)
+        let .DbHistory(name, actual) = plan.action else { fail std.NotFound {} }
+        assert plan.json && name == info.path && actual == expected
+    }
+    let invalid: Vec<Vec<str>> = [
+        [], ["list", "archive"], ["list", "archive", "status", "private"],
+        ["plan", "archive", "status", "1.0"], ["plan", "archive", "status", "1e18"],
+        ["plan", "archive", "status", "9223372036854775808"], ["plan", "archive", "status", "-1"],
+        ["restore", "archive", "status", "latest"], ["restore", "archive", "status", "latest", ""],
+        ["restore", "archive", "--key=private", "latest", "new"],
+        ["seal", "archive", "status", "state", "/private/vault", "backup-key"],
+        ["seal", "archive", "status", "state", "offsite", "/private/key"],
+        ["seal", "archive", "status", "state", "offsite", "private=secret"],
+        ["inspect", "state", "private"], ["inspect", "state", "1234567890ABCDEF1234567890ABCDEF"],
+        ["locate", "first", "private", "second", id.clone(), "latest"],
+        ["locate", "first", id.clone(), "second", "private", "latest"],
+        ["locate", "first", id.clone(), "second", id.clone(), "9.2"],
+        ["retention", "first", "private", "second", id.clone(), "latest"],
+        ["retention", "first", id.clone(), "second", "private", "latest"],
+        ["retention", "first", id.clone(), "second", id.clone(), "9223372036854775808"],
+        ["retention", "first", id.clone(), "second", id.clone(), "1.25"],
+        ["retention", "first", id.clone(), "second", id.clone()],
+        ["recover", "state", id.clone(), "1.25", "new"], ["recover", "state", id.clone(), "latest"],
+        ["recover", "state", id, "latest", "--key=private"],
+    ]
+    for args in invalid {
+        let words: Vec<str> = ["db", "history", "--json"]
+        for arg in args { words.push(arg.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !render(reply).contains("private")
+    }
+}
+
+test "history display preserves integer precision and rejects malformed operation reports" {
+    let raw = "{\"target_ns\":1798783516681001164,\"selected_ns\":1798783516681001163}\n"
+    let value = maintenance_document(std.bytes.of_str(raw).view_of()) ?? fail std.NotFound {}
+    for verb in ["list", "plan", "restore", "seal", "inspect", "recover", "locate", "retention"] {
+        assert !history_result(["history", verb.clone(), "archive", "status", "latest", "offsite", "backup-key"], value)
+    }
+    let reply = success("db history plan", Data { history: .Some(value) })
+    assert render(reply) == raw
+    reply.json = true
+    let text = render(reply)
+    assert text.contains("1798783516681001164") && text.contains("1798783516681001163")
+}
+
+test "history retention binds ordered IDs, exact start and byte accounting across the rotation boundary" {
+    let first = "1234567890abcdef1234567890abcdef"
+    let second = "2234567890abcdef1234567890abcdef"
+    let args = ["history", "retention", "left", first.clone(), "right", second.clone(), "1798783516681001164"]
+    let report = r#"{"first_id":"LEFT","second_id":"RIGHT","oldest_ns":1798783516681001161,
+        "from_ns":1798783516681001164,"boundary_ns":1798783516681001164,"through_ns":1798783516681001167,
+        "requires_first":false,"first_bytes":4200,"second_bytes":6000,"bytes_outside_window":4200,
+        "originals":true,"shared_versions":2,"shared_original_bytes":1800,"additional_original_bytes":300}"#
+        .replace("LEFT", first).replace("RIGHT", second)
+    assert history_result(args, std.json.Value.parse(report)?)
+    for bad in [report.replace(first, second), report.replace(second, first), report.replace("1161", "1165"),
+        report.replace("1167", "1163"), report.replace("false", "true"), report.replace("true", "false"),
+        report.replace("6000", "0"), report.replace("1800", "0"), report.replace("300}", "-1}"),
+        report.replace(r#""bytes_outside_window":4200"#, r#""bytes_outside_window":0"#),
+        report.replace("300}", r#"300,"private_path":"ignored"}"#)] {
+        assert !history_result(args, std.json.Value.parse(bad)?)
+    }
+    args[6] = "latest"
+    assert !history_result(args, std.json.Value.parse(report)?)
+    let latest = report.replace(r#""from_ns":1798783516681001164"#, r#""from_ns":1798783516681001167"#)
+    assert history_result(args, std.json.Value.parse(latest)?)
+    args[6] = "1798783516681001163"
+    let earlier = report.replace(r#""from_ns":1798783516681001164"#, r#""from_ns":1798783516681001163"#)
+        .replace("false", "true").replace(r#""bytes_outside_window":4200"#, r#""bytes_outside_window":0"#)
+    assert history_result(args, std.json.Value.parse(earlier)?)
+    assert history_probe("retention") == ("--retention-version", "history_retention=1", true)
+}
+
+test "history accepts the full recovery receipt and rejects unexpected fields" {
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let raw = r#"{"format":1,"journal":2,"sequence":4,"journal_bytes":1035,"checkpoint_bytes":787,"tables":3,
+        "records":4,"indexes":3,"journal_sha256":"HASH","checkpoint_sha256":"HASH"}"#.replace("HASH", digest)
+    let good = std.json.Value.parse(raw)?
+    let extra = std.json.Value.parse(raw.replace("}", ",\"key_path\":\"fixture-private\"}"))?
+    for verb in ["restore", "recover"] {
+        let args = ["history", verb.clone(), "state", "receipt", "latest", "target"]
+        assert history_result(args, good) && !history_result(args, extra)
+    }
+}

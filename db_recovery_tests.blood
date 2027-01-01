@@ -1,0 +1,221 @@
+namespace vamp
+
+test "access recovery routes both modes outside an app with a private operator environment" {
+    let approval = std.text.repeat("d", 64)
+    for verb in ["plan", "apply"] {
+        let help = immediate(["help", "db", "recovery", verb.clone()])
+        assert help.body.ok && help.body.data.commands.len() == 1
+        let info = help.body.data.commands[0]
+        assert info.path == "db recovery $verb" && !info.requires_app && info.mutating == (verb == "apply")
+        for mode in ["studio", "access file.json"] {
+            let words: Vec<str> = ["db", "recovery", verb.clone(), "private archive", "new directory", mode.clone()]
+            if verb == "apply" { words.push(approval.clone()) }
+            if mode != "studio" { words.push("private originals") }
+            let expected = words[1..words.len()].to_vec()
+            words.push("--json")
+            let request = dispatch(words)
+            let .DbRecovery(name, args) = request.action else { fail std.NotFound {} }
+            assert request.json && name == info.path && args == expected
+            assert maintenance_invocation("/operator", args).env == .Some([])
+        }
+    }
+    assert maintenance_invocation("/operator", ["recovery", "--version"]).env == .Some([])
+    assert immediate(["db", "recovery"]).status is .Usage
+    let bad: Vec<Vec<str>> = [
+        ["plan"], ["plan", "archive", "dest"], ["plan", "", "dest", "fixture-private"],
+        ["plan", "archive", "target", "studio", "fixture-private"],
+        ["plan", "-archive", "target", "studio"], ["plan", "archive", "target", "access", "a", "b"],
+        ["apply", "archive", "target", "studio"], ["apply", "archive", "target", "access", "fixture-private"],
+        ["apply", "archive", "target", "studio", approval.clone(), "fixture-private"],
+        ["apply", "archive", "target", "access", std.text.repeat("A", 64)],
+        ["apply", "archive", "target", "access", approval.clone(), ""]
+    ]
+    for tail in bad {
+        let words: Vec<str> = ["db", "recovery"]
+        for word in tail { words.push(word.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !render(reply).contains("fixture-private")
+    }
+}
+
+priv fn recovery_fixture(studio: bool, media: bool) -> RecoveryReceipt {
+    let hash = std.text.repeat("e", 64)
+    let archive = HistoryRecovery { format: 1, journal: 2, sequence: 18, journal_bytes: 1324,
+        checkpoint_bytes: 4096, tables: 28, records: 132, indexes: 37,
+        journal_sha256: hash.clone(), checkpoint_sha256: hash.clone() }
+    let report = RecoveryReceipt { version: 1, status: "review", archive, binding: hash.clone(),
+        prepared_sequence: 19, cancelled_uploads: 0, checks: ["sql_reopen", "show_columns"] }
+    if studio {
+        report.studio = .Some(RecoveryStudio { projects: 1, users: 2, rows: 5, files: 3, receipts: 3,
+            clients: 2, sessions: 4, requests: 6, file_links: 0, cleanup_schedules: 1, enabled_functions: 0,
+            recording_windows: 1 })
+        for item in ["studio_catalog", "sessions_invalidated", "requests_invalidated", "file_links_invalidated",
+            "studio_files", "clients_invalidated", "automations_paused"] { report.checks.push(item.clone()) }
+    } else {
+        report.access = .Some(RecoveryAccess { version: 1, current_members: 3, current_shares: 1,
+            current_epoch: 1, members: 2, shares: 0, epoch: 9_007_199_254_740_993,
+            current_digest: hash.clone(), authority_digest: hash.clone() })
+        if media {
+            report.originals = .Some(0)
+            report.cancelled_uploads = 1
+            report.prepared_sequence += 1
+            report.checks.push("external_originals")
+        }
+        report.checks.push("outbox_dispatch_disabled")
+        report.checks.push("access_reconciled")
+    }
+    move report
+}
+
+priv fn sign_recovery_fixture(report: RecoveryReceipt) -> RecoveryReceipt {
+    let reviewed = report.clone()
+    reviewed.approval = std.enc.hex_32(std.crypto.sha256("hc-recovery-approval-1/${std.json.encode(report)}"))
+    move reviewed
+}
+
+priv fn recovery_stdout(text: str) -> std.sys.BytesOutput {
+    std.sys.BytesOutput { status: .Code(0), stdout: std.bytes.of_str("$text\n"),
+        stderr: std.bytes.of_str("fixture-private") }
+}
+
+test "recovery preserves the exact operator review and binds prepared receipts to the selected approval" {
+    for (mode, media) in [("studio", false), ("access", false), ("access", true)] {
+        let plan: Vec<str> = ["recovery", "plan", "archive", "new", mode.clone()]
+        let report = sign_recovery_fixture(recovery_fixture(mode == "studio", media))
+        let apply: Vec<str> = ["recovery", "apply", "archive", "new", mode.clone(), report.approval.clone()]
+        if media { plan.push("originals"); apply.push("originals") }
+        let raw = std.json.encode(report)
+        let review = recovery_output("db recovery plan", plan, recovery_stdout(raw))
+        assert review.body.ok && render(review) == "$raw\n"
+        assert !recovery_output("db recovery apply", apply, recovery_stdout(raw)).body.ok
+        let prepared = report.clone()
+        prepared.status = "prepared"
+        prepared.approval = ""
+        let response = recovery_stdout(std.json.encode(prepared))
+        let reply = recovery_output("db recovery apply", apply, response)
+        assert reply.body.ok && !render(reply).contains("approval") && !render(reply).contains("fixture-private")
+        reply.json = true
+        assert render(reply).contains("\"recovery\":") && !render(reply).contains(report.approval)
+        assert !recovery_output("db recovery plan", plan, response).body.ok
+        apply[5] = std.text.repeat("0", 64)
+        assert !recovery_output("db recovery apply", apply, response).body.ok
+        plan[4] = if mode == "studio" { "access" } else { "studio" }
+        assert !recovery_output("db recovery plan", plan, recovery_stdout(raw)).body.ok
+    }
+}
+
+test "recovery refuses malformed, overlong and mismatched operator output without echoing it" {
+    let plan: Vec<str> = ["recovery", "plan", "fixture-private", "dest", "access"]
+    let report = recovery_fixture(false, false)
+    let raw = std.json.encode(sign_recovery_fixture(report))
+    for text in [raw.replace("\"version\":1", "\"version\":1,\"version\":1"),
+        raw.replace("\"binding\":", "\"private\":\"fixture-private\",\"binding\":"),
+        raw.replace("\"members\":2", "\"members\":3"), raw.replace("\"epoch\":9007199254740993", "\"epoch\":1"),
+        raw.replace("\"indexes\":37", "\"indexes\":37,\"path\":\"fixture-private\""),
+        raw.replace("access_reconciled", "fixture-private"), "$raw\n$raw", "$raw ", std.text.repeat("!", 8193)] {
+        let reply = recovery_output("db recovery plan", plan, recovery_stdout(text))
+        assert !reply.body.ok && !render(reply).contains("fixture-private")
+    }
+    for i in 0u64..8 {
+        let bad = report.clone()
+        match i {
+            0 => bad.studio = recovery_fixture(true, false).studio,
+            1 => bad.checks.push("fixture-private"),
+            2 => bad.checks.push("access_reconciled"),
+            3 => bad.binding = "fixture-private",
+            4 => bad.originals = .Some(0),
+            5 => bad.cancelled_uploads = 1,
+            6 => bad.prepared_sequence = 10,
+            _ => bad.checks = ["sql_reopen", "show_columns", "rich_fields", "access_reconciled"],
+        }
+        let rejected = recovery_stdout(std.json.encode(sign_recovery_fixture(bad)))
+        assert !recovery_output("db recovery plan", plan, rejected).body.ok
+    }
+    for code in [1u8, 2] {
+        let failed = recovery_stdout("fixture-private")
+        failed.status = .Code(code)
+        let reply = recovery_output("db recovery plan", plan, failed)
+        assert exit_code(reply.status) == code && !render(reply).contains("fixture-private")
+    }
+    let truncated = recovery_stdout(raw)
+    truncated.truncated = true
+    assert !recovery_output("db recovery plan", plan, truncated).body.ok
+    let late = recovery_stdout(raw)
+    late.timed_out = true
+    assert !recovery_output("db recovery plan", plan, late).body.ok
+}
+
+test "access recovery preview forwards just a private plan path to a preview-capable isolated operator" {
+    let help = immediate(["help", "db", "recovery", "preview"])
+    let info = help.body.data.commands[0]
+    assert info.usage == "vamp db recovery preview PLAN_FILE" && !info.requires_app && !info.mutating
+    assert info.description.contains("recovery_access_preview=1")
+    let request = dispatch(["db", "recovery", "preview", "private plan.json", "--json"])
+    let .DbRecovery(name, args) = request.action else { fail std.NotFound {} }
+    assert request.json && name == info.path && args == ["recovery", "preview", "private plan.json"]
+    assert maintenance_invocation("/operator", args).env == .Some([])
+    assert maintenance_invocation("/operator", ["recovery", "--preview-version"]).env == .Some([])
+    assert recovery_limit(args) == 4097
+    let bad: Vec<Vec<str>> = [[], [" "], ["-fixture-private"], ["private-plan", "fixture-private"]]
+    for tail in bad {
+        let words: Vec<str> = ["db", "recovery", "preview", "--json"]
+        for value in tail { words.push(value.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !render(reply).contains("fixture-private")
+    }
+}
+
+priv fn recovery_preview_fixture(studio: bool, media: bool) -> RecoveryPreview {
+    let private = recovery_fixture(studio, media)
+    let preview = RecoveryPreview { version: 1, review_id: std.text.repeat("d", 64), sequence: private.archive.sequence,
+        prepared_sequence: private.prepared_sequence, records: private.archive.records, studio: private.studio,
+        originals: private.originals, cancelled_uploads: private.cancelled_uploads, checks: private.checks }
+    if !studio {
+        preview.access = .Some(RecoveryCounts { current_members: 3, current_shares: 1, current_epoch: 1,
+            members: 2, shares: 0, epoch: 9_007_199_254_740_993 })
+    }
+    move preview
+}
+
+test "access previews keep only checked counts and an opaque review ID with no approval or input bindings" {
+    let name = "db recovery preview"
+    let args = ["recovery", "preview", "fixture-private"]
+    for (studio, media) in [(true, false), (false, false), (false, true)] {
+        let preview = recovery_preview_fixture(studio, media)
+        let raw = std.json.encode(preview)
+        let reply = recovery_output(name, args, recovery_stdout(raw))
+        assert reply.body.ok && render(reply) == "$raw\n"
+        if !studio { assert raw.contains("9007199254740993") }
+        reply.json = true
+        assert render(reply).contains("\"recovery\":$raw")
+        let receipt = sign_recovery_fixture(recovery_fixture(studio, media))
+        let rejected = recovery_output(name, args, recovery_stdout(std.json.encode(receipt)))
+        assert !rejected.body.ok && !render(rejected).contains(receipt.approval)
+        for word in ["approval", "binding", "authority_digest", "current_digest", "path", "archive"] {
+            let leak = raw.replace("\"review_id\":", "\"$word\":\"fixture-private\",\"review_id\":")
+            let error = recovery_output(name, args, recovery_stdout(leak))
+            assert !error.body.ok && !render(error).contains("fixture-private")
+        }
+    }
+    let embedded = std.json.encode(recovery_preview_fixture(false, false))
+    let studio = std.json.encode(recovery_preview_fixture(true, false))
+    for malformed in [
+        embedded.replace(std.text.repeat("d", 64), std.text.repeat("D", 64)),
+        embedded.replace(std.text.repeat("d", 64), std.text.repeat("d", 63)),
+        embedded.replace("\"current_members\":3", "\"current_members\":1025"),
+        embedded.replace("\"current_members\":3", "\"authority_digest\":\"fixture-private\",\"current_members\":3"),
+        embedded.replace("\"epoch\":9007199254740993", "\"epoch\":1"),
+        embedded.replace("\"prepared_sequence\":19", "\"prepared_sequence\":21"),
+        embedded.replace("\"version\":1", "\"version\":1,\"studio\":null"),
+        embedded.replace("\"access_reconciled\"", "\"rich_fields\",\"access_reconciled\""),
+        studio.replace("\"projects\":1", "\"projects\":0"),
+        studio.replace("\"clients\":2", "\"clients\":-1"),
+        studio.replace("\"studio_catalog\"", "\"image_digests\",\"studio_catalog\""),
+        studio.replace("\"studio_catalog\"", "\"fixture-private\""),
+        studio.replace("\"checks\":", "\"originals\":0,\"checks\":"),
+        studio.replace("\"checks\":", "\"checks\":[],\"checks\":")
+    ] {
+        let bad = recovery_output(name, args, recovery_stdout(malformed))
+        assert !bad.body.ok && !render(bad).contains("fixture-private")
+    }
+}

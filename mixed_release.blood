@@ -35,6 +35,7 @@ priv fn promote_mixed(root: str, stage: str, mode: str, at: i64)
 // executable owns both the snapshot query and the request-time routes.
 priv fn build_mixed(app: Project, options: ReportOptions, mode: str) -> Reply
     needs { std.sys.Clock, std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    check_deployment(app.root, .Native)?
     if !server_bundle(host_spelling()) { fail release_error("The local mixed release requires a Linux host.") }
     let db = development_file(app.root, "development.sqlite3")?
     if !inspect_path(app.root, db, false)? { fail site_error(db, "Prepare the SQLite development database first.") }

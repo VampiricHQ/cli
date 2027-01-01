@@ -1,0 +1,155 @@
+namespace vamp
+
+test "row recovery probes separately and forwards canonical IDs and paths outside an app" {
+    let token = std.text.repeat("a", 64)
+    for verb in ["row-plan", "row-preview", "row-apply"] {
+        let help = immediate(["help", "db", "recovery", verb.clone()])
+        let info = help.body.data.commands[0]
+        assert info.path == "db recovery $verb" && !info.requires_app && info.mutating == (verb == "row-apply")
+        assert info.description.contains("recovery_row=1")
+        let words: Vec<str> = ["db", "recovery", verb.clone()]
+        if verb == "row-preview" { words.push("private plan.json") }
+        else {
+            for arg in ["before", "current", "private output", "8", "4", "9007199254740993"] { words.push(arg.clone()) }
+            if verb == "row-apply" { words.push(token.clone()) }
+        }
+        let expected = words[1..words.len()].to_vec()
+        words.push("--json")
+        let request = dispatch(words)
+        let .DbRecovery(name, args) = request.action else { fail std.NotFound {} }
+        assert request.json && name == info.path && args == expected
+        let (probe, capability) = recovery_probe(args)
+        assert probe == "--row-version" && capability == "recovery_row=1"
+        assert maintenance_invocation("/operator", ["recovery", probe]).env == .Some([])
+        assert maintenance_invocation("/operator", args).env == .Some([])
+        assert recovery_limit(args) == (if verb == "row-preview" { 4097u64 } else { 8192u64 })
+    }
+    let bad: Vec<Vec<str>> = [
+        ["row-plan", "earlier", "current", "new", "1", "4", "17"],
+        ["row-plan", "earlier", "current", "new", "8", "04", "17"],
+        ["row-plan", "earlier", "current", "new", "8", "4", "0"],
+        ["row-plan", "earlier", "current", "new", "8", "4", "9223372036854775808"],
+        ["row-plan", "earlier", "current", "new", "8", "4", "17", token.clone(), "extra"],
+        ["row-preview"], ["row-preview", "fixture-private", "extra"],
+        ["row-apply", "earlier", "current", "new", "8", "4", "17"],
+        ["row-apply", "earlier", "current", "new", "8", "4", "17", "fixture-private"]
+    ]
+    for tail in bad {
+        let words: Vec<str> = ["db", "recovery", "--json"]
+        for arg in tail { words.push(arg.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !render(reply).contains("fixture-private")
+    }
+}
+
+priv fn row_review_fixture() -> RecoveryRowReceipt fails { std.NotFound } {
+    let base = recovery_fixture(true, false)
+    let studio = base.studio ?? fail std.NotFound {}
+    let earlier = base.archive.clone()
+    earlier.sequence -= 1
+    earlier.journal_bytes -= 100
+    let output = base.archive.clone()
+    output.sequence += 2
+    output.journal_bytes += 200
+    let change = RecoveryRowChange {
+        pick: RecoveryRowPick { project: 8, table: 4, row: 9_007_199_254_740_993 },
+        source_version: 3, new_id: 9_007_199_254_740_994, policy: "owner", app_owned: true,
+        columns: 4, cells: 3, exposed_cells: 1, notified: true
+    }
+    for item in ["journal_ancestor", "studio_row", "output_backup"] { base.checks.push(item.clone()) }
+    let report = RecoveryRowReceipt { version: 1, status: "review", earlier, current: base.archive,
+        output, binding: base.binding, studio, change, checks: base.checks }
+    report.approval = std.enc.hex_32(std.crypto.sha256("hc-row-recovery-1/${std.json.encode(report)}"))
+    move report
+}
+
+test "row recovery binds the pick and all three receipts to review, publication and lost reply reconciliation" {
+    let plan: Vec<str> = ["recovery", "row-plan", "before", "current", "new", "8", "4", "9007199254740993"]
+    let review = row_review_fixture()?
+    let raw = std.json.encode(review)
+    let result = recovery_output("db recovery row-plan", plan, recovery_stdout(raw))
+    assert result.body.ok && render(result) == "$raw\n"
+    let apply = plan.clone()
+    apply[1] = "row-apply"
+    apply.push(review.approval.clone())
+    let name = "db recovery row-apply"
+    assert !recovery_output(name, apply, recovery_stdout(raw)).body.ok
+    for status in ["prepared", "replayed"] {
+        let done = review.clone()
+        done.approval = ""
+        done.status = status.clone()
+        let response = recovery_stdout(std.json.encode(done))
+        let reply = recovery_output(name, apply, response)
+        assert reply.body.ok && render(reply).contains(status)
+        reply.json = true
+        assert render(reply).contains("\"recovery\":") && !render(reply).contains(review.approval)
+        assert !recovery_output("db recovery row-plan", plan, response).body.ok
+        for index in 5u64..9 {
+            let other = apply.clone()
+            other[index] = if index == 8 { std.text.repeat("0", 64) } else { "33" }
+            assert !recovery_output(name, other, response).body.ok
+        }
+        done.output.records += 1
+        assert !recovery_output(name, apply, recovery_stdout(std.json.encode(done))).body.ok
+    }
+    for i in 0u64..9 {
+        let bad = review.clone()
+        bad.approval = ""
+        match i {
+            0 => bad.earlier.journal = 1,
+            1 => bad.current.sequence = bad.earlier.sequence,
+            2 => bad.earlier.journal_bytes = bad.current.journal_bytes,
+            3 => bad.output.tables += 1,
+            4 => bad.output.sequence += 1,
+            5 => bad.output.checkpoint_sha256 = "fixture-private",
+            6 => bad.studio.users = 0,
+            7 => bad.change.pick.row -= 1,
+            _ => bad.change.policy = "fixture-private",
+        }
+        bad.approval = std.enc.hex_32(std.crypto.sha256("hc-row-recovery-1/${std.json.encode(bad)}"))
+        let rejected = recovery_output("db recovery row-plan", plan, recovery_stdout(std.json.encode(bad)))
+        assert !rejected.body.ok && !render(rejected).contains("fixture-private")
+    }
+}
+
+test "row previews permit only consistent Studio summaries with explicit visibility and no private plan data" {
+    let r = row_review_fixture()?
+    let name = "db recovery row-preview"
+    let args = ["recovery", "row-preview", "fixture-private"]
+    let preview = RecoveryRowPreview { version: 2,
+        review_id: std.enc.hex_32(std.crypto.sha256("hc-row-preview-1/${r.approval}")),
+        sequence: r.current.sequence, prepared_sequence: r.output.sequence, records: r.current.records,
+        studio: r.studio.clone(), cancelled_uploads: 0, checks: r.checks.clone(),
+        earlier_sequence: r.earlier.sequence, change: r.change.clone() }
+    for (policy, owned, notify) in [("owner", true, true), ("owner", false, false),
+        ("closed", true, false), ("public", false, true)] {
+        let p = preview.clone()
+        p.change.policy = policy.clone()
+        p.change.app_owned = owned
+        p.change.notified = notify
+        let raw = std.json.encode(p)
+        let reply = recovery_output(name, args, recovery_stdout(raw))
+        assert reply.body.ok && render(reply) == "$raw\n"
+        p.change.notified = !notify
+        assert !recovery_output(name, args, recovery_stdout(std.json.encode(p))).body.ok
+    }
+    let raw = std.json.encode(preview)
+    assert !recovery_output("db recovery preview", ["recovery", "preview", "plan"], recovery_stdout(raw)).body.ok
+    for bad in [std.json.encode(r), std.json.encode(recovery_preview_fixture(true, false)),
+        raw.replace("\"change\":", "\"approval\":\"fixture-private\",\"change\":"),
+        raw.replace("\"policy\":", "\"content\":\"fixture-private\",\"policy\":"),
+        raw.replace("\"change\":", "\"access\":null,\"change\":"),
+        raw.replace(preview.review_id, std.text.repeat("A", 64)),
+        raw.replace("\"earlier_sequence\":17", "\"earlier_sequence\":18"),
+        raw.replace("\"prepared_sequence\":20", "\"prepared_sequence\":18"),
+        raw.replace("\"source_version\":3", "\"source_version\":0"),
+        raw.replace("\"columns\":4", "\"columns\":13"),
+        raw.replace("\"cells\":3", "\"cells\":5"),
+        raw.replace("\"exposed_cells\":1", "\"exposed_cells\":4"),
+        raw.replace("\"cancelled_uploads\":0", "\"cancelled_uploads\":1"),
+        raw.replace("9007199254740994", "9007199254740993"),
+        raw.replace("journal_ancestor", "fixture-private"), "$raw\n$raw"] {
+        let error = recovery_output(name, args, recovery_stdout(bad))
+        assert !error.body.ok && !render(error).contains("fixture-private") && !render(error).contains(r.approval)
+    }
+}

@@ -1,5 +1,17 @@
 namespace vamp
 
+// A separate, closed projection allows the CLI to retain its existing
+// JobReport contract when talking to earlier worker binaries.
+@derive(std.Json, Copy, Eq)
+@std.Json(deny_unknown_fields)
+priv struct QueueReadout {
+    paused: bool
+    depth: i64
+    running: i64
+    blocked: i64
+    oldest_wait: i64
+}
+
 @derive(cli.Command)
 priv struct WorkerOptions {
     @cli.Command(default: "development")
@@ -45,6 +57,30 @@ priv fn job_commands() -> Vec<Command> {
             arguments: ["ID", "[--environment development|test]", "[--database PATH]"],
             examples: ["vamp jobs retry 7 --environment test"],
         } },
+        Command { handler: .Jobs, info: CommandInfo {
+            path: "jobs status", usage: "vamp jobs status [--queue NAME] [--environment NAME] [--database PATH]",
+            description: "Show queue depth, blocked jobs, oldest wait and running count.", requires_app: true,
+            arguments: ["[--queue NAME]", "[--environment development|test]", "[--database PATH]"],
+            examples: ["vamp jobs status --queue exports --json"],
+        } },
+        Command { handler: .Jobs, info: CommandInfo {
+            path: "jobs pause", usage: "vamp jobs pause [--queue NAME] [--environment NAME] [--database PATH]",
+            description: "Stop new claims after the app authorizes the operator.", requires_app: true, mutating: true,
+            arguments: ["[--queue NAME]", "[--environment development|test]", "[--database PATH]"],
+            examples: ["vamp jobs pause --queue exports"],
+        } },
+        Command { handler: .Jobs, info: CommandInfo {
+            path: "jobs resume", usage: "vamp jobs resume [--queue NAME] [--environment NAME] [--database PATH]",
+            description: "Resume claims after the app authorizes the operator.", requires_app: true, mutating: true,
+            arguments: ["[--queue NAME]", "[--environment development|test]", "[--database PATH]"],
+            examples: ["vamp jobs resume --queue exports"],
+        } },
+        Command { handler: .Jobs, info: CommandInfo {
+            path: "jobs cancel", usage: "vamp jobs cancel ID [--environment NAME] [--database PATH]",
+            description: "Request cancellation at a safe job boundary.", requires_app: true, mutating: true,
+            arguments: ["ID", "[--environment development|test]", "[--database PATH]"],
+            examples: ["vamp jobs cancel 7 --environment test"],
+        } },
     ]
 }
 
@@ -59,7 +95,7 @@ priv fn jobs_action(name: str, args: Vec<str>) -> Action {
     let db = DatabaseOptions { environment: options.environment.clone(), database: options.database.clone() }
     let operation = if options.once { "once" } else { name.strip_prefix("jobs ") ?? return .Print(invalid) }
     let req = JobRequest { name: name.clone(), db, operation, queue }
-    if name == "jobs retry" {
+    if name == "jobs retry" || name == "jobs cancel" {
         if options.words.len() != 1 || options.queue is .Some { return .Print(invalid) }
         let id = options.words[0].parse_i64() ?? return .Print(invalid)
         if id <= 0 || "$id" != options.words[0] { return .Print(invalid) }
@@ -72,11 +108,21 @@ priv fn job_reply(name: str, child: ChildReport) -> Reply {
     let bad = Diagnostic { code: "VAMP_JOB_REPORT", message: "Could not read the job report. Check config/jobs.blood." }
     if child.status != 0 {
         let code = std.json.decode<str>(child.stdout) ?? return failure(name, bad)
-        if code == "not_parked" { return failure(name, Diagnostic { code: "VAMP_JOB_NOT_PARKED", message: "Only a parked job can be retried." }) }
+        if code == "not_parked" { return failure(name, Diagnostic { code: "VAMP_JOB_NOT_PARKED", message: "Only an authorized operator can retry a parked job." }) }
+        if code == "queue_control" { return failure(name, Diagnostic { code: "VAMP_QUEUE_CONTROL", message: "No change. Check the queue state and operator policy in config/jobs.blood." }) }
         if code == "prepare" { return failure(name, Diagnostic { code: "VAMP_DATABASE", message: "Run vamp db prepare in the selected environment." }) }
         if code == "lost" { return failure(name, Diagnostic { code: "VAMP_JOB_LEASE", message: "The worker lost its lease before completion." }) }
         if code == "schedule" { return failure(name, Diagnostic { code: "VAMP_SCHEDULE", message: "Check unique schedule names, UTC intervals and registered jobs in config/schedules.blood." }) }
         return failure(name, bad)
+    }
+    if name == "jobs status" {
+        let stats = std.json.decode<QueueReadout>(child.stdout) ?? return failure(name, bad)
+        if stats.blocked < 0 || stats.blocked > stats.depth || stats.running < 0 || stats.oldest_wait < 0 {
+            return failure(name, bad)
+        }
+        let mode = if stats.paused { "paused" } else { "active" }
+        let summary = "$mode, ${stats.depth} waiting, ${stats.blocked} blocked, ${stats.running} running, oldest wait ${stats.oldest_wait}s"
+        return success(name, Data { summary, queue_stats: .Some(stats) })
     }
     let report = std.json.decode<vamp_web.JobReport>(child.stdout) ?? return failure(name, bad)
     if report.jobs.len() > 50 { return failure(name, bad) }
@@ -89,6 +135,9 @@ priv fn job_reply(name: str, child: ChildReport) -> Reply {
     let summary = if name == "jobs list" { "${report.jobs.len()} jobs" }
         else if name == "jobs tick" { "${report.enqueued} enqueued, ${report.skipped} missed slots skipped" }
         else if name == "jobs retry" { "${report.retried} returned to queue" }
+        else if name == "jobs pause" { "Queue paused" }
+        else if name == "jobs resume" { "Queue resumed" }
+        else if name == "jobs cancel" { "Cancellation requested" }
         else { "${report.attempted} attempted" }
     success(name, Data { summary, jobs: .Some(report) })
 }
@@ -115,7 +164,7 @@ priv fn execute_jobs(request: JobRequest) -> Reply needs { std.sys.Env, std.sys.
         if !standalone_database(app, path)? && std.sys.Fs.resolve(path)? != path {
             fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct database path without symbolic links." }
         }
-        let build = build_app(app)?
+        let build = build_local_app(app)?
         if !build.body.ok {
             build.body.command = name.clone()
             return build

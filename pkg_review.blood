@@ -1,0 +1,157 @@
+namespace vamp
+
+priv struct PkgReviewOptions { path: str, name: str }
+
+// Only deserialize the public parts of the compiler's source and path reports.
+// URLs, checkout paths, cache paths and raw diagnostics stay in the child.
+@derive(std.Json, Eq)
+priv struct PkgOrigin {
+    kind: str
+    @std.Json(omit_empty) commit: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PkgChain { test_only: bool, nodes: Vec<str> }
+
+@derive(std.Json, Eq)
+priv struct PkgReview {
+    blood: str = ""
+    name: str
+    version: str
+    source: PkgOrigin
+    test_only: bool
+    caps: Vec<str>
+    allow_ffi: bool
+    @std.Json(omit_empty) allow_callbacks: Vec<str> = []
+    @std.Json(omit_empty) cached: Option<bool> = .None
+    @std.Json(omit_empty) deps: Vec<str> = []
+    @std.Json(omit_empty) chains: Vec<PkgChain> = []
+    paths_omitted: u64 = 0
+}
+
+@derive(std.Json)
+priv struct PkgStatus { ok: bool, command: str = "", error: str = "" }
+
+priv fn pkg_review_commands() -> Vec<Command> {
+    [
+        Command { handler: .PkgReview, info: .{
+            path: "pkg info", usage: "vamp pkg info [NAME]",
+            description: "Inspect a package, its direct dependencies, permissions and native bindings offline.",
+            arguments: ["[NAME]"], examples: ["vamp pkg info", "vamp pkg info http --json"],
+        } },
+        Command { handler: .PkgReview, info: .{
+            path: "pkg why", usage: "vamp pkg why NAME",
+            description: "Explain the dependency paths to a package, including test-only paths.",
+            arguments: ["NAME"], examples: ["vamp pkg why html --json"],
+        } },
+    ]
+}
+
+priv fn pkg_label(name: str) -> bool {
+    safe_token(name) && !name.starts_with("-") && !name.starts_with(".") &&
+        !name.ends_with(".") && !name.contains("..")
+}
+
+priv fn parse_pkg_review(path: str, args: [str]) -> Action {
+    if args.is_empty() && path == "pkg info" { return .PkgReview(.{ path: path.clone(), name: "" }) }
+    if args.len() != 1 || !pkg_label(args[0]) {
+        return .Print(usage_error(path, code: "VAMP_PKG_NAME", message: "Expected a package name such as http or sql.sqlite.",
+            next: "vamp help $path"))
+    }
+    .PkgReview(.{ path: path.clone(), name: args[0].clone() })
+}
+
+priv fn pkg_invalid() -> Diagnostic {
+    Diagnostic { code: "VAMP_PKG_REPORT", message: "Blood returned an unsupported package report.",
+        hint: .Some("Check vamp blood current and the compiler's blood pkg --help.") }
+}
+
+priv fn pkg_labels(items: [str]) -> bool {
+    if items.len() > 256 { return false }
+    for item in items { if !pkg_label(item) { return false } }
+    true
+}
+
+priv fn pkg_summary(pkg: PkgReview) -> str {
+    let text = "${pkg.name} ${pkg.version}  ${pkg.source.kind}  Blood ${pkg.blood}"
+    if pkg.test_only { text.push("  (test only)") }
+    if !pkg.source.commit.is_empty() { text.push("\nCommit  ${pkg.source.commit}") }
+    if pkg.source.kind == "git" && pkg.cached is .Some(cached) {
+        text.push(if cached { "\nCached locally" } else { "\nMissing from local cache" })
+    }
+    if !pkg.caps.is_empty() { text.push("\nCapabilities  ${std.text.join(pkg.caps, ", ")}") }
+    if pkg.allow_ffi { text.push("\nNative bindings allowed") }
+    if !pkg.allow_callbacks.is_empty() { text.push("\nCallbacks  ${std.text.join(pkg.allow_callbacks, ", ")}") }
+    if !pkg.deps.is_empty() { text.push("\nDependencies  ${std.text.join(pkg.deps, ", ")}") }
+    else if pkg.chains.is_empty() { text.push("\nNo direct dependencies") }
+    for chain in pkg.chains {
+        text.push("\n${std.text.join(chain.nodes, " -> ")}")
+        if chain.test_only { text.push("  (test only)") }
+    }
+    if pkg.paths_omitted > 0 { text.push("\n${pkg.paths_omitted} more paths omitted") }
+    text
+}
+
+priv fn pkg_report(child: ChildReport, path: str, name: str, compiler: str) -> Reply fails { Diagnostic } {
+    let verb = if path == "pkg info" { "info" } else { "why" }
+    if child.stdout.len() > 1_048_576 {
+        fail Diagnostic { code: "VAMP_OUTPUT_LIMIT", message: "The package report exceeded 1 MiB." }
+    }
+    let status = std.json.decode<PkgStatus>(child.stdout) ?? fail pkg_invalid()
+    if !status.ok || child.status != 0 {
+        if !status.ok && (status.error == "bad_operand" || status.error == "unknown_command") {
+            fail Diagnostic { code: "VAMP_PKG_UNSUPPORTED", message: "The selected Blood compiler does not support this package query.",
+                hint: .Some("Check the pinned version and blood pkg --help.") }
+        }
+        if !status.ok && status.command == verb && status.error.contains("not found") {
+            fail Diagnostic { code: "VAMP_PKG_NOT_FOUND", message: "Blood could not find $name in the lockfile or workspace.",
+                hint: .Some("Check the spelling and review the current package.lock.") }
+        }
+        if status.command != verb { fail pkg_invalid() }
+        fail Diagnostic { code: "VAMP_PKG_REVIEW", message: "Blood could not inspect this package.",
+            hint: .Some("Check the manifests, lockfile and compiler pin with vamp setup --dry-run.") }
+    }
+    if status.command != verb { fail pkg_invalid() }
+    let pkg = std.json.decode<PkgReview>(child.stdout) ?? fail pkg_invalid()
+    // Packages may use prerelease and build suffixes, unlike compiler pins.
+    if pkg.name != name || !safe_token(pkg.version.replace("+", "-")) || !std.text.is_ascii_digit(pkg.version.byte(0)) || !pkg_labels(pkg.caps) ||
+        !pkg_labels(pkg.deps) || !pkg_labels(pkg.allow_callbacks) { fail pkg_invalid() }
+    let commit = pkg.source.commit
+    if pkg.source.kind == "git" {
+        if commit.len() != 40 && commit.len() != 64 { fail pkg_invalid() }
+        for i in 0..commit.len() { if !std.text.is_ascii_hexdigit(commit.byte(i)) { fail pkg_invalid() } }
+    } else if pkg.source.kind != "workspace" || !commit.is_empty() { fail pkg_invalid() }
+    if (verb == "why" && pkg.chains.is_empty()) || (verb == "info" && !pkg.chains.is_empty()) { fail pkg_invalid() }
+    let count = pkg.chains.len()
+    if count > 12 { pkg.chains.truncate(12) }
+    for chain in pkg.chains {
+        if chain.nodes.is_empty() || chain.nodes.len() > 32 || !pkg_labels(chain.nodes) ||
+            chain.nodes[chain.nodes.len() - 1] != name { fail pkg_invalid() }
+    }
+    pkg.blood = compiler.clone()
+    pkg.paths_omitted = count - pkg.chains.len()
+    if std.json.encode(pkg).len() > 65_536 { fail pkg_invalid() }
+    success(path, Data { summary: pkg_summary(pkg), pkg_review: .Some(pkg) })
+}
+
+priv fn execute_pkg_review(start: str, options: PkgReviewOptions) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try {
+        let app = tool_project(start)?
+        let name = if options.name.is_empty() { app.name.clone() } else { options.name.clone() }
+        if !pkg_label(name) {
+            return usage_error(options.path, code: "VAMP_PKG_NAME", message: "Choose a workspace member or supply a package name.",
+                next: "vamp help pkg info")
+        }
+        let compiler = blood_version(app.workspace, app.pin)?
+        let verb = if options.path == "pkg info" { "info" } else { "why" }
+        // Both supported compilers reject the --offline flag for info and why.
+        let cmd = blood_command(app.workspace, ["--json", "pkg", verb, name.clone(), "--frozen"], compiler)
+        let env = cmd.env ?? []
+        if !env.contains("BLOOD_OFFLINE=1") { env.push("BLOOD_OFFLINE=1") }
+        cmd.env = .Some(env)
+        pkg_report(ToolRunner.run(cmd)?, options.path, name, compiler)?
+    } catch {
+        std.sys.IoError { .. } => failure(options.path, Diagnostic { code: "VAMP_PKG_IO", message: "Check access to the project manifests." }),
+        issue => failure(options.path, issue),
+    }
+}

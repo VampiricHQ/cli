@@ -1,0 +1,149 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+priv struct ReuseDecision {
+    member: str
+    output: str
+    decision: str = "build"
+    reason: str
+    changed: Vec<str> = []
+    omitted: u64 = 0
+}
+
+priv struct WorkspaceArtifact { cache: ExporterCache, history: str, inputs: Vec<str> }
+
+priv fn show_reuse(mut reply: Reply, item: ReuseDecision) {
+    reply.body.data.summary.push("\n${item.decision}  ${item.output}  ${item.reason}")
+    for path in item.changed { reply.body.data.summary.push("\n  $path") }
+    if item.omitted > 0 { reply.body.data.summary.push("\n  ${item.omitted} more inputs") }
+    reply.body.data.reuse.push(item.clone())
+}
+
+// Keep hashing every byte. Only ignore standalone comments for the native
+// input check. Never split at an inline // (for example, inside a URL).
+priv fn workspace_local_source(source: str) -> bool {
+    for line in source.lines() {
+        // A delimiter could end a multiline literal or comment, or open
+        // interpolation. Treat ambiguous lines as code.
+        if line.trim().starts_with("//") && !line.contains("\"") && !line.contains("*/") && !line.contains("$") { continue }
+        for mark in ["embed", "include_", "extern ", "foreign ", "allow_ffi", "c_sources", "link_lib", "native:"] {
+            if line.contains(mark) { return false }
+        }
+    }
+    true
+}
+
+// Only local, pure Blood executables are eligible. Refuse external packages,
+// native code, embedded files and ambiguous paths. A wider workspace input
+// set may cost a rebuild, but cannot skip a changed sibling.
+priv fn workspace_inputs(app: Project) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Env } {
+    let root = app.workspace
+    if host_spelling() != "linux-x64" || !vamp_distribution.valid_version(app.pin) { return .None }
+    let lock = std.sys.Fs.read_regular_bounded_nofollow("$root/package.lock", 65_536) ?? return .None
+    if setup_dependencies(lock.to_str() ?? return .None) != .Some(0) { return .None }
+    let files = exporter_input_files(root) ?? return .None
+    if files.len() > 4096 { return .None }
+    for item in files {
+        let path = item[65..item.len()].clone()
+        for part in path.split("/") { if !safe_token(part) { return .None } }
+        if !path.ends_with(".blood") { continue }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", 4_194_304) ?? return .None
+        let source = bytes.to_str() ?? return .None
+        if upgrade_digest(source) != item[0..64] || !workspace_local_source(source) { return .None }
+    }
+    let home = std.sys.Env.var("HOME") ?? return .None
+    let base = std.sys.Env.var("BLOOD_HOME") ?? "$home/.blood"
+    if !std.path.is_abs(base) { return .None }
+    let tools: Vec<str> = []
+    for tool in ["blood", "clang", "ld"] {
+        let real = setup_binary(tool, root) ?? return .None
+        tools.push(real.clone())
+        tools.push(exporter_stamp(real) ?? return .None)
+    }
+    for leaf in ["blood", "blood-dev"] {
+        let path = "$base/toolchains/v${app.pin}/$leaf"
+        if (std.sys.Fs.resolve(path) ?? return .None) != path || path.starts_with("$root/") { return .None }
+        tools.push(exporter_stamp(path) ?? return .None)
+    }
+    let args = build_arguments(app, "<output>", true, false)
+    let cmd = blood_command(root, args, app.pin)
+    let identity: Vec<str> = ["workspace-native-v1", root.clone(), app.member.clone(), host_spelling(),
+        std.json.encode(cmd.env), std.json.encode(cmd.args)]
+    files.push("${exporter_digest(identity)}:<build options>")
+    files.push("${exporter_digest(tools)}:<toolchain>")
+    .Some(files)
+}
+
+priv fn changed_inputs(previous: [str], current: [str], mut decision: ReuseDecision) {
+    let old: std.Set<str> = std.Set.new()
+    let new: std.Set<str> = std.Set.new()
+    let paths: std.Set<str> = std.Set.new()
+    for item in previous { let _ = old.insert(item.clone()) }
+    for item in current { let _ = new.insert(item.clone()) }
+    for list in [current.to_vec(), previous.to_vec()] {
+        for item in list {
+            if item.len() <= 65 || item.byte(64) != ':' || (old.contains(item) && new.contains(item)) { continue }
+            let path = item[65..item.len()].clone()
+            if !paths.insert(path.clone()) { continue }
+            if decision.changed.len() < 32 { decision.changed.push(path.clone()) }
+            else { decision.omitted += 1 }
+        }
+    }
+    decision.changed.sort_by { a, b => a.cmp(b) }
+}
+
+priv fn workspace_reuse(app: Project, wasm: bool, create: bool) -> (ReuseDecision, Option<WorkspaceArtifact>)
+    needs { std.sys.Env, std.sys.Fs } {
+    let leaf = if wasm { "${app.name}.wasm" } else { app.name.clone() }
+    let item = ReuseDecision { member: app.name.clone(), output: std.path.normalize(std.path.join(app.member, "tmp/bin/$leaf")),
+        reason: "requires local Blood sources and a managed Linux x64 compiler" }
+    if wasm { item.reason = "Wasm builds always run"; return (item, .None) }
+    let inputs = workspace_inputs(app) ?? return (item, .None)
+    item.reason = "no usable private cache"
+    // The lock belongs to the workspace. The executable still belongs to
+    // the selected package, whose directory is excluded from cache storage.
+    let owner = app.clone()
+    owner.root = app.workspace.clone()
+    let cache = cache_for_sources(owner, inputs, app.root, create) ?? return (item, .None)
+    let dir = std.path.parent(cache.binary) ?? return (item, .None)
+    let id = exporter_digest([app.workspace.clone(), app.member.clone(), app.name.clone()])
+    let history = "$dir/workspace-$id.json"
+    if (try std.sys.Fs.read_regular_bounded_nofollow(history, 1_048_576)) is .Ok(bytes) {
+        if (try std.json.decode_bytes<Vec<str>>(bytes)) is .Ok(previous) { changed_inputs(previous, inputs, mut item) }
+    }
+    if cached_exporter(cache) {
+        item.decision = "restore"
+        item.reason = "matching frozen inputs and verified executable"
+    } else if !item.changed.is_empty() { item.reason = "inputs changed" }
+    else { item.reason = "no matching verified executable" }
+    (item, .Some(WorkspaceArtifact { cache, history, inputs }))
+}
+
+priv fn workspace_cached_build(app: Project, slot: WorkspaceArtifact, options: ReportOptions, mut item: ReuseDecision)
+    -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { std.sys.IoError, Diagnostic } {
+    let dir = std.path.join(app.root, "tmp/bin")
+    if std.sys.Fs.resolve(dir)? != dir { fail Diagnostic { code: "VAMP_BUILD_PATH", message: "Expected a local tmp/bin directory." } }
+    std.sys.Fs.make_dir_all(dir)?
+    let stage = std.r#test.TempDir.new_in(dir, "build")?
+    defer stage.close_quiet()
+    let path = stage.join(app.name)?
+    if item.decision != "restore" || !stage_exporter(slot.cache, path) {
+        if item.decision == "restore" {
+            item.decision = "build"
+            item.reason = "cached executable changed during restore"
+        }
+        let result = compile_app(app, path, options, true, false)?
+        if !result.body.ok { return result }
+    }
+    // Recheck all sources after the potentially long compilation, including
+    // on a cache hit. Publish neither an output nor a receipt on drift.
+    if workspace_inputs(app) != .Some(slot.inputs.clone()) {
+        fail Diagnostic { code: "VAMP_BUILD_CHANGED", message: "Build inputs changed. Run the workspace build again." }
+    }
+    if item.decision == "build" { remember_exporter(slot.cache, path) }
+    std.sys.Fs.rename(path, std.path.join(dir, app.name))?
+    if (try std.sys.Fs.write_atomic(slot.history, std.json.encode(slot.inputs))) is .Err(_) {
+        item.reason.push(". Could not save input history for the next comparison.")
+    }
+    success("build", Data {})
+}

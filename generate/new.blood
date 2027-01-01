@@ -3,6 +3,7 @@ namespace vamp
 @derive(cli.Command)
 priv struct NewOptions {
     local: Option<str>
+    blood: Option<str>
     example: Option<str>
     database: Option<str>
     style: Option<str>
@@ -25,6 +26,7 @@ priv struct NewRequest {
     app: str
     local: str
     dry_run: bool
+    blood: Option<str> = .None
     example: Option<ExampleSource> = .None
     preact: bool = false
     tailwind: bool = false
@@ -38,16 +40,18 @@ priv struct NewRequest {
 }
 
 priv fn new_command() -> Command {
-    let info = CommandInfo { path: "new", usage: "vamp new NAME [--yes | --static | --full-stack | --api] [--no-seo] [--hemocortex] [--wasm | --preact | --islands | --no-wasm] [--style daisyui|tailwind] [--local WEB] [--dry-run] | vamp new NAME --example APP --database hemocortex [--dry-run]",
-        description: "Choose a project interactively. --yes takes all defaults (static, Hemocortex, automatic per-page enhancement, daisyUI with Tailwind). Plain pages load no scripts. Use --islands for the island starter or --wasm for the original Blood client. HTML apps include vamp_seo unless you pass --no-seo.",
-        arguments: ["NAME", "[--yes | --static | --full-stack | --api]", "[--no-seo]", "[--hemocortex]", "[--wasm | --preact | --islands | --no-wasm]", "[--style daisyui|tailwind]", "[--local WEB]", "[--example nightwire|coven|fangmates --database hemocortex]", "[--dry-run]"],
+    let info = CommandInfo { path: "new", usage: "vamp new NAME --blood bin|lib|workspace [--dry-run] | vamp new NAME [--yes | --static | --full-stack | --api] [--no-seo] [--hemocortex] [--wasm | --preact | --islands | --no-wasm] [--style daisyui|tailwind] [--local WEB] [--dry-run] | vamp new NAME --example APP --database hemocortex [--dry-run]",
+        description: "Use --blood for a plain executable, library or workspace from the installed compiler. For Web, choose interactively or take all defaults with --yes (static, Hemocortex, automatic per-page enhancement, daisyUI with Tailwind). Plain pages load no scripts. Use --islands for the island starter or --wasm for the original Blood client. HTML apps include vamp_seo unless you pass --no-seo.",
+        arguments: ["NAME", "[--blood bin|lib|workspace]", "[--yes | --static | --full-stack | --api]", "[--no-seo]", "[--hemocortex]", "[--wasm | --preact | --islands | --no-wasm]", "[--style daisyui|tailwind]", "[--local WEB]", "[--example nightwire|coven|fangmates --database hemocortex]", "[--dry-run]"],
         examples: ["vamp new journal", "vamp new blog --yes", "vamp new guide --static --preact --style tailwind --dry-run --json", "vamp new catalog --api",
             "vamp new myblog --static --hemocortex --islands", "vamp new garden --full-stack --hemocortex --no-wasm",
-            "vamp new circle --example coven --database hemocortex --dry-run"], mutating: true }
+            "vamp new circle --example coven --database hemocortex --dry-run", "vamp new greet --blood bin",
+            "vamp new parser --blood lib", "vamp new toolkit --blood workspace --dry-run --json"], mutating: true }
     Command { info, handler: .New }
 }
 
 priv fn parse_new(options: NewOptions) -> Action {
+    if options.blood is .Some(kind) { return parse_plain_new(options, kind) }
     if options.islands && (options.example is .Some || options.yes || options.api || options.preact ||
        options.wasm || options.no_wasm || (!options.static && !options.full_stack)) {
         return .Print(spec_error("new", "--islands", "Choose --static or --full-stack with --islands as the only frontend flag"))
@@ -197,6 +201,7 @@ priv fn stage_boot(root: str, app: str, files: Vec<Proposal>)
 
 priv fn create_app(parent: str, request: NewRequest) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } {
     let app = request.app
+    if request.blood is .Some(kind) { return create_plain_project(parent, app, kind, request.dry_run) }
     if request.example is .Some(source) { return create_example(parent, app, source, request.dry_run) }
     try {
         let files = app_sources(parent, request)?

@@ -1,0 +1,283 @@
+namespace vamp
+
+test "original cleanup requires canonical positive project and upload IDs and a reviewed approval for collection" {
+    let approval = std.text.repeat("c", 64)
+    for verb in ["original-plan", "original-preview", "original-collect",
+        "original-group-plan", "original-group-preview", "original-group-collect"] {
+        let collect = verb.ends_with("-collect")
+        let help = immediate(["help", "db", "protection", verb.clone()])
+        assert help.body.ok && help.body.data.commands.len() == 1
+        let info = help.body.data.commands[0]
+        assert info.path == "db protection $verb" && !info.requires_app && info.mutating == collect
+        let (probe, capability, limit) = protection_probe(verb)
+        let group = verb.starts_with("original-group-")
+        let input = if group { "GROUP_FILE" } else { "STATE" }
+        assert info.usage.contains("$input JOURNAL PROJECT UPLOAD")
+        if verb.ends_with("-preview") {
+            assert info.description.contains(capability) && !info.usage.contains("APPROVAL")
+            assert probe == "--original-preview-version" && capability == "protection_original_preview=1" && limit == 16_385
+        } else if group {
+            assert info.description.contains(capability)
+            assert probe == "--original-group-version" && capability == "protection_original_group=1" && limit == 16_385
+        } else {
+            assert probe == "--original-retention-version" && capability == "protection_original_retention=1" && limit == 4096
+        }
+        let expected: Vec<str> = ["protection", verb.clone(), "private state", "my journal.hcx", "9223372036854775807", "1"]
+        if collect { expected.push(approval.clone()) }
+        let words: Vec<str> = ["db", "--json"]
+        for arg in expected { words.push(arg.clone()) }
+        let request = dispatch(words)
+        let .DbProtection(name, args) = request.action else { fail std.NotFound {} }
+        assert request.json && name == info.path && args == expected
+        for i in [6u64, 7u64] {
+            for id in ["0", "-1", "1.0", "+2", " 1", "01", "", "1e2", "9223372036854775808", "fixture-private"] {
+                let invalid = words.clone()
+                invalid[i] = id.clone()
+                let response = immediate(invalid)
+                assert response.status is .Usage && !render(response).contains("fixture-private")
+            }
+        }
+        for i in [4u64, 5u64] {
+            let invalid = words.clone()
+            invalid[i] = "--fixture-private"
+            assert immediate(invalid).status is .Usage
+        }
+        assert immediate(["db", "protection", verb.clone(), "state", "journal", "8"]).status is .Usage
+        if collect {
+            assert immediate(["db", "protection", verb.clone(), "state", "journal", "8", "1"]).status is .Usage
+            for token in [approval.upper(), std.text.repeat("g", 64), std.text.repeat("b", 63), std.text.repeat("a", 65)] {
+                let invalid = words.clone()
+                invalid[8] = token.clone()
+                assert immediate(invalid).status is .Usage
+            }
+        }
+        words.push("extra")
+        assert immediate(words).status is .Usage
+    }
+}
+
+test "original retention uses only the storage alias classes and an empty environment for its probe" {
+    provide { std.sys.Env.Test } {
+        let allowed: Vec<str> = []
+        for name in ["HC_BACKUP_DEST_OFFSITE", "HC_BACKUP_KEY_BACKUP_KEY", "HC_BACKUP_ORIGINALS_MEDIA", "HC_BACKUP_RECEIPTS_RECOVERY"] {
+            std.sys.Env.Test.set(name, "/private/$name")
+            allowed.push("$name=/private/$name")
+        }
+        std.sys.Env.Test.set("DATABASE_URL", "fixture-private")
+        std.sys.Env.Test.set("HC_BACKUP_UNRELATED", "fixture-private")
+        for verb in ["original-plan", "original-preview", "original-collect",
+            "original-group-plan", "original-group-preview", "original-group-collect"] {
+            let (probe, _, _) = protection_probe(verb)
+            assert maintenance_invocation("/operator", ["protection", probe]).env == .Some([])
+            let cmd = protection_command("/operator", ["protection", verb.clone(), "state", "journal", "8", "1"])
+            let aliases = cmd.env ?? fail std.NotFound {}
+            assert aliases.len() == allowed.len()
+            for alias in allowed { assert aliases.contains(alias) }
+        }
+    }
+}
+
+priv fn original_group_fixture(size: u64) -> OriginalRetention {
+    let schedules = Vec.new<OriginalSchedule>()
+    let first = std.text.repeat("a", 30)
+    let second = std.text.repeat("b", 30)
+    for i in 0u64..size {
+        let number = i + 10
+        schedules.push(OriginalSchedule { destination: "vault-1", protected_copy: "$first$number",
+            replacement: "$second$number", replicated: i % 2 == 0 })
+    }
+    OriginalRetention { status: "review", project: 8, upload: 12, object: 14, revision: 2,
+        bytes: 67_108_864, retired_at: 30, eligible_at: 31_536_030, schedules, approval: std.text.repeat("c", 64) }
+}
+
+priv fn original_group_stdout(text: str) -> std.sys.BytesOutput {
+    std.sys.BytesOutput { status: .Code(0), stdout: std.bytes.of_str("$text\n"), stderr: std.bytes.of_str("fixture-private") }
+}
+
+priv fn original_preview_fixture(size: u64) -> OriginalPreview {
+    let plan = original_group_fixture(size)
+    let approval = plan.approval
+    OriginalPreview {
+        version: 1, review_id: std.enc.hex_32(std.crypto.sha256("hc-original-review-1/$approval")),
+        project: plan.project, upload: plan.upload, object: plan.object, revision: plan.revision, bytes: plan.bytes,
+        retired_at: plan.retired_at, eligible_at: plan.eligible_at, schedules: plan.schedules
+    }
+}
+
+test "original previews return only the Studio document and bind the requested schedule scope" {
+    let solo = ["protection","original-preview","fixture-private","journal","8","12"]
+    let group = ["protection","original-group-preview","fixture-private","journal","8","12"]
+    for size in [1u64,2,16] {
+        let report = original_preview_fixture(size)
+        let raw = std.json.encode(report)
+        let args = if size == 1 { solo } else { group }
+        let verb = args[1]
+        let response = protection_output("db protection $verb",args,original_group_stdout(raw))
+        assert response.body.ok && render(response) == "$raw\n"
+        assert !render(response).contains("approval") && !render(response).contains("status")
+        response.json = true
+        assert render(response).contains("\"protection\":$raw") && !render(response).contains("fixture-private")
+        assert original_result(solo,raw) == (size == 1) && original_result(group,raw) == (size > 1)
+        assert !original_result(["protection","original-plan","state","journal","8","12"],raw)
+        assert !original_result(["protection","original-group-collect","group","journal","8","12",report.review_id],raw)
+    }
+    for size in [0u64,17] {
+        let raw = std.json.encode(original_preview_fixture(size))
+        assert !original_result(solo,raw) && !original_result(group,raw)
+    }
+}
+
+test "Studio preview rejects private and malformed reports without echoing operator output" {
+    let group = ["protection","original-group-preview","fixture-private","journal","8","12"]
+    let name = "db protection original-group-preview"
+    let report = original_preview_fixture(2)
+    let raw = std.json.encode(report)
+    let private = original_group_fixture(2)
+    let approval = private.approval
+    for bad in [std.json.encode(private),raw.replace("\"version\":1","\"version\":2"),
+        raw.replace("\"version\":1","\"version\":1,\"approval\":\"$approval\""),
+        raw.replace("\"version\":1","\"version\":1,\"status\":\"review\""),
+        raw.replace("\"version\":1","\"version\":1,\"file\":\"fixture-private\""),
+        raw.replace("\"project\":8,\"upload\":12","\"upload\":12,\"project\":8"),
+        raw.replace("\"project\":8","\"project\":8,\"project\":8"),
+        raw.replace(report.review_id,report.review_id.upper()),raw.replace(report.review_id,std.text.repeat("a",63)),
+        raw.replace("\"project\":8","\"project\":9"),raw.replace("\"upload\":12","\"upload\":9"),
+        raw.replace("\"object\":14","\"object\":0"),raw.replace("\"revision\":2","\"revision\":0"),
+        raw.replace("67108864","67108865"),raw.replace("31536030","31536031"),
+        raw.replace("31536030","29"),raw.replace("vault-1","/fixture-private"),
+        raw.replace(report.schedules[0].replacement, report.schedules[1].protected_copy),
+        raw.replace("\"replicated\":true","\"replicated\":true,\"key\":\"fixture-private\""),
+        raw.replace(",\"replicated\":false",""),"$raw\n$raw",std.text.repeat("x",16_385)] {
+        let denied = protection_output(name,group,original_group_stdout(bad))
+        assert !denied.body.ok && !render(denied).contains(approval) && !render(denied).contains("fixture-private")
+    }
+    let partial = original_group_stdout(raw)
+    partial.truncated = true
+    assert !protection_output(name,group,partial).body.ok
+    for code in [1u8,2] {
+        let failed = original_group_stdout(std.json.encode(private))
+        failed.status = .Code(code)
+        let denied = protection_output(name,group,failed)
+        assert exit_code(denied.status) == code && !render(denied).contains(approval) && !render(denied).contains("fixture-private")
+    }
+}
+
+test "group collection retains evidence in caller order and binds the exact project, upload and approval" {
+    let plan = ["protection", "original-group-plan", "fixture-private group.json", "journal", "8", "12"]
+    let collect = ["protection", "original-group-collect", "group", "journal", "8", "12", std.text.repeat("c", 64)]
+    let single = ["protection", "original-plan", "state", "journal", "8", "12"]
+    for size in [2u64, 16] {
+        let report = original_group_fixture(size)
+        if size == 16 { report.schedules[1].destination = "alternate" }
+        let raw = std.json.encode(report)
+        let response = original_group_stdout(raw)
+        let review = protection_output("db protection original-group-plan", plan, response)
+        assert review.body.ok && render(review) == "$raw\n"
+        review.json = true
+        assert render(review).contains("\"protection\":$raw") && !render(review).contains("fixture-private")
+        assert !protection_result(single, std.json.Value.parse(raw)?)
+        assert !protection_result(collect, std.json.Value.parse(raw)?)
+        report.status = "collected"
+        let receipt = std.json.encode(report)
+        assert !protection_result(plan, std.json.Value.parse(receipt)?)
+        let reply = protection_output("db protection original-group-collect", collect, original_group_stdout(receipt))
+        assert reply.body.ok && render(reply) == "$receipt\n"
+        let other = receipt.replace(report.approval, std.text.repeat("e", 64))
+        let rejected = protection_output("db protection original-group-collect", collect, original_group_stdout(other))
+        assert !rejected.body.ok && !render(rejected).contains(report.approval) && !render(rejected).contains("fixture-private")
+    }
+}
+
+test "group evidence rejects missing, repeated and malformed copy IDs across all schedules and roles" {
+    let plan = ["protection", "original-group-plan", "private", "journal", "8", "12"]
+    let base = original_group_fixture(2)
+    for size in [0u64, 1, 17] {
+        assert !original_result(plan, std.json.encode(original_group_fixture(size)))
+    }
+    for i in 0u64..16 {
+        let bad = base.clone()
+        match i {
+            0 => bad.schedules[1].protected_copy = base.schedules[0].protected_copy.clone(),
+            1 => bad.schedules[1].protected_copy = base.schedules[0].replacement.clone(),
+            2 => bad.schedules[1].replacement = base.schedules[0].protected_copy.clone(),
+            3 => bad.schedules[1].replacement = base.schedules[0].replacement.clone(),
+            4 => bad.schedules[1].replacement = base.schedules[1].protected_copy.clone(),
+            5 => bad.schedules[1].replacement = base.schedules[1].replacement.upper(),
+            6 => bad.schedules[0].protected_copy = std.text.repeat("0", 31),
+            7 => bad.schedules[1].destination = "/fixture-private",
+            8 => bad.schedules[1].destination = "Vault",
+            9 => bad.schedules[1].destination = std.text.repeat("v", 49),
+            10 => bad.project = 7,
+            11 => bad.upload = 13,
+            12 => bad.bytes += 1,
+            13 => bad.eligible_at += 1,
+            14 => bad.approval = base.approval.upper(),
+            _ => { bad.protected_copy = std.text.repeat("d", 32); bad.replacement = std.text.repeat("e", 32) },
+        }
+        assert !original_result(plan, std.json.encode(bad))
+    }
+    let single = base.clone()
+    single.protected_copy = base.schedules[0].protected_copy.clone()
+    single.replacement = base.schedules[0].replacement.clone()
+    single.schedules.clear()
+    assert !original_result(plan, std.json.encode(single))
+}
+
+test "group commands reject malformed and partial operator reports without leaking private details" {
+    let name = "db protection original-group-plan"
+    let plan = ["protection", "original-group-plan", "fixture-private", "journal", "8", "12"]
+    let report = original_group_fixture(2)
+    let raw = std.json.encode(report)
+    for bad in [
+        raw.replace("\"schedules\":", "\"states\":[\"fixture-private\"],\"schedules\":"),
+        raw.replace("\"destination\":", "\"path\":\"fixture-private\",\"destination\":"),
+        raw.replace(",\"replicated\":false", ""), raw.replace("\"replicated\":true", "\"replicated\":1"),
+        raw.replace("\"project\":8", "\"project\":8,\"project\":8"),
+        raw.replace("\"project\":8,\"upload\":12", "\"upload\":12,\"project\":8"),
+        "$raw\n$raw", "$raw ", std.text.repeat("!", 16_385)
+    ] {
+        let reply = protection_output(name, plan, original_group_stdout(bad))
+        assert !reply.body.ok && !render(reply).contains("fixture-private") && !render(reply).contains(report.approval)
+    }
+    let partial = original_group_stdout(raw)
+    partial.truncated = true
+    assert !protection_output(name, plan, partial).body.ok
+    for code in [1u8, 2] {
+        let failed = original_group_stdout(raw)
+        failed.status = .Code(code)
+        let reply = protection_output(name, plan, failed)
+        assert exit_code(reply.status) == code && !render(reply).contains("fixture-private") && !render(reply).contains(report.approval)
+    }
+}
+
+test "original retention binds both encrypted copies, eligible time, byte bounds and exact approval" {
+    let prior = std.text.repeat("a", 32)
+    let latest = std.text.repeat("b", 32)
+    let approval = std.text.repeat("c", 64)
+    let plan = ["protection", "original-plan", "state", "journal", "8", "12"]
+    let collect = ["protection", "original-collect", "state", "journal", "8", "12", approval.clone()]
+    let raw = r#"{"status":"review","project":8,"upload":12,"object":4,"revision":2,"bytes":1,
+        "retired_at":0,"eligible_at":31536000,"protected_copy":"OLD","replacement":"NEW","approval":"HASH"}"#
+        .replace("OLD", prior).replace("NEW", latest).replace("HASH", approval)
+    let receipt = raw.replace("review", "collected")
+    assert protection_result(plan, std.json.Value.parse(raw)?)
+    assert protection_result(collect, std.json.Value.parse(receipt)?)
+    assert !protection_result(collect, std.json.Value.parse(raw)?)
+    assert !protection_result(plan, std.json.Value.parse(receipt)?)
+    assert !protection_result(collect, std.json.Value.parse(receipt.replace(approval, std.text.repeat("d", 64)))?)
+    assert protection_result(plan, std.json.Value.parse(raw.replace("bytes\":1", "bytes\":67108864"))?)
+    let immediate_release = raw.replace("retired_at\":0", "retired_at\":9223372036854775807")
+        .replace("31536000", "9223372036854775807")
+    assert protection_result(plan, std.json.Value.parse(immediate_release)?)
+    for bad in [raw.replace("project\":8", "project\":9"), raw.replace("upload\":12", "upload\":11"),
+        raw.replace("object\":4", "object\":0"), raw.replace("revision\":2", "revision\":-1"),
+        raw.replace("bytes\":1", "bytes\":0"), raw.replace("bytes\":1", "bytes\":67108865"),
+        raw.replace("retired_at\":0", "retired_at\":-1"), raw.replace("retired_at\":0", "retired_at\":31536001"),
+        raw.replace("31536000", "31536001"), raw.replace(latest, prior), raw.replace(latest, latest.upper()),
+        raw.replace(prior, "fixture-private"), raw.replace(approval, approval.upper()), raw.replace(approval, ""),
+        raw.replace("project\":8,\"upload\":12", "upload\":12,\"project\":8"),
+        raw.replace(r#""object":"#, r#""path":"fixture-private","object":"#)] {
+        assert !protection_result(plan, std.json.Value.parse(bad)?)
+        assert !protection_result(collect, std.json.Value.parse(bad.replace("review", "collected"))?)
+    }
+}

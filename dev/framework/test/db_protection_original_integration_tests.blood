@@ -1,0 +1,509 @@
+namespace vamp_test
+
+priv fn activate_download_window(cmd: std.sys.Command, source: str, state: str, policy: str, next: bool)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let archive = if next { "$source/next" } else { "$source/archive" }
+    let receipt = if next { "$source/now.json" } else { "$source/status.json" }
+    let plan = protection_call(cmd, ["plan", policy.clone(), archive.clone(), receipt.clone(), state.clone()])?
+    let token = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+    let applied = protection_call(cmd, ["apply", policy.clone(), archive, receipt, state.clone(), token.clone()])?
+    assert applied.get("status")? == .Str("applied")
+}
+
+priv fn export_download_window(cmd: std.sys.Command, state: str) -> str
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let tick = protection_call(cmd, ["tick", state.clone()])?
+    assert tick.get("status")? == .Str("verified")
+    let id = tick.get("id")?.as_str() ?? fail std.NotFound {}
+    id.clone()
+}
+
+priv fn checked_download_preview(cmd: std.sys.Command, direct: std.sys.Command, review: [str], plan: std.json.Value)
+    -> str needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let group = review[0] == "original-group-plan"
+    let args = review.to_vec()
+    args[0] = if group { "original-group-preview" } else { "original-preview" }
+    let preview = protection_call(cmd, args)?
+    let plain: Vec<str> = ["protection"]
+    for arg in args { plain.push(arg.clone()) }
+    let raw = recovery_process(direct, plain)?
+    assert raw == "${std.json.encode(preview)}\n" && preview.get("version")?.as_u64() == .Some(1)
+    let approval = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+    let id = std.enc.hex_32(std.crypto.sha256("hc-original-review-1/$approval"))
+    assert preview.get("review_id")? == .Str(id.clone()) && !raw.contains(approval)
+    assert (try preview.get("status")) is .Err(_) && (try preview.get("approval")) is .Err(_)
+    assert !raw.contains("-key") && !raw.contains("harbor") && !raw.contains("morning") && !raw.contains("evening")
+    args[0] = if group { "original-group-space" } else { "original-space" }
+    plain[1] = args[0].clone()
+    let space = protection_call(cmd, args)?
+    let measured = recovery_process(direct, plain)?
+    assert measured == "${std.json.encode(space)}\n" && !measured.contains(approval)
+    assert space.get("version")?.as_u64() == .Some(1) && space.get("original")? == preview
+    let allocated = space.get("allocated_bytes")?.as_u64() ?? fail std.NotFound {}
+    assert allocated % 512 == 0 && space.get("shared_allocated_bytes")?.as_u64() == .Some(0)
+    assert (try space.get("replica")) is .Err(_) && (try space.get("approval")) is .Err(_)
+    for field in ["project", "upload", "object", "revision", "bytes", "retired_at", "eligible_at"] {
+        assert preview.get(field)? == plan.get(field)?
+    }
+    let evidence = preview.get("schedules")?
+    if group {
+        assert evidence == plan.get("schedules")?
+    } else {
+        let only = evidence.at(0)?
+        assert only.get("destination")? == .Str("offsite") && only.get("replicated")? == .Bool(false)
+        assert only.get("protected_copy")? == plan.get("protected_copy")?
+        assert only.get("replacement")? == plan.get("replacement")? && (try evidence.at(1)) is .Err(_)
+    }
+    move id
+}
+
+@timeout(ms: 180_000)
+test "protection collects only the approved retired download and recovers its morning bytes after source loss" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_OBJECT_EXAMPLE")
+        if selected is .None || client is .None {
+            std.r#test.skip("Select the original retention operator and download example")
+        }
+        let helper = selected ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let source = "$root/fixture-private story"
+        let seed = std.sys.command(example)
+        seed.cwd = root.clone()
+        seed.env = .Some([])
+        seed.timeout_ns = 30_000_000_000
+        seed.args = ["retire-download", source.clone()]
+        let created = std.sys.Process.run_status(seed)?
+        assert created.status == .Code(0) && created.stderr.is_empty() && !created.stdout.contains("fixture-private")
+        let times = std.json.Value.parse(created.stdout)?
+        let journal = "$source/db"
+        let original = "$source/media/p7-u1.blob"
+        let current = "$source/media/p7-u2.blob"
+        let expected = std.sys.Fs.read(original)?
+        assert expected == b"harbor\0morning" && std.sys.Fs.read(current)? == b"harbor\0evening"
+
+        let state = "fixture-private state"
+        let vault = "$root/fixture-private-vault"
+        std.sys.Fs.create_dir_mode("$root/$state", 448)?
+        std.sys.Fs.create_dir_mode(vault, 448)?
+        std.sys.Fs.write("$root/fixture-private-key", std.sys.Random.bytes(32)?)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 30_000_000_000
+        let operator = "VAMP_HC_MAINTAIN=$helper"
+        let destination = "HC_BACKUP_DEST_OFFSITE=$vault"
+        let key = "HC_BACKUP_KEY_BACKUP_KEY=$root/fixture-private-key"
+        let media = "HC_BACKUP_ORIGINALS_MEDIA=$source/media"
+        cmd.env = .Some([operator.clone(), destination.clone(), key.clone(), media.clone()])
+        let direct = std.sys.command(helper)
+        direct.cwd = root.clone()
+        direct.env = .Some([destination.clone(), key.clone(), media])
+        direct.timeout_ns = 30_000_000_000
+        let policy = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":300,
+            "retainCopies":2,"retainSeconds":604800,"originals":"media"}"#
+        std.sys.write_text("$root/policy.json", policy)?
+        let ids = Vec.new<str>()
+        let review = ["original-plan", state.clone(), journal.clone(), "7", "1"]
+        for next in [false, true] {
+            activate_download_window(cmd, source, state, "policy.json", next)?
+            let id = export_download_window(cmd, state)?
+            assert !ids.contains(id)
+            ids.push(move id)
+            if ids.len() == 1 {
+                assert protection_call(cmd, review, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+                assert std.sys.Fs.read(original)? == expected
+            }
+        }
+        let active = ["original-plan", state.clone(), journal.clone(), "7", "2"]
+        assert protection_call(cmd, active, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        let plan = protection_call(cmd, review)?
+        assert plan.get("status")? == .Str("review") && plan.get("bytes")?.as_u64() == .Some(expected.len())
+        assert plan.get("project")? == times.get("project")? && plan.get("upload")? == times.get("upload")?
+        assert plan.get("object")?.as_u64() == .Some(1) && plan.get("revision")?.as_u64() == .Some(1)
+        assert plan.get("protected_copy")? == .Str(ids[0].clone()) && plan.get("replacement")? == .Str(ids[1].clone())
+        let token = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        let invalid = checked_download_preview(cmd, direct, review, plan)?
+        let wrong = ["original-collect", state.clone(), journal.clone(), "7", "1", invalid]
+        assert protection_call(cmd, wrong, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        assert std.sys.Fs.read(original)? == expected && std.sys.Fs.read(current)? == b"harbor\0evening"
+        let collect = ["original-collect", state.clone(), journal, "7", "1", token.clone()]
+        let receipt = protection_call(cmd, collect)?
+        assert std.json.encode(receipt) == std.json.encode(plan).replace("review", "collected")
+        assert protection_call(cmd, collect)? == receipt
+        assert !std.sys.Fs.exists(original)? && std.sys.Fs.read(current)? == b"harbor\0evening"
+        seed.args = ["release-download", source.clone()]
+        for changed in [true, false] {
+            let released = std.sys.Process.run_status(seed)?
+            assert released.status == .Code(0) && released.stderr.is_empty()
+            assert std.json.Value.parse(released.stdout)?.get("released")? == .Bool(changed)
+        }
+
+        std.sys.Fs.remove_tree(source)?
+        cmd.env = .Some([operator, destination, key])
+        let morning = std.json.encode(times.get("morning_ns")?)
+        let timeline = protection_call(cmd, ["timeline", state.clone(), morning.clone()])?
+        assert timeline.get("id")? == .Str(ids[0].clone()) && timeline.get("originals")? == .Bool(true)
+        assert timeline.get("plan")?.get("selected_ns")? == times.get("morning_ns")?
+        let _ = sealed_call(cmd, ["recover", state, ids[0].clone(), morning, "recovered"])?
+        assert std.sys.Fs.exists("$root/recovered/database.hcx")?
+        assert std.sys.Fs.read("$root/recovered/objects/p7-u1.blob")? == expected
+        assert !std.sys.Fs.exists("$root/recovered/objects/p7-u2.blob")?
+    }
+}
+
+priv struct DownloadGroup {
+    cmd: std.sys.Command
+    direct: std.sys.Command
+    alternate: Vec<str>
+    times: std.json.Value
+    source: str
+    first: str
+    second: str
+    group: str
+}
+
+priv fn download_group(root: str, helper: str, example: str) -> DownloadGroup
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.r#test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.json.Bad } {
+    let cli = "$root/vamp"
+    stage_cli(cli)?
+    let source = "$root/fixture-private story"
+    let seed = std.sys.command(example)
+    seed.env = .Some([])
+    seed.cwd = root.clone()
+    seed.timeout_ns = 30_000_000_000
+    let times = std.json.Value.parse(recovery_process(seed, ["retire-download", source.clone()])?)?
+    let first = "$root/fixture-private state A"
+    let second = "$root/fixture-private state B"
+    let states: Vec<str> = [first.clone(), second.clone()]
+    let group = "$root/fixture-private group.json"
+    private_recovery_input(group, "{\"version\":1,\"states\":${std.json.encode(states)}}")?
+    let policy = r#"{"version":1,"destination":"daily","keyRef":"daily-key","intervalSeconds":300,
+        "retainCopies":2,"retainSeconds":604800,"originals":"media"}"#
+    for (state, alias) in [(first.clone(), "daily"), (second.clone(), "alternate")] {
+        std.sys.Fs.create_dir_mode(state, 448)?
+        std.sys.Fs.create_dir_mode("$root/fixture-private-$alias", 448)?
+        private_recovery_input("$root/$alias.json", policy.replace("daily", alias))?
+        let path = std.path.OsPath.from_str("$root/fixture-private-$alias.key")
+        let key = std.sys.Fs.open_mode_os(path, .ReadWriteCreateNew, 384)?
+        defer std.sys.Fs.close_quiet(move key)
+        std.sys.Fs.write_all(key, std.sys.Random.bytes(32)?)?
+    }
+    let operator = "VAMP_HC_MAINTAIN=$helper"
+    let vault = "HC_BACKUP_DEST_ALTERNATE=$root/fixture-private-alternate"
+    let key = "HC_BACKUP_KEY_ALTERNATE_KEY=$root/fixture-private-alternate.key"
+    let aliases: Vec<str> = ["HC_BACKUP_ORIGINALS_MEDIA=$source/media",
+        "HC_BACKUP_DEST_DAILY=$root/fixture-private-daily", "HC_BACKUP_KEY_DAILY_KEY=$root/fixture-private-daily.key",
+        vault.clone(), key.clone()]
+    let direct = std.sys.command(helper)
+    direct.cwd = root.clone()
+    direct.env = .Some(aliases.clone())
+    direct.timeout_ns = 30_000_000_000
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 30_000_000_000
+    aliases.push(operator.clone())
+    cmd.env = .Some(move aliases)
+    DownloadGroup { cmd, direct, alternate: [operator, vault, key], times, source, first, second, group }
+}
+
+priv fn remove_daily_schedule(root: str, first: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(first)?
+    std.sys.Fs.remove_tree("$root/fixture-private-daily")?
+    std.sys.Fs.remove("$root/fixture-private-daily.key")?
+}
+
+priv fn remove_download_source(root: str, first: str, source: str, group: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(source)?
+    remove_daily_schedule(root, first)?
+    std.sys.Fs.remove(group)?
+}
+
+@timeout(ms: 180_000)
+test "a second protection schedule blocks solo collection and independently recovers both download windows" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_OBJECT_EXAMPLE")
+        if selected is .None || client is .None {
+            std.r#test.skip("Select the grouped retention operator and download example")
+        }
+        let helper = selected ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let setup = download_group(root, helper, example)?
+        let DownloadGroup { cmd, direct, alternate, times, source, first, second, group } = move setup
+        let journal = "$source/db"
+        let old = "$source/media/p7-u1.blob"
+        let live = "$source/media/p7-u2.blob"
+        let morning = std.sys.Fs.read(old)?
+        let evening = std.sys.Fs.read(live)?
+        assert morning == b"harbor\0morning" && evening == b"harbor\0evening"
+
+        activate_download_window(cmd, source, first, "daily.json", false)?
+        let a = export_download_window(cmd, first)?
+        activate_download_window(cmd, source, first, "daily.json", true)?
+        let b = export_download_window(cmd, first)?
+        let solo = ["original-plan", first.clone(), journal.clone(), "7", "1"]
+        let reviewed = protection_call(cmd, solo)?
+        let prior = reviewed.get("approval")?.as_str() ?? fail std.NotFound {}
+
+        // Registration itself must invalidate the solo approval, even before
+        // the second schedule has made its first export.
+        activate_download_window(cmd, source, second, "alternate.json", false)?
+        let stale = ["original-collect", first.clone(), journal.clone(), "7", "1", prior.clone()]
+        assert protection_call(cmd, stale, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        assert protection_call(cmd, solo, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        assert std.sys.Fs.read(old)? == morning && !std.sys.Fs.exists("$first/hc-original-7-1.json")?
+        let c = export_download_window(cmd, second)?
+        let review = ["original-group-plan", group.clone(), journal.clone(), "7", "1"]
+        assert protection_call(cmd, review, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        activate_download_window(cmd, source, second, "alternate.json", true)?
+        let d = export_download_window(cmd, second)?
+        let plan = protection_call(cmd, review)?
+        let raw = recovery_process(direct, ["protection", "original-group-plan", group.clone(), journal.clone(), "7", "1"])?
+        assert raw == "${std.json.encode(plan)}\n" && plan.get("status")? == .Str("review")
+        assert plan.get("bytes")?.as_u64() == .Some(morning.len()) && !raw.contains("morning") && !raw.contains("-key")
+        let schedules = plan.get("schedules")?
+        for (i, alias, protected, next) in [(0u64, "daily", a, b), (1u64, "alternate", c.clone(), d.clone())] {
+            let entry = schedules.at(i)?
+            assert entry.get("destination")? == .Str(alias.clone()) && entry.get("replicated")? == .Bool(false)
+            assert entry.get("protected_copy")? == .Str(protected.clone()) && entry.get("replacement")? == .Str(next.clone())
+        }
+        assert (try schedules.at(2)) is .Err(_)
+        let token = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        assert token != prior
+        let preview_id = checked_download_preview(cmd, direct, review, plan)?
+        let invalid = ["original-group-collect", group.clone(), journal.clone(), "7", "1", preview_id]
+        assert protection_call(cmd, invalid, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        let collect = ["original-group-collect", group.clone(), journal, "7", "1", token.clone()]
+        let receipt = "$first/hc-original-group-7-1.json"
+        assert !std.sys.Fs.exists(receipt)? && std.sys.Fs.read(old)? == morning
+        let done = protection_call(cmd, collect)?
+        assert std.json.encode(done) == std.json.encode(plan).replace("review", "collected")
+        let saved = std.sys.Fs.lstat(receipt)?
+        assert saved.mode & 63 == 0 && !std.sys.Fs.exists("$second/hc-original-group-7-1.json")?
+        assert protection_call(cmd, collect)? == done && std.sys.Fs.lstat(receipt)? == saved
+        assert !std.sys.Fs.exists(old)? && std.sys.Fs.read(live)? == evening
+
+        // Only the second state, destination and key survive the outage.
+        remove_download_source(root, first, source, group)?
+        cmd.env = .Some(move alternate)
+        for (field, id, target) in [("morning_ns", c, "before"), ("now_ns", d, "after")] {
+            let instant = times.get(field)?
+            let point = std.json.encode(instant)
+            let timeline = protection_call(cmd, ["timeline", second.clone(), point.clone()])?
+            assert timeline.get("id")? == .Str(id.clone()) && timeline.get("originals")? == .Bool(true)
+            assert timeline.get("plan")?.get("selected_ns")? == instant
+            let _ = sealed_call(cmd, ["recover", second.clone(), id.clone(), point, target.clone()])?
+            assert std.sys.Fs.exists("$root/$target/database.hcx")?
+        }
+        assert std.sys.Fs.read("$root/before/objects/p7-u1.blob")? == morning
+        assert !std.sys.Fs.exists("$root/before/objects/p7-u2.blob")?
+        assert std.sys.Fs.read("$root/after/objects/p7-u2.blob")? == evening
+        assert !std.sys.Fs.exists("$root/after/objects/p7-u1.blob")?
+    }
+}
+
+priv fn export_download_group(setup: DownloadGroup)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    for (state, policy) in [(setup.first.clone(), "daily.json"), (setup.second.clone(), "alternate.json")] {
+        for next in [false, true] {
+            activate_download_window(setup.cmd, setup.source, state, policy, next)?
+            let _ = export_download_window(setup.cmd, state)?
+        }
+    }
+}
+
+priv fn hold_download_branch(cmd: std.sys.Command, state: str, point: str) -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let branch = "morning-archive"
+    let lease = protection_call(cmd, ["branch-plan", state.clone(), branch.clone(), point.clone()])?
+    assert lease.get("status")? == .Str("review") && lease.get("branch")? == .Str(branch.clone())
+    assert std.json.encode(lease.get("at_ns")?) == point
+    let token = lease.get("approval")?.as_str() ?? fail std.NotFound {}
+    let hold = ["branch-hold", state.clone(), branch, point.clone(), token.clone()]
+    let held = protection_call(cmd, hold)?
+    assert std.json.encode(held) == std.json.encode(lease).replace("review", "held")
+    assert protection_call(cmd, hold)? == held
+    move lease
+}
+
+priv fn release_download_branch(cmd: std.sys.Command, state: str, lease: std.json.Value)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let branch = lease.get("branch")?.as_str() ?? fail std.NotFound {}
+    let token = lease.get("approval")?.as_str() ?? fail std.NotFound {}
+    let list = ["branch-list", state.clone()]
+    let active = protection_call(cmd, list)?
+    let entries = active.get("branches")?
+    let item = entries.at(0)?
+    assert (try entries.at(1)) is .Err(_) && !std.json.encode(active).contains("approval")
+    assert !std.json.encode(active).contains(token) && !std.json.encode(active).contains("harbor")
+    let release = protection_call(cmd, ["branch-release-plan", state.clone(), branch.clone()])?
+    assert release.get("status")? == .Str("release_review")
+    for field in ["branch", "at_ns", "sequence", "copy_id", "objects", "bytes"] {
+        assert item.get(field)? == lease.get(field)? && release.get(field)? == lease.get(field)?
+    }
+    let grant = release.get("approval")?.as_str() ?? fail std.NotFound {}
+    assert grant != token
+    let released = protection_call(cmd, ["branch-release", state.clone(), branch.clone(), grant.clone()])?
+    assert std.json.encode(released) == std.json.encode(release).replace("release_review", "released")
+    assert std.json.encode(protection_call(cmd, list)?) == r#"{"branches":[]}"#
+}
+
+@timeout(ms: 180_000)
+test "a branch lease on the second schedule pins the morning download and invalidates old collection approvals" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_OBJECT_EXAMPLE")
+        if selected is .None || client is .None {
+            std.r#test.skip("Select the branch protection operator and download example")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let setup = download_group(root, selected ?? fail std.NotFound {}, client ?? fail std.NotFound {})?
+        export_download_group(setup)?
+        let DownloadGroup { cmd, alternate, times, source, first, second, group, .. } = move setup
+        let earlier = "$source/media/p7-u1.blob"
+        let morning = std.sys.Fs.read(earlier)?
+        assert morning == b"harbor\0morning"
+        let review = ["original-group-plan", group.clone(), "$source/db", "7", "1"]
+        let plan = protection_call(cmd, review)?
+        let old = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        let stale = ["original-group-collect", group.clone(), "$source/db", "7", "1", old.clone()]
+        let instant = times.get("morning_ns")?
+        let point = std.json.encode(instant)
+        let timeline = protection_call(cmd, ["timeline", second.clone(), point.clone()])?
+        let copy = timeline.get("id")?.as_str() ?? fail std.NotFound {}
+        assert timeline.get("plan")?.get("selected_ns")? == instant
+        assert plan.get("schedules")?.at(1)?.get("protected_copy")? == .Str(copy.clone())
+
+        let lease = hold_download_branch(cmd, second, point)?
+        assert lease.get("at_ns")? == instant && lease.get("copy_id")? == .Str(copy.clone())
+        assert lease.get("sequence")? == timeline.get("plan")?.get("sequence")?
+        assert lease.get("objects")?.as_u64() == .Some(1) && lease.get("bytes")?.as_u64() == .Some(morning.len())
+        assert protection_call(cmd, stale, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        assert protection_call(cmd, review, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        assert std.sys.Fs.read(earlier)? == morning && !std.sys.Fs.exists("$first/hc-original-group-7-1.json")?
+
+        // The lease belongs to one schedule but prevents removal from the shared store.
+        let empty = r#"{"branches":[]}"#
+        assert std.json.encode(protection_call(cmd, ["branch-list", first.clone()])?) == empty
+        release_download_branch(cmd, second, lease)?
+
+        // Releasing the last lease cannot make a pre-hold approval valid again.
+        assert protection_call(cmd, stale, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        assert std.sys.Fs.read(earlier)? == morning
+        let fresh = protection_call(cmd, review)?
+        let approval = fresh.get("approval")?.as_str() ?? fail std.NotFound {}
+        assert approval != old
+        let collect = ["original-group-collect", group.clone(), "$source/db", "7", "1", approval.clone()]
+        let done = protection_call(cmd, collect)?
+        assert std.json.encode(done) == std.json.encode(fresh).replace("review", "collected")
+        assert !std.sys.Fs.exists(earlier)? && std.sys.Fs.read("$source/media/p7-u2.blob")? == b"harbor\0evening"
+        remove_download_source(root, first, source, group)?
+        cmd.env = .Some(move alternate)
+        let _ = sealed_call(cmd, ["recover", second, copy.clone(), point, "morning"])?
+        assert std.sys.Fs.exists("$root/morning/database.hcx")?
+        assert std.sys.Fs.read("$root/morning/objects/p7-u1.blob")? == morning
+        assert !std.sys.Fs.exists("$root/morning/objects/p7-u2.blob")?
+    }
+}
+
+@timeout(ms: 180_000)
+test "reviewed schedule retirement keeps the successor's branch and permits independent recovery" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_OBJECT_EXAMPLE")
+        if selected is .None || client is .None {
+            std.r#test.skip("Select the schedule retirement operator and download example")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let setup = download_group(root, selected ?? fail std.NotFound {}, client ?? fail std.NotFound {})?
+        export_download_group(setup)?
+        let DownloadGroup { cmd, direct, alternate, times, source, first, second, group } = move setup
+        let journal = "$source/db"
+        let original = "$source/media/p7-u1.blob"
+        let morning = std.sys.Fs.read(original)?
+        assert morning == b"harbor\0morning"
+        let point = std.json.encode(times.get("morning_ns")?)
+        let grouped = ["original-group-plan", group.clone(), journal.clone(), "7", "1"]
+        let prior = protection_call(cmd, grouped)?
+        let old = prior.get("approval")?.as_str() ?? fail std.NotFound {}
+        let review = ["schedule-plan", group.clone(), journal.clone(), first.clone()]
+        assert protection_call(cmd, review, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        let lease = hold_download_branch(cmd, first, point)?
+        assert protection_call(cmd, ["cancel", first.clone()])?.get("status")? == .Str("cancelled")
+        assert protection_call(cmd, review, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        release_download_branch(cmd, first, lease)?
+
+        // Changing a successor's holds invalidates the old review. A new
+        // retirement may proceed but must leave those holds intact.
+        let before = protection_call(cmd, review)?
+        let stale = before.get("approval")?.as_str() ?? fail std.NotFound {}
+        let retained = hold_download_branch(cmd, second, point)?
+        let copy = retained.get("copy_id")?.as_str() ?? fail std.NotFound {}
+        let outdated = ["schedule-retire", group.clone(), journal.clone(), first.clone(), stale.clone()]
+        assert protection_call(cmd, outdated, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        let plan = protection_call(cmd, review)?
+        let raw = recovery_process(direct, ["protection", "schedule-plan", group.clone(), journal.clone(), first.clone()])?
+        assert raw == "${std.json.encode(plan)}\n" && plan.get("status")? == .Str("review")
+        assert !raw.contains("harbor") && !raw.contains("-key") && !raw.contains("morning-archive")
+        let retiring = plan.get("retiring")?.as_str() ?? fail std.NotFound {}
+        let successor = plan.get("successor")?.as_str() ?? fail std.NotFound {}
+        assert retiring.len() == 64 && successor.len() == 64 && retiring != successor
+        assert plan.get("destination")? == .Str("daily") && plan.get("replacement_destination")? == .Str("alternate")
+        assert plan.get("remaining")?.as_u64() == .Some(1) && plan.get("copies")?.as_u64() == .Some(2)
+        assert plan.get("replicated")? == .Bool(false) && plan.get("receipts")?.as_u64() == .Some(0)
+        let latest = protection_call(cmd, ["timeline", second.clone(), "latest"])?
+        assert plan.get("oldest_ns")? == latest.get("oldest_ns")? && plan.get("through_ns")? == latest.get("through_ns")?
+        assert plan.get("sequence")? == latest.get("plan")?.get("sequence")?
+        let approval = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        assert approval != stale
+        let retire = ["schedule-retire", group.clone(), journal.clone(), first.clone(), approval.clone()]
+        let done = protection_call(cmd, retire)?
+        assert std.json.encode(done) == std.json.encode(plan).replace("review", "retired")
+        assert protection_call(cmd, retire)? == done
+        for verb in ["status", "tick"] {
+            assert protection_call(cmd, [verb.clone(), first.clone()])?.get("status")? == .Str("retired")
+        }
+        let solo = ["original-plan", second.clone(), journal.clone(), "7", "1"]
+        assert protection_call(cmd, solo, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        release_download_branch(cmd, second, retained)?
+        assert protection_call(cmd, grouped, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        let invalid = ["original-group-collect", group.clone(), journal.clone(), "7", "1", old.clone()]
+        assert protection_call(cmd, invalid, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        assert std.sys.Fs.read(original)? == morning && !std.sys.Fs.exists("$first/hc-original-group-7-1.json")?
+
+        // The new sole owner can collect with the retired schedule, vault,
+        // key and aliases gone, then recover after losing the source too.
+        remove_daily_schedule(root, first)?
+        std.sys.Fs.remove(group)?
+        let live = alternate.clone()
+        live.push("HC_BACKUP_ORIGINALS_MEDIA=$source/media")
+        cmd.env = .Some(move live)
+        let fresh = protection_call(cmd, solo)?
+        assert fresh.get("protected_copy")? == .Str(copy.clone())
+        let token = fresh.get("approval")?.as_str() ?? fail std.NotFound {}
+        let collect = ["original-collect", second.clone(), journal, "7", "1", token.clone()]
+        let collected = protection_call(cmd, collect)?
+        assert std.json.encode(collected) == std.json.encode(fresh).replace("review", "collected")
+        assert !std.sys.Fs.exists(original)? && std.sys.Fs.read("$source/media/p7-u2.blob")? == b"harbor\0evening"
+        std.sys.Fs.remove_tree(source)?
+        cmd.env = .Some(move alternate)
+        let _ = sealed_call(cmd, ["recover", second, copy.clone(), point, "morning"])?
+        assert std.sys.Fs.exists("$root/morning/database.hcx")?
+        assert std.sys.Fs.read("$root/morning/objects/p7-u1.blob")? == morning
+        assert !std.sys.Fs.exists("$root/morning/objects/p7-u2.blob")?
+    }
+}

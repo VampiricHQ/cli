@@ -1,0 +1,164 @@
+namespace vamp_test
+
+// An opt-in overlay for the private, SQLite-backed Nightwire demo. Only the
+// temporary clone is changed. The fixture has one fictional story recipient.
+priv const COMMENT_NOTIFICATIONS: str = r#"namespace nightwire
+
+priv fn notification_schema() -> sql.Migration {
+    sql.Migration { version: 6, name: "comment_notices",
+        up: "CREATE TABLE comment_notices(job_id INTEGER PRIMARY KEY, space INTEGER NOT NULL, generation INTEGER NOT NULL, comment_id INTEGER NOT NULL, UNIQUE(space, generation, comment_id))" }
+}
+
+priv fn queue_comment(tx: sql.Tx, space: i64, generation: i64, comment: i64) needs { sql.Db } fails { sql.Error } {
+    let pending = vamp_web.PendingChanges {}
+    let job = vamp_web.record_job("NotifyComment", comment, .{ key: .Some("comment:$space:$generation:$comment") })
+    let id = vamp_server.enqueue_in(tx, app_jobs(), job, mut pending) ?? fail sql.Error.Transaction
+    let _ = tx.exec(sql"INSERT INTO comment_notices(job_id, space, generation, comment_id) VALUES ($id, $space, $generation, $comment)")?
+}
+
+@derive(std.Json)
+priv struct OfflineComment { version: u64 = 1, kind: str = "app.comment", letter: vamp_web.MailEnvelope }
+@derive(std.Json)
+priv struct CommentBox { messages: Vec<OfflineComment> }
+
+// Simulate a worker losing its acknowledgement after the provider has
+// accepted the letter. A restarted worker must recognize the durable key.
+priv fn deliver_comment(lease: vamp_server.JobLease, comment: i64) -> vamp_web.JobResult
+    needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+    let current = sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let now = job_now()
+        if !vamp_server.owns_job(tx, lease, now)? { return false }
+        tx.scalar<i64>(sql"SELECT count(*) FROM comment_notices n
+            JOIN demo_cycles d ON d.slot=n.space AND d.generation=n.generation AND d.deadline>$now
+            JOIN comments c ON c.space=n.space AND c.id=n.comment_id
+            JOIN stories s ON s.space=c.space AND s.id=c.story
+            WHERE n.job_id=${lease.id} AND n.comment_id=$comment AND s.author=33 AND c.author<>s.author")? == 1
+    })?
+    if !current { return .Missing }
+    let path = "tmp/vamp-mail/inbox.json"
+    let key = "Reply ${lease.id}"
+    let box = CommentBox { messages: [] }
+    if std.sys.Fs.exists(path)? {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 327_716)?
+        box = std.json.decode_bytes<CommentBox>(bytes) ?? return .Retry
+        for notice in box.messages { if notice.letter.subject == key { return .Complete } }
+    }
+    let provider = vamp_web.RecordingMail.new()
+    let target = vamp_web.MailTarget { address: "alex@example.invalid", title: "Ren", consent: true, visible: true }
+    let letter = vamp_web.MailEnvelope { sender: "demo@example.invalid", recipient: target.address.clone(),
+        subject: key.clone(), text: "A comment on your story.", html: "<p>A comment on your story.</p>" }
+    if provider.deliver(key, target, letter) != .Accepted { return .Retry }
+    box.messages.push(OfflineComment { letter: provider.messages()[0].clone() })
+    let file = std.sys.AtomicFile.create(path, 384)?
+    if (try file.write_all(std.json.encode(box))) is .Err(error) { file.abort(); fail error }
+    file.commit()?
+    .Unconfigured
+}
+"#
+
+priv fn wire_comment_job(root: str) needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let actions = "$root/app/actions/stories.blood"
+    let migrations = "$root/database/migrations.blood"
+    let jobs = "$root/config/jobs.blood"
+    let original = std.sys.Fs.read_text(actions)?
+    assert original.count("let comment = leave_comment(") == 1
+    let source = original.replace("fn respond_to_form(req:", "fn respond_to_form(tx: sql.Tx, req:")
+        .replace("respond_to_form(req, action,", "respond_to_form(tx, req, action,")
+        .replace("let comment = leave_comment(v, id, parent, fields[2].trim())?",
+            "let comment = leave_comment(v, id, parent, fields[2].trim())?\n    if !v.shared && story.author_id == 33 && v.member != 33 { queue_comment(tx, v.space, v.cycle.generation, comment)? }")
+    std.sys.write_text(actions, source)?
+    std.sys.write_text(migrations, std.sys.Fs.read_text(migrations)?.replace("// vamp:end migrations",
+        "sql.Migration { version: 5, name: \"create_vamp_jobs\", up: vamp_web.job_schema(postgres) },\n        notification_schema(),\n        // vamp:end migrations"))?
+    let worker = std.sys.Fs.read_text(jobs)?.replace("// vamp:end jobs", "vamp_web.JobKind { name: \"NotifyComment\" },\n        // vamp:end jobs")
+        .replace("// vamp:end external_jobs", "if lease.kind == \"NotifyComment\" { return deliver_comment(lease, data.record_id) ?? .Retry }\n    // vamp:end external_jobs")
+    for part in ["handler", "once", "work"] {
+        worker = worker.replace("// vamp:end ${part}_needs", "std.sys.Fs,\n        // vamp:end ${part}_needs")
+    }
+    std.sys.write_text(jobs, worker)?
+    std.sys.write_text("$root/app/data/comment_notifications.blood", COMMENT_NOTIFICATIONS)?
+    std.sys.Fs.make_dir_all("$root/tmp")?
+    std.sys.Fs.create_dir_mode("$root/tmp/vamp-mail", 448)?
+}
+
+priv fn notification_post(origin: str, cookie: str, proof: str, status: u16)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let post = http.ClientRequest.post("$origin/stories/7/comments").with_timeout(.{ total_ms: 10_000 })
+        .with_header("Cookie", cookie)?.with_header("Origin", origin)?
+        .with_header("Content-Type", "application/x-www-form-urlencoded")?
+        .with_text_body("proof=$proof&parent=0&body=Moonrise")
+    let response = http.Client.execute(post)?
+    std.r#test.assert_eq("post a comment", response.status, status)
+    if status == 303 { assert response.headers.get("Location") == .Some("/stories/7#comment-1") }
+}
+
+@timeout(ms: 3_600_000)
+test "Nightwire denies a stale comment, records one offline notification and replays a parked job" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let source = std.sys.Env.var("VAMP_TEST_NIGHTWIRE_SOURCE")
+        if source is .None { std.r#test.skip("Set VAMP_TEST_NIGHTWIRE_SOURCE to a local Nightwire checkout") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.join("nightwire")?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        fixture_git(temp.path(), ["clone", "--quiet", "--local", "--no-hardlinks", "--", std.sys.Fs.resolve(source ?? fail std.NotFound {})?, root.clone()])?
+        wire_comment_job(root)?
+        // Check the pinned clone with the same local build settings as
+        // db prepare and jobs. Never retry a mutating database command.
+        let compile = fixture_command("blood")
+        compile.cwd = root.clone()
+        compile.args = ["build", "--frozen", "--dev", "--opt", "0", "nightwire.main", "-o", "tmp/notification-check"]
+        compile.timeout_ns = 1_500_000_000_000
+        let built = std.sys.Process.run_status(compile)?
+        std.r#test.assert_eq("${built.stdout}\n${built.stderr}", built.status, .Code(0))
+        let db = "tmp/notifications.sqlite3"
+        let _ = feature_cli(cli, root, ["db", "prepare", "--database", db.clone()])?
+        let command = std.sys.command("$root/tmp/bin/nightwire")
+        command.cwd = root.clone()
+        command.env = .Some([])
+        command.args = ["server", "--port", "0", "--workers", "2", "--database", "$root/$db"]
+        let app = std.sys.spawn_io(command, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer app.abort()
+        let port = ready_port(mut app, 30_000_000_000)?
+        let origin = "http://127.0.0.1:$port"
+        let page = http.Client.execute(http.ClientRequest.get("$origin/stories/7").with_timeout(.{ total_ms: 10_000 }))?
+        assert page.status == 200
+        let cookie = (page.headers.get("Set-Cookie") ?? fail std.NotFound {}).split_once(";")?.before.clone()
+        let proof = page.text()?.split_once("name=\"proof\" value=\"")?.after.split_once("\"")?.before.clone()
+        let list: Vec<str> = ["jobs", "list", "--database", db.clone()]
+        let once: Vec<str> = ["jobs", "work", "--once", "--database", db.clone()]
+        notification_post(origin, cookie, std.text.repeat("0", proof.len()), 403)?
+        assert feature_cli(cli, root, list)?.contains("\"jobs\":[]")
+        notification_post(origin, cookie, proof, 303)?
+        let ready = feature_cli(cli, root, list)?
+        assert ready.count("NotifyComment") == 1 && ready.contains("\"state\":\"ready\"") && !ready.contains("Moonrise")
+        let _ = feature_cli(cli, root, once)?
+        assert feature_cli(cli, root, list)?.contains("\"state\":\"parked\"")
+        let inbox: Vec<str> = ["mail", "inbox"]
+        let before = feature_cli(cli, root, inbox)?
+        assert before.count("alex@example.invalid") == 1 && before.contains("app.comment") && !before.contains("Moonrise")
+        let _ = feature_cli(cli, root, ["jobs", "retry", "1", "--database", db.clone()])?
+        let _ = feature_cli(cli, root, once)?
+        assert feature_cli(cli, root, list)?.contains("\"state\":\"done\"")
+        assert feature_cli(cli, root, inbox)? == before
+        let _ = feature_cli(cli, root, ["generate", "helper", "ReceiptLabel"])?
+        let helper = "$root/app/helpers/receipt_labels.blood"
+        let generated = std.sys.Fs.read_text(helper)?
+        let customized = "$generated// Local notification label\n"
+        std.sys.write_text(helper, customized)?
+        let undo: Vec<str> = ["destroy", "helper", "ReceiptLabel"]
+        let conflict = feature_cli(cli, root, undo, 3)?
+        assert conflict.contains("VAMP_PLAN_CONFLICT") && !conflict.contains("Local notification label")
+        assert std.sys.Fs.read_text(helper)? == customized
+        assert std.sys.Fs.exists("$root/.vamp/generators/helper-receipt_label.json")?
+        std.sys.write_text(helper, generated)?
+        let path = "$root/app/actions/stories.blood"
+        let edit = "${std.sys.Fs.read_text(path)?}// Keep the notification hook\n"
+        std.sys.write_text(path, edit)?
+        let _ = feature_cli(cli, root, undo)?
+        assert std.sys.Fs.read_text(path)? == edit && !std.sys.Fs.exists(helper)?
+        assert feature_cli(cli, root, inbox)? == before
+    }
+}

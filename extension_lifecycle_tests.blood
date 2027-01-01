@@ -1,0 +1,66 @@
+namespace vamp
+
+test "preview selects reviewed Image maintenance without setup or unrecognized options" {
+    for verb in ["upgrade", "remove"] {
+        let plan = dispatch(["extension", verb.clone(), "image", "--dry-run", "--offline", "--json"])
+        let .ExtensionChange(command, options) = plan.action else { fail std.NotFound {} }
+        assert command == "extension $verb" && options.dry_run && options.offline && plan.json
+        assert dispatch(["extension", verb.clone(), "image", "--setup"]).action is .Print(_)
+        assert dispatch(["extension", verb.clone(), "image", "--no-setup"]).action is .Print(_)
+    }
+}
+
+test "image receipts pin the runtime and setup without acquiring app edits" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let app = managed_fixture()?
+        let item = find_extension("image") ?? fail std.NotFound {}
+        let receipt = std.json.decode<ImageReceipt>(std.sys.Fs.read_text("/garden/$IMAGE_RECEIPT")?)?
+        assert receipt.schema == 1 && receipt.web == vamp_web.version() && receipt.cli == vamp_web.version()
+        assert receipt.pin == "v0.0.7" && receipt.blood == VAMP_BLOOD && receipt.grants == "Fs,Process"
+        assert receipt.starters.len() == 3 && receipt.setup.len() == 64 && receipt.native.len() == 2
+        let edited = "/garden/app/pages/vamp_image.blood"
+        std.sys.write_text(edited, "custom header")?
+        assert image_change(app, item, false)?.plan.edits.is_empty()
+        assert std.sys.Fs.read_text(edited)? == "custom header"
+        receipt.grants = "Fs"
+        std.sys.write_text("/garden/$IMAGE_RECEIPT", std.json.encode(receipt))?
+        assert (try image_change(app, item, true)) is .Err(_)
+        assert std.sys.Fs.read_text(edited)? == "custom header"
+    }
+}
+
+test "interrupted Image removal restores every displaced file and a retry retains edits" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let app = managed_fixture()?
+        let item = find_extension("image") ?? fail std.NotFound {}
+        let path = "app/pages/vamp_image.blood"
+        let retained = "/garden/.vamp/retained/image/$path"
+        std.sys.write_text("/garden/$path", "locally edited")?
+        let before = std.sys.Fs.read_text("/garden/$IMAGE_RECEIPT")?
+        let plan = image_change(app, item, true)?
+        let result = try transaction(app.root, plan, |step| {
+            if step == 3 { return .Some(plan_problem(path, "simulated interruption")) }
+            .None
+        })
+        assert result is .Err(_)
+        assert std.sys.Fs.read_text("/garden/$path")? == "locally edited"
+        assert !std.sys.Fs.exists(retained)? && !std.sys.Fs.exists("/garden/.vamp-apply")?
+        assert std.sys.Fs.read_text("/garden/$IMAGE_RECEIPT")? == before
+        assert std.sys.Fs.exists("/garden/config/image_worker.blood")?
+        let retry = image_change(app, item, true)?
+        apply_plan(app.root, retry)?
+        assert std.sys.Fs.read_text(retained)? == "locally edited"
+        assert !std.sys.Fs.exists("/garden/$IMAGE_RECEIPT")?
+        assert !std.sys.Fs.exists("/garden/$path")?
+    }
+}
+
+test "manual package installations without an Image receipt stay outside removal" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let app = managed_fixture()?
+        let item = find_extension("image") ?? fail std.NotFound {}
+        std.sys.Fs.remove("/garden/$IMAGE_RECEIPT")?
+        assert (try image_change(app, item, true)) is .Err(_)
+        assert std.sys.Fs.exists("/garden/app/pages/vamp_image.blood")?
+    }
+}

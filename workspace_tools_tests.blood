@@ -1,0 +1,76 @@
+namespace vamp
+
+test "workspace tool flags distinguish a single member from changed packages and reject mixed workflows" {
+    for verb in ["check", "test", "build"] {
+        let .Tool(one) = dispatch([verb.clone(), "--member", "renderer"]).action else { fail std.NotFound {} }
+        assert one.selection is .Some(s) && s.member == .Some("renderer")
+        let .Tool(all) = dispatch([verb.clone(), "--workspace", "--changed", "--base", "HEAD~2"]).action else { fail std.NotFound {} }
+        assert all.selection is .Some(s) && s.workspace && s.base == .Some("HEAD~2")
+    }
+    assert dispatch(["build", "--workspace", "--wasm-member", "bridge"]).action is .Tool
+    let invalid: Vec<Vec<str>> = [
+        ["test", "--member", "cli", "--changed"], ["test", "--member", "../cli"],
+        ["build", "--workspace", "--member", "cli"], ["build", "--workspace", "--release"],
+        ["test", "--workspace", "--watch"], ["build", "--workspace", "--base", "HEAD"],
+        ["check", "--workspace", "--changed", "--base", "--all"], ["test", "--workspace", "--parallel", "9"],
+        ["build", "--member", "cli", "--list"], ["test", "--workspace", "--wasm-member", "bridge"],
+        ["ci", "--workspace"], ["check", "--workspace", "--limit", "0"], ["test", "--workspace", "test/sample.blood"],
+    ]
+    for args in invalid { assert immediate(args).status is .Usage }
+}
+
+priv layer ToolRunner.SelectedWorkspace: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let invalid = Diagnostic { code: "VAMP_UNEXPECTED", message: "Unexpected workspace command." }
+        if cmd.program == "git" && cmd.cwd == "/repo" {
+            if cmd.args[0] == "rev-parse" {
+                if cmd.args.contains("missing^{commit}") { return ChildReport { status: 1, stdout: "" } }
+                return ChildReport { status: 0, stdout: "abc123\n" }
+            }
+            if cmd.args[0] == "diff" || cmd.args[0] == "ls-files" { return ChildReport { status: 0, stdout: "" } }
+        }
+        if cmd.program != "blood" || cmd.cwd != "/repo" || !(cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.24") { fail invalid }
+        if cmd.args == ["--json", "test", "renderer", "--list", "--frozen"] {
+            return ChildReport { status: 0, stdout: r#"{"ok":true,"listing":true,"picked":2,"choices":[{"name":"renderer.x","reason":"Direct"},{"name":"cli.y","reason":"TransitiveDef"}]}"# }
+        }
+        if cmd.args == ["--json", "test", "renderer", "--exact", "-k", "renderer.x", "--frozen"] {
+            return ChildReport { status: 0, stdout: r#"{"ok":true,"picked":1,"passed":1}"# }
+        }
+        if cmd.args == ["--json", "check", "renderer", "--frozen"] || cmd.args == ["--json", "check", "--frozen"] {
+            return ChildReport { status: 0, stdout: r#"{"ok":true,"defs":7}"# }
+        }
+        fail invalid
+    }
+}
+
+test "a single library member checks without creating an executable and runs only direct tests under its pin" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.SelectedWorkspace } {
+        graph_fixture()?
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.28")
+        let opts = WorkspaceTool { member: .Some("renderer") }
+        let result = execute_workspace_tool("/repo/apps/cli", "test", opts)?
+        assert result.body.ok && result.body.data.count == .Some(1)
+        assert result.body.data.workspace is .Some(graph) && graph.selected == ["renderer"] && graph.toolchain == "0.0.24"
+        assert result.body.data.workspace is .Some(plan) && plan.members[1].skip_reason == "only renderer requested"
+        let check = execute_workspace_tool("/repo", "check", WorkspaceTool { workspace: true })?
+        assert check.body.ok && check.body.data.count == .Some(7)
+        let library = execute_workspace_tool("/repo", "build", opts)?
+        assert library.body.ok && library.body.data.files.is_empty() && !std.sys.Fs.exists("/repo/tmp")?
+        let missing: Option<WorkspaceReport> = try workspace_tool_plan("/repo", .{ member: .Some("missing") })
+        let no_entry: Option<WorkspaceReport> = try workspace_tool_plan("/repo", .{ workspace: true, wasm_member: .Some("renderer") })
+        assert missing is .None && no_entry is .None
+    }
+}
+
+test "workspace selection skips clean builds and widens a missing revision to every package" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.SelectedWorkspace } {
+        graph_fixture()?
+        let unchanged = execute_workspace_tool("/repo", "build", .{ workspace: true, changed: true })?
+        assert unchanged.body.ok && unchanged.body.data.files.is_empty()
+        assert unchanged.body.data.workspace is .Some(graph) && graph.selected.is_empty()
+        assert render(unchanged).contains("obsidian  skipped (no workspace changes)")
+        let all = workspace_tool_plan("/repo", .{ workspace: true, changed: true, base: .Some("missing") })?
+        assert !all.fallback.is_empty() && all.selected.len() == 4
+        assert workspace_targets("check", all) == ["check"]
+    }
+}

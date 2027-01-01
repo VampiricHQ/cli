@@ -84,7 +84,7 @@ priv fn exporter_cache(app: Project, frozen: bool, destination: str = "") -> Opt
     cache_for_sources(app, files, destination)
 }
 
-priv fn cache_for_sources(app: Project, files: Vec<str>, destination: str) -> Option<ExporterCache>
+priv fn cache_for_sources(app: Project, files: Vec<str>, destination: str, create: bool = true) -> Option<ExporterCache>
     needs { std.sys.Env, std.sys.Fs } {
     // Never accept executable code from a project, a shared temp directory
     // or a cache path that resolves inside the application.
@@ -100,9 +100,15 @@ priv fn cache_for_sources(app: Project, files: Vec<str>, destination: str) -> Op
     for project in [root, app.root.clone()] {
         if base == project || base.starts_with("$project/") || cache_path == project { return .None }
     }
-    if (context_cache() ?? return .None) != base { return .None }
+    if create {
+        if (context_cache() ?? return .None) != base { return .None }
+    } else {
+        let parent_info = std.sys.Fs.lstat(base) ?? return .None
+        if parent_info.kind != .Dir || (parent_info.mode & 18) != 0 { return .None }
+    }
     let cache = "$base/exporters"
     if !(std.sys.Fs.exists(cache) ?? return .None) {
+        if !create { return .None }
         std.sys.Fs.create_dir_mode(cache, 448) ?? return .None
     }
     let info = std.sys.Fs.lstat(cache) ?? return .None

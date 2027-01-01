@@ -6,20 +6,26 @@ priv fn registered_parent(root: str, key: str, tuple: bool = false) -> (Resource
     let model = "app/data/$key.blood"
     let invalid = plan_problem(model, "Generate the parent model and its registered single id migration first")
     let paths: Vec<str> = ["database/migrations.blood", model.clone()]
-    for kind in ["resource", "scaffold", "model", "migration"] { paths.push(".vamp/generators/$kind-$key.json") }
+    let owners: Vec<str> = ["resource", "scaffold", "feature", "model", "migration"]
+    for kind in owners { paths.push(".vamp/generators/$kind-$key.json") }
     let state = snapshot(root, paths)?
     let registry = original(state, "database/migrations.blood")? ?? fail invalid
     let _ = migration_number(state.migrations, registry, .None)?
     let source = original(state, model)? ?? fail invalid
     let found: Option<ResourceSpec> = .None
+    let has_model = false
     let version: Option<u64> = .None
-    for kind in ["resource", "scaffold", "model", "migration"] {
+    for kind in owners {
         let path = ".vamp/generators/$kind-$key.json"
         let saved = original(state, path)? ?? continue
         let prior = std.json.decode<Receipt>(saved) ?? fail invalid
-        if prior.version != 1 || prior.generator != "generate $kind" { fail invalid }
-        let candidate = existing_spec(prior, path)?
+        let candidate = checked_model_spec(prior, path)?
         if candidate.names.singular != key { fail invalid }
+        // Only a standalone migration may accompany an existing model receipt.
+        if kind != "migration" {
+            if has_model { fail plan_problem(path, "Multiple generators claim the same model") }
+            has_model = true
+        }
         if prior.migration is .Some(number) {
             if version is .Some(_) { fail invalid }
             version = .Some(number)

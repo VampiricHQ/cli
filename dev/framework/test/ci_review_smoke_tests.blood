@@ -1,0 +1,92 @@
+namespace vamp_test
+
+// A dependency-free directory exporter makes the byte boundary and rendering
+// deterministic and exercises CI without downloading a generator template.
+priv fn ci_review_site(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in ["config", "app/data", "database"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+    std.sys.write_text("$root/package.blood", r#"Package {
+    name: "garden"
+    entry: "garden.main"
+    toolchain: "0.0.24"
+    caps: [.Fs, .Env]
+}
+"#)?
+    std.sys.write_text("$root/package.lock", "Lock { deps: [] }\n")?
+    std.sys.write_text("$root/main.blood", r#"namespace garden
+pub fn main() -> u8 { 0 }
+test "can run the app" { assert main() == 0 }
+"#)?
+    std.sys.write_text("$root/config/static.blood", r#"namespace garden.site
+// vamp:static directory
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    std.sys.write_text("${args[0]}/theme.css", "main{}")?
+    std.sys.write_text("${args[0]}/index.html", "<html lang=en><head><meta name=viewport content='width=device-width'></head><body><main><h1>Garden</h1></main></body></html>")?
+    0
+}
+"#)?
+    for path in ["app/data/post.blood", "database/migrations.blood"] {
+        std.sys.write_text("$root/$path", "namespace garden\n")?
+    }
+}
+
+@timeout(ms: 1_800_000)
+test "CI review compares a real checkout and enforces the measured static budget after frozen tests" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("garden")?
+        ci_review_site(root)?
+        fixture_git(root, ["init", "-q"])?
+        fixture_git(root, ["add", "."])?
+        fixture_git(root, ["commit", "-qm", "initial site"])?
+        let lock = std.sys.Fs.read("$root/package.lock")?
+        let missing = app_invoke(cli, root, ["ci", "--review", "--base", "no-such-revision", "--json"])?
+        assert missing.status == .Code(1) && missing.stdout.contains("VAMP_DIFF")
+        for path in ["app/data/post.blood", "database/migrations.blood"] {
+            let before = std.sys.Fs.read_text("$root/$path")?
+            std.sys.write_text("$root/$path", "$before\n// reviewed\n")?
+        }
+        fixture_git(root, ["add", "app/data/post.blood"])?
+        let run = app_invoke(cli, root, ["ci", "--review", "--base", "HEAD", "--asset-budget", "1", "--json"])?
+        std.r#test.assert_eq(run.stdout, run.status, .Code(1))
+        let failed = std.json.decode<CliResponse>(run.stdout)?
+        assert !failed.ok && failed.command == "ci" && failed.errors.len() == 1
+        assert failed.errors[0].get("code")? == .Str("VAMP_ASSET_BUDGET")
+        assert failed.next.contains("vamp ci --review --base HEAD --asset-budget 1 --json")
+        let ci = failed.data.get("ci")?
+        assert ci.get("stopped_at")? == .Str("review")
+        assert std.json.encode(ci.get("steps")?) == r#"["doctor","check","lint","test","build"]"#
+        let review = ci.get("review")?
+        assert review.get("browser")? == .Str("not requested")
+        assert review.get("api")?.len() == 1 && review.get("migrations")?.len() == 1
+        assert review.get("assets")?.get("directory")? == .Str("dist")
+        let limit = std.json.encode(review.get("assets")?.get("bytes")?)
+        assert limit == "6"
+        let retry = app_invoke(cli, root, ["ci", "--review", "--asset-budget", limit, "--json"])?
+        std.r#test.assert_eq(retry.stdout, retry.status, .Code(0))
+        let passed = std.json.decode<CliResponse>(retry.stdout)?
+        assert passed.ok && passed.errors.is_empty()
+        assert passed.data.get("ci")?.get("review")?.get("accessibility")?.get("pages")?.len() == 0
+        let exporter = "$root/config/static.blood"
+        let source = std.sys.Fs.read_text(exporter)?
+        std.sys.write_text(exporter, source.replace("</main>", "<img src=cover.png></main>"))?
+        let broken = app_invoke(cli, root, ["ci", "--review", "--json"])?
+        std.r#test.assert_eq(broken.stdout, broken.status, .Code(1))
+        let inaccessible = std.json.decode<CliResponse>(broken.stdout)?
+        assert inaccessible.errors[0].get("code")? == .Str("VAMP_ACCESSIBILITY")
+        assert inaccessible.next.contains("vamp seo audit --json")
+        assert broken.stdout.contains("a11y.img-alt") && !broken.stdout.contains("cover.png")
+        assert std.sys.Fs.read("$root/package.lock")? == lock
+        std.sys.Fs.remove("$root/package.lock")?
+        let stopped = app_invoke(cli, root, ["ci", "--review", "--system", "--json"])?
+        assert stopped.status == .Code(1)
+        let refused = std.json.decode<CliResponse>(stopped.stdout)?
+        assert refused.data.get("ci")?.get("stopped_at")? == .Str("doctor")
+        assert refused.data.get("ci")?.get("review")?.get("browser")? == .Str("not run")
+        assert refused.next.contains("vamp doctor --json")
+    }
+}

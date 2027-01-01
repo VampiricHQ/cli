@@ -1,0 +1,45 @@
+namespace vamp_test
+
+@timeout(ms: 180_000)
+test "lint fix preview uses the real project pin and leaves source, manifest and lock untouched" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("project")?
+        std.sys.Fs.create_dir(root)?
+        let manifest = "Package { name: \"garden\", version: \"0.1.0\", toolchain: \"0.0.24\" }\n"
+        let lock = "Lock {\n  deps: []\n}\n"
+        let code = "namespace garden\npub fn number(n: u64) -> u64 { n.clone() }\n"
+        std.sys.write_text("$root/package.blood", manifest)?
+        std.sys.write_text("$root/package.lock", lock)?
+        let path = "$root/lib.blood"
+        std.sys.write_text(path, code)?
+        let before = std.sys.Fs.stat(path)?
+        let locked = std.sys.Fs.stat("$root/package.lock")?
+        let args = ["--json", "lint", "--fix", "--dry-run"]
+        let run = app_invoke(cli, root, args)?
+        std.r#test.assert_eq(run.stdout, run.status, .Code(0))
+        assert run.stderr.is_empty() && !run.stdout.contains("n.clone()")
+        let reply = std.json.decode<CliResponse>(run.stdout)?
+        assert reply.ok && reply.command == "lint" && reply.data.get("count")?.as_u64() == .Some(1)
+        assert reply.data.get("changes")?.at(0)?.get("path")? == .Str("lib.blood")
+        assert run.stdout.contains("redundant_self_copy") && run.stdout.contains("0.0.24")
+        assert app_invoke(cli, root, args)?.stdout == run.stdout
+        for option in ["--fix", "--dry-run"] {
+            let bad = app_invoke(cli, root, ["lint", option.clone(), "--json"])?
+            assert bad.status == .Code(2) && std.json.decode<CliResponse>(bad.stdout)?.errors[0].get("code")? == .Str("VAMP_LINT_PREVIEW")
+        }
+        assert std.sys.Fs.stat(path)? == before && std.sys.Fs.read_text(path)? == code
+        let mixed = "${code}pub fn value() -> u64 { let hidden_name = 3u64\n    1u64\n}\n"
+        std.sys.write_text(path, mixed)?
+        let pending = app_invoke(cli, root, args)?
+        std.r#test.assert_eq(pending.stdout, pending.status, .Code(1))
+        let blocked = std.json.decode<CliResponse>(pending.stdout)?
+        assert !blocked.ok && !pending.stdout.contains("hidden_name")
+        assert blocked.data.get("count")?.as_u64() == .Some(1) && blocked.data.get("failed")?.as_u64() == .Some(1)
+        assert std.sys.Fs.read_text(path)? == mixed && std.sys.Fs.read_text("$root/package.blood")? == manifest
+        assert std.sys.Fs.stat("$root/package.lock")? == locked && std.sys.Fs.read_text("$root/package.lock")? == lock
+    }
+}

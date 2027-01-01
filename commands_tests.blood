@@ -117,8 +117,12 @@ priv fn immediate(words: Vec<str>) -> Reply {
 }
 
 test "native Blood commands preserve program arguments and compiler flags" {
-    let .NativeBlood(run) = dispatch(["run", "a b.blood", "--", "--json", "--help"]).action else { fail std.NotFound {} }
+    let .NativeBlood(run) = dispatch(["blood", "run", "a b.blood", "--", "--json", "--help"]).action else { fail std.NotFound {} }
     assert run == ["run", "a b.blood", "--", "--json", "--help"]
+    assert dispatch(["run", "a b.blood", "--", "--json", "--help"]).action is .Run(req) && req.args == ["--json", "--help"]
+    assert dispatch(["pkg", "info"]).action is .PkgReview
+    assert dispatch(["pkg", "fetch"]).action is .NativeBlood(args) && args == ["pkg", "fetch"]
+    assert dispatch(["blood", "pkg", "info"]).action is .NativeBlood(args) && args == ["pkg", "info"]
     let .NativeBlood(tests) = dispatch(["blood", "test", "--engine", "native", "--json"]).action else { fail std.NotFound {} }
     assert tests == ["--json", "test", "--engine", "native"]
     assert dispatch(["test"]).action is .Tool

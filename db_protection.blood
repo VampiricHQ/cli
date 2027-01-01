@@ -1,0 +1,460 @@
+namespace vamp
+
+priv fn db_protection_commands() -> Vec<Command> {
+    let commands = Vec.new<Command>()
+    let examples = Vec.new<str>()
+    for (verb, fields, sample, description) in [
+        ("plan", "FILE ARCHIVE STATUS_JSON STATE", "protection.json history receipts/status.json state",
+            "Review a history export policy, its recorded coverage and possible expirations."),
+        ("apply", "FILE ARCHIVE STATUS_JSON STATE APPROVAL", "protection.json history receipts/status.json state APPROVAL",
+            "Activate the reviewed policy and make the first export due."),
+        ("tick", "STATE", "state", "Run one scheduler check and verify any due recovery window."),
+        ("status", "STATE", "state", "Show the next run, missed intervals and retained recovery windows."),
+        ("timeline", "STATE UTC_NS|latest", "state latest",
+            "Verify retained windows, check the time target and select a recovery point without changing the schedule."),
+        ("branch-plan", "STATE BRANCH UTC_NS", "state draft 1798783500000000000",
+            "Review the local originals needed at an exact branch time using protection_branch=1."),
+        ("branch-hold", "STATE BRANCH UTC_NS APPROVAL", "state draft 1798783500000000000 APPROVAL",
+            "Hold the reviewed local object versions for this branch until explicit release."),
+        ("branch-list", "STATE", "state", "List active local branch holds for one protection schedule."),
+        ("branch-release-plan", "STATE BRANCH", "state draft",
+            "Review a hold before releasing the branch's local originals."),
+        ("branch-release", "STATE BRANCH APPROVAL", "state draft APPROVAL",
+            "Release the reviewed hold after branch use ends or its originals are copied to independent storage."),
+        ("original-plan", "STATE JOURNAL PROJECT UPLOAD", "state app.hcx 8 12",
+            "Review one retired original and its encrypted recovery coverage with the writer closed."),
+        ("original-preview", "STATE JOURNAL PROJECT UPLOAD", "state app.hcx 8 12",
+            "Preview one retired original in Studio without an approval using protection_original_preview=1."),
+        ("original-space", "STATE JOURNAL PROJECT UPLOAD", "state app.hcx 8 12",
+            "Measure allocated bytes for one retired original without collecting it using protection_space=1."),
+        ("original-collect", "STATE JOURNAL PROJECT UPLOAD APPROVAL", "state app.hcx 8 12 APPROVAL",
+            "Remove the reviewed retired payload offline with its exact approval."),
+        ("original-group-plan", "GROUP_FILE JOURNAL PROJECT UPLOAD", "group.json app.hcx 8 12",
+            "Review a retired original across all schedules with a trusted operator reporting protection_original_group=1."),
+        ("original-group-preview", "GROUP_FILE JOURNAL PROJECT UPLOAD", "group.json app.hcx 8 12",
+            "Preview every protecting schedule in Studio without an approval using protection_original_preview=1."),
+        ("original-group-space", "GROUP_FILE JOURNAL PROJECT UPLOAD", "group.json app.hcx 8 12",
+            "Measure one retired payload after verifying all protecting schedules using protection_space=1."),
+        ("original-group-collect", "GROUP_FILE JOURNAL PROJECT UPLOAD APPROVAL", "group.json app.hcx 8 12 APPROVAL",
+            "Collect one original offline with the exact group approval using protection_original_group=1."),
+        ("schedule-plan", "GROUP_FILE JOURNAL STATE", "group.json app.hcx daily/state",
+            "Review a cancelled schedule and its successor with a trusted operator reporting protection_schedule=1."),
+        ("schedule-retire", "GROUP_FILE JOURNAL STATE APPROVAL", "group.json app.hcx daily/state APPROVAL",
+            "Permanently withdraw the reviewed schedule from shared original coverage and retain its backups."),
+        ("replicate", "STATE DESTINATION RECEIPTS", "state secondary replica-receipts",
+            "Copy retained encrypted files to a second destination and verify a portable recovery set."),
+        ("replica-init", "STATE DESTINATION RECEIPTS", "state secondary replica-receipts",
+            "Register empty replica and receipt directories before the first transfer."),
+        ("replica-list", "STATE DESTINATION RECEIPTS", "state secondary replica-receipts",
+            "List the recovery generations in a managed replica."),
+        ("replica-preview", "STATE DESTINATION RECEIPTS GENERATION", "state secondary replica-receipts GENERATION",
+            "Compare an older replica generation with its replacement without issuing an approval."),
+        ("replica-space", "STATE DESTINATION RECEIPTS GENERATION", "state secondary replica-receipts GENERATION",
+            "Measure allocated bytes for removable and shared replica files using protection_space=1."),
+        ("replica-plan", "STATE DESTINATION RECEIPTS GENERATION", "state secondary replica-receipts GENERATION",
+            "Review the files affected by retiring an older replica generation."),
+        ("replica-expire", "STATE DESTINATION RECEIPTS GENERATION APPROVAL", "state secondary replica-receipts GENERATION APPROVAL",
+            "Retire one older generation with its exact approval and keep shared files."),
+        ("drill", "STATE LAG_SECONDS RESTORE_SECONDS", "state 3600 600",
+            "Rehearse the latest retained recovery window and report recorded lag and restore time against goals."),
+        ("cancel", "STATE", "state", "Stop future exports while retaining verified copies."),
+        ("cleanup", "STATE ID", "state ID",
+            "Finish interrupted expiry using the latest retained ID from status. Keep the schedule unchanged."),
+    ] {
+        let name = "db protection $verb"
+        let example = "vamp $name $sample"
+        examples.push(example.clone())
+        commands.push(Command { handler: .DbProtection, info: CommandInfo {
+            path: name.clone(), usage: "vamp $name $fields", arguments: fields.split(" "),
+            description: description.clone(), examples: [example],
+            mutating: verb != "plan" && !verb.ends_with("-plan") && verb != "status" && verb != "timeline" &&
+                verb != "replica-list" && verb != "branch-list" && !verb.ends_with("-preview") && !verb.ends_with("-space"),
+        } })
+    }
+    commands.push(Command { handler: .DbProtection, info: CommandInfo {
+        path: "db protection", usage: "vamp db protection COMMAND", arguments: ["COMMAND"], examples,
+        description: "Manage periodic encrypted journal exports with a trusted VAMP_HC_MAINTAIN operator.",
+    } })
+    commands
+}
+
+priv fn protection_seconds(value: str) -> bool {
+    let n = std.num.parse_u64(value) ?? return false
+    hc_schema.drill_goal(n) && "$n" == value
+}
+
+priv fn protection_time(value: str) -> bool {
+    if value == "latest" { return true }
+    let ns = std.num.parse_i64(value) ?? return false
+    ns >= 0 && "$ns" == value
+}
+
+priv fn parse_db_protection(info: CommandInfo, args: Vec<str>) -> Action {
+    let verb = info.path.strip_prefix("db protection ") ?? ""
+    if info.path == "db protection" || args.len() != info.arguments.len() ||
+        (info.path == "db protection cleanup" && !cleanup_approval(args[1])) ||
+        (info.path == "db protection timeline" && !protection_time(args[1])) ||
+        (verb.starts_with("branch-") && !branch_arguments(verb,args)) ||
+        (verb == "schedule-retire" && !protection_digest(args[3])) ||
+        (verb.starts_with("original-") && (!original_number(args[2]) || !original_number(args[3]))) ||
+        ((verb == "original-collect" || verb == "original-group-collect") && !protection_digest(args[4])) ||
+        ((verb == "replicate" || verb.starts_with("replica-")) && !history_alias(args[1])) ||
+        ((verb == "replica-preview" || verb == "replica-space" || verb == "replica-plan" || verb == "replica-expire") &&
+            !protection_digest(args[3])) ||
+        (verb == "replica-expire" && !protection_digest(args[4])) ||
+        (info.path == "db protection drill" && (!protection_seconds(args[1]) || !protection_seconds(args[2]))) ||
+        args.any(|arg: str| arg.trim().is_empty() || arg.starts_with("-") || arg.contains("\0")) {
+        return .Print(usage_error(info.path, code: "VAMP_PROTECTION_ARGUMENTS",
+            message: "Use ${info.usage}.", next: "vamp help ${info.path}"))
+    }
+    let argv: Vec<str> = ["protection", verb]
+    for arg in args { argv.push(arg.clone()) }
+    .DbProtection(info.path.clone(), argv)
+}
+
+// Only validate the operator's public response shape. It owns parsing the
+// input file, selecting a complete publication, approvals and expiration.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ProtectionPolicy {
+    version: i64
+    destination: str
+    keyRef: str
+    intervalSeconds: i64
+    retainCopies: u64
+    @std.Json(omit_empty) retainSeconds: Option<i64> = .None
+    @std.Json(omit_empty) followWindows: Option<u64> = .None
+    @std.Json(omit_empty) originals: str = ""
+    @std.Json(omit_empty) replicaDestination: str = ""
+    @std.Json(omit_empty) replicaReceipts: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ProtectionReview {
+    status: str
+    policy: ProtectionPolicy
+    projects: Vec<i64> = []
+    database: str
+    lineage: str
+    @std.Json(omit_empty) previous_lineage: str = ""
+    @std.Json(omit_empty) current_window: Option<u64> = .None
+    @std.Json(omit_empty) archive_parent_id: str = ""
+    @std.Json(omit_empty) status_parent_id: str = ""
+    @std.Json(omit_empty) expiry_scope: str = ""
+    @std.Json(omit_empty) replica_vault_id: str = ""
+    @std.Json(omit_empty) replica_receipts_id: str = ""
+    sequence: u64
+    destination_id: str
+    @std.Json(omit_empty) originals_id: str = ""
+    archive_bytes: u64
+    oldest_ns: i64
+    newest_ns: i64
+    expires_after_export: Vec<str>
+    @std.Json(omit_empty) expires_bytes: Option<u64> = .None
+    approval: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ProtectionStatus {
+    status: str
+    policy: ProtectionPolicy
+    @std.Json(omit_empty) current_window: Option<u64> = .None
+    projects: Vec<i64> = []
+    next_run: i64
+    missed: i64
+    overdue: bool
+    last_attempt: i64
+    last_result: str
+    last_verified: i64
+    duration_ms: u64
+    pending: str
+    last_unclaimed: str
+    copies: Vec<HistoryExport>
+    retiring: Vec<str>
+    @std.Json(omit_empty) last_replica: str = ""
+    @std.Json(omit_empty) replica_pending: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ProtectionTick {
+    status: str
+    id: str
+    sequence: u64
+    @std.Json(omit_empty) checks: Vec<str> = []
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ProtectionTimeline {
+    id: str
+    plan: HistoryWindow
+    originals: bool
+    windows: u64
+    copies: u64
+    oldest_ns: i64
+    through_ns: i64
+    retained_seconds: i64
+    target_met: bool
+    bytes: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ProtectionReplica {
+    status: str
+    generation: str
+    destination: str
+    uploaded: u64
+    reused: u64
+    uploaded_bytes: u64
+    timeline: ProtectionTimeline
+}
+
+priv fn retention_seconds(seconds: i64) -> bool { seconds >= 60 && seconds <= 31_536_000 }
+
+priv fn protection_policy_valid(policy: ProtectionPolicy, current: Option<u64>, report: std.json.Value) -> bool {
+    let fields = report.get("policy") ?? return false
+    if (try fields.get("replicaDestination")) is .Ok || (try fields.get("replicaReceipts")) is .Ok {
+        if !history_alias(policy.replicaDestination) || !history_alias(policy.replicaReceipts) ||
+            policy.replicaDestination == policy.destination { return false }
+    }
+    if policy.retainSeconds is .Some(seconds) && !retention_seconds(seconds) { return false }
+    if policy.followWindows is .Some(limit) {
+        let window = current ?? return false
+        return policy.retainSeconds is .Some && limit >= 2 && limit <= 64 && window >= 1 && window <= limit
+    }
+    current is .None
+}
+
+priv fn protection_digest(id: str) -> bool {
+    id.len() == 64 && std.enc.is_lower_hex(id)
+}
+
+// Bind the report to this request, including the exact UTC nanoseconds.
+// The operator owns archive authentication and recovery-point selection.
+priv fn timeline_result(requested: str, report: ProtectionTimeline) -> bool {
+    let plan = report.plan
+    if report.id.len() != 32 || !std.enc.is_lower_hex(report.id) || report.bytes == 0 ||
+        !protection_digest(plan.database) || !protection_digest(plan.lineage) ||
+        report.windows < 1 || report.windows > report.copies || report.copies > 64 ||
+        report.oldest_ns < 0 || report.oldest_ns > plan.oldest_ns || plan.oldest_ns > plan.selected_ns ||
+        plan.selected_ns > plan.target_ns || plan.target_ns > plan.newest_ns || plan.newest_ns > report.through_ns {
+        return false
+    }
+    let seconds = report.retained_seconds
+    if seconds != 0 && !retention_seconds(seconds) { return false }
+    let met = seconds != 0 && report.through_ns - report.oldest_ns >= seconds * 1_000_000_000
+    if report.target_met != met { return false }
+    if requested == "latest" { return plan.target_ns == report.through_ns }
+    "${plan.target_ns}" == requested
+}
+
+priv fn replica_result(destination: str, raw: str) -> bool {
+    let report = std.json.decode<ProtectionReplica>(raw) ?? return false
+    if report.status != "verified" || !protection_digest(report.generation) ||
+        report.destination != destination || !history_alias(destination) ||
+        !timeline_result("latest", report.timeline) || report.uploaded_bytes > report.timeline.bytes { return false }
+    let files = if report.timeline.originals { report.timeline.copies * 2 } else { report.timeline.copies }
+    // Bound the counts before subtraction, even for a malformed operator response.
+    report.uploaded <= files && report.reused == files - report.uploaded &&
+        (report.uploaded == 0) == (report.uploaded_bytes == 0) && std.json.encode(report) == raw
+}
+
+priv fn protection_result(args: [str], value: std.json.Value) -> bool {
+    let verb = args[1]
+    if verb == "cleanup" { return args.len() == 4 && cleanup_result(args[3], value) }
+    let raw = std.json.encode(value)
+    if verb.ends_with("-space") { return space_result(args, raw) }
+    if verb == "schedule-plan" || verb == "schedule-retire" { return schedule_result(args, raw) }
+    if verb.starts_with("branch-") { return branch_result(args,raw) }
+    if verb.starts_with("original-") { return original_result(args, raw) }
+    if verb == "replicate" { return args.len() == 5 && replica_result(args[3], raw) }
+    if verb.starts_with("replica-") { return replica_retention_result(args, raw) }
+    if verb == "timeline" {
+        let report = std.json.decode<ProtectionTimeline>(raw) ?? return false
+        return args.len() == 4 && timeline_result(args[3], report)
+    }
+    if verb == "drill" {
+        let report = hc_schema.parse_recovery_report(raw) ?? return false
+        return args.len() == 5 && "${report.lag_goal_seconds}" == args[3] && "${report.restore_goal_seconds}" == args[4]
+    }
+    if verb == "plan" || verb == "apply" {
+        let plan = std.json.decode<ProtectionReview>(raw) ?? return false
+        if !protection_policy_valid(plan.policy, plan.current_window, value) || !protection_digest(plan.approval) {
+            return false
+        }
+        if plan.policy.replicaDestination.is_empty() {
+            if (try value.get("replica_vault_id")) is .Ok || (try value.get("replica_receipts_id")) is .Ok { return false }
+        } else if !protection_digest(plan.replica_vault_id) || !protection_digest(plan.replica_receipts_id) { return false }
+        if (try value.get("previous_lineage")) is .Ok && !protection_digest(plan.previous_lineage) { return false }
+        if plan.policy.followWindows is .Some {
+            if plan.expiry_scope != "current_window_only" || !protection_digest(plan.archive_parent_id) ||
+                !protection_digest(plan.status_parent_id) { return false }
+        } else if (try value.get("expiry_scope")) is .Ok ||
+            !plan.archive_parent_id.is_empty() || !plan.status_parent_id.is_empty() { return false }
+        if verb == "plan" { return plan.status == "review" }
+        return plan.status == "applied" && plan.approval == args[6]
+    }
+    if verb == "tick" {
+        let tick = std.json.decode<ProtectionTick>(raw) ?? return false
+        if tick.status == "verified" || tick.status == "rechecked" {
+            return tick.id.len() == 32 && std.enc.is_lower_hex(tick.id) && tick.checks.contains("sql_reopen")
+        }
+        return tick.id.is_empty() && (tick.status == "not_due" || tick.status == "cancelled" ||
+            tick.status == "retired" || tick.status == "cleanup_complete")
+    }
+    let state = std.json.decode<ProtectionStatus>(raw) ?? return false
+    if !protection_policy_valid(state.policy, state.current_window, value) { return false }
+    let configured = !state.policy.replicaDestination.is_empty()
+    if (try value.get("last_replica")) is .Ok && (!configured || !protection_digest(state.last_replica)) { return false }
+    if (try value.get("replica_pending")) is .Ok && (!configured || state.replica_pending != .Some(true)) { return false }
+    state.status == "cancelled" || state.status == "retired" || (verb == "status" && state.status == "active")
+}
+
+priv fn protection_command(program: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    match args[1] {
+        "plan" | "apply" | "tick" | "original-plan" | "original-preview" | "original-collect" |
+        "original-space" | "original-group-space" |
+        "original-group-plan" | "original-group-preview" | "original-group-collect" | "schedule-plan" | "schedule-retire" =>
+            db_backup_process(program, args, BackupAliases { originals: true, receipts: true }),
+        "branch-release-plan" | "branch-release" => branch_release_process(program,args),
+        "branch-plan" | "branch-hold" | "replicate" | "replica-init" | "replica-list" | "replica-preview" |
+        "replica-plan" | "replica-expire" | "replica-space" =>
+            db_backup_process(program, args, BackupAliases { originals: true }),
+        "cleanup" => db_backup_process(program, args, BackupAliases { receipts: true }),
+        "drill" | "timeline" => db_backup_process(program, args),
+        _ => maintenance_invocation(program, args),
+    }
+}
+
+priv fn protection_probe(verb: str) -> (str, str, u64) {
+    match verb {
+        "original-space" | "original-group-space" | "replica-space" =>
+            ("--space-version", "protection_space=1", SPACE_REPORT_BYTES + 1),
+        "schedule-plan" | "schedule-retire" =>
+            ("--schedule-version", "protection_schedule=1", SCHEDULE_REPORT_BYTES + 1),
+        "branch-plan" | "branch-hold" | "branch-list" | "branch-release-plan" | "branch-release" =>
+            ("--branch-version", "protection_branch=1", BRANCH_REPORT_BYTES + 1),
+        "original-preview" | "original-group-preview" =>
+            ("--original-preview-version", "protection_original_preview=1", ORIGINAL_GROUP_BYTES + 1),
+        "original-group-plan" | "original-group-collect" =>
+            ("--original-group-version", "protection_original_group=1", ORIGINAL_GROUP_BYTES + 1),
+        "original-plan" | "original-collect" => ("--original-retention-version", "protection_original_retention=1", 4096u64),
+        "replica-init" | "replica-list" | "replica-preview" | "replica-plan" | "replica-expire" =>
+            ("--replica-retention-version", "protection_replica_retention=1", 131_072u64),
+        "replicate" => ("--replica-version", "protection_replica=1", 4096u64),
+        "timeline" => ("--timeline-version", "protection_timeline=1", 4096u64),
+        "drill" => ("--drill-version", "protection_drill=1", 4097u64),
+        "cleanup" => ("--cleanup-version", "protection_cleanup=1", 4096u64),
+        _ => ("--version", "protection=1", 4_194_304u64),
+    }
+}
+
+priv fn run_db_protection(name: str, args: Vec<str>) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let missing = Diagnostic { code: "VAMP_PROTECTION_TOOL",
+        message: "Set VAMP_HC_MAINTAIN to the absolute path of a trusted hc_maintain executable." }
+    let program = hc_maintain_program() ?? return failure(name, missing)
+    let (probe, capability, limit) = protection_probe(args[1])
+    if !maintenance_version(program, ["protection", probe], "hemocortex 0.0.1 $capability\n") {
+        return failure(name, Diagnostic { code: "VAMP_PROTECTION_INCOMPATIBLE",
+            message: "Select a compatible hc_maintain build that reports $capability." })
+    }
+    let cmd = protection_command(program, args)
+    cmd.timeout_ns = 0
+    let result = std.sys.run_bytes(cmd, limit) ?? return failure(name, missing)
+    protection_output(name, args, result)
+}
+
+priv fn protection_output(name: str, args: [str], result: std.sys.BytesOutput) -> Reply {
+    let bad = Diagnostic { code: "VAMP_PROTECTION_REPORT",
+        message: "No complete protection result. Check the policy status before retrying." }
+    if result.spawn is .Some || result.truncated || result.timed_out { return failure(name, bad) }
+    let .Code(code) = result.status else { return failure(name, bad) }
+    if code == 2 {
+        if args[1] == "schedule-plan" || args[1] == "schedule-retire" {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Close the writer. Check the full group, cancelled state and live replacement coverage before retirement.",
+                next: "vamp help $name")
+        }
+        if args[1].starts_with("branch-") {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Check the schedule, branch name and held originals. Review the exact operation before applying it.",
+                next: "vamp help $name")
+        }
+        if args[1] == "original-preview" || args[1] == "original-group-preview" ||
+            args[1] == "original-space" || args[1] == "original-group-space" {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Close the writer and check the project, upload and every protecting schedule before previewing.",
+                next: "vamp help $name")
+        }
+        if args[1].starts_with("original-group-") {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Close the writer. Check the private group file, every schedule and the exact group approval.",
+                next: "vamp help $name")
+        }
+        if args[1] == "original-plan" || args[1] == "original-collect" {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Check the project and upload, close the writer and review both recovery windows before collection.",
+                next: "vamp help $name")
+        }
+        if args[1] == "replica-init" {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Apply the protection policy first and provide two empty private directories for the replica.",
+                next: "vamp help $name")
+        }
+        if args[1] == "replica-space" {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Check the managed destination and receipts and choose an older generation to measure.",
+                next: "vamp help $name")
+        }
+        if args[1].starts_with("replica-") {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Check the managed destination and receipts. Retire only an older generation with its exact approval.",
+                next: "vamp help $name")
+        }
+        if args[1] == "replicate" {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Check the primary state, a distinct destination alias and a separate private receipts directory.",
+                next: "vamp help $name")
+        }
+        if args[1] == "timeline" {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Check the retained windows, destination and key aliases, and requested UTC time.",
+                next: "vamp help $name")
+        }
+        if args[1] == "cleanup" {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Review protection status and supply the latest retained copy ID.",
+                next: "vamp db protection status STATE")
+        }
+        return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+            message: "Check policy inputs, aliases and history continuity. Review a fresh plan before applying changes.",
+            next: "vamp help $name")
+    }
+    if code != 0 {
+        if args[1] == "schedule-plan" || args[1] == "schedule-retire" {
+            return failure(name, Diagnostic { code: "VAMP_PROTECTION_FAILED",
+                message: "Check branch holds, the closed journal, storage aliases and verified replacement copies before retrying." })
+        }
+        if args[1].starts_with("branch-") {
+            return failure(name, Diagnostic { code: "VAMP_PROTECTION_FAILED",
+                message: "Check the schedule state, local originals and required storage aliases before retrying." })
+        }
+        if args[1].starts_with("original-") {
+            return failure(name, Diagnostic { code: "VAMP_PROTECTION_FAILED",
+                message: "Check the journal, original store, required backup copies and keys before retrying." })
+        }
+        if args[1] == "replicate" || args[1].starts_with("replica-") {
+            return failure(name, Diagnostic { code: "VAMP_PROTECTION_FAILED",
+                message: "Check both encrypted destinations, key aliases and receipt storage before retrying." })
+        }
+        return failure(name, Diagnostic { code: "VAMP_PROTECTION_FAILED",
+            message: "Check the policy status, trusted receipt, key and private storage. Preserve any incomplete exports." })
+    }
+    let value = maintenance_document(result.stdout) ?? return failure(name, bad)
+    if !protection_result(args, value) { return failure(name, bad) }
+    success(name, Data { protection: .Some(value) })
+}

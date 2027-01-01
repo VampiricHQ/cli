@@ -1,0 +1,17 @@
+namespace vamp
+
+/// Route-plan applications opt in by exporting their private deployment contract.
+/// The check runs before any compiler, package stage or promotion.
+priv fn check_deployment(root: str, profile: vamp_web.AdapterTarget) needs { std.sys.Fs }
+    fails { Diagnostic, std.sys.IoError } {
+    let path = "config/deployment.json"
+    if !inspect_path(root, path, false)? { return }
+    let text = manifest_text("$root/$path")?
+    let contract = std.json.decode<vamp_web.DeploymentContract>(text)
+        ?? fail Diagnostic { code: "VAMP_DEPLOYMENT", path: .Some(path.clone()),
+            message: "Expected a deployment contract from RoutePlan.deployment()." }
+    let issues = contract.issues(vamp_web.deployment_adapter(profile))
+    if !issues.is_empty() {
+        fail Diagnostic { code: "VAMP_DEPLOYMENT", path: .Some(path.clone()), message: std.text.join(issues, "\n") }
+    }
+}

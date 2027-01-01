@@ -1,0 +1,84 @@
+namespace vamp_test
+
+priv fn backup_call(base: std.sys.Command, args: [str], status: u8 = 0) -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let cmd = base.clone()
+    cmd.args = ["db", "backup", "--json"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("backup ${args[0]}", result.status, .Code(status))
+    assert result.stderr.is_empty() && result.stdout.lines().len() == 1
+    assert !result.stdout.contains("test-key.bin")
+    let reply = std.json.decode<CliResponse>(result.stdout)?
+    assert reply.v == 1 && reply.ok == (status == 0)
+    if status == 0 { reply.data.get("backup")? } else { reply.errors[0].clone() }
+}
+
+@timeout(ms: 180_000)
+test "backup plan, capture, drill and restore round trip a fictional Hemocortex journal through Vamp" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let exe = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let fixtures = std.sys.Env.var("VAMP_TEST_HC_FIXTURES")
+        if exe is .None || fixtures is .None {
+            std.r#test.skip("Set VAMP_TEST_HC_MAINTAIN and VAMP_TEST_HC_FIXTURES for the offline Hemocortex recovery exercise")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = std.sys.Fs.resolve(temp.path())?
+        let source = fixtures ?? fail std.NotFound {}
+        let wal = std.sys.Fs.read("$source/likes-v1.bin")?
+        let head = std.sys.Fs.read("$source/likes-v1-head.bin")?
+        std.sys.Fs.write("$root/example.hcx", wal)?
+        std.sys.Fs.write("$root/example.hcx.head", head)?
+        std.sys.Fs.create_dir_mode("$root/state", 448)?
+        std.sys.Fs.create_dir_mode("$root/backup store", 448)?
+        std.sys.Fs.write("$root/test-key.bin", std.sys.Random.bytes(32)?)?
+        let policy = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","dailyUTC":"02:00","retainDaily":2,"drill":"weekly"}"#
+        std.sys.write_text("$root/policy.json", policy)?
+        let cmd = std.sys.command(cli)
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=${exe ?? fail std.NotFound {}}", "HC_BACKUP_DEST_OFFSITE=$root/backup store",
+                         "HC_BACKUP_KEY_BACKUP_KEY=$root/test-key.bin"])
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 15_000_000_000
+        let plan = backup_call(cmd, ["plan", "policy.json", "example.hcx", "state"])?
+        assert plan.get("sequence")?.as_u64() == .Some(4)
+        assert std.sys.Fs.list("$root/state")?.is_empty() && std.sys.Fs.list("$root/backup store")?.is_empty()
+        let approval = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        let stale = backup_call(cmd, ["apply", "policy.json", "example.hcx", "state", "stale"], 2)?
+        assert stale.get("code")? == .Str("VAMP_BACKUP_STALE")
+        let _ = backup_call(cmd, ["apply", "policy.json", "example.hcx", "state", approval.clone()])?
+        let saved = backup_call(cmd, ["run", "state"])?
+        let id = saved.get("id")?.as_str() ?? fail std.NotFound {}
+        assert saved.get("sequence")?.as_u64() == .Some(4)
+        let state = backup_call(cmd, ["status", "state"])?
+        assert state.get("receipts")?.at(0)?.get("id")? == .Str(id.clone())
+        let drill = backup_call(cmd, ["drill", "state", id.clone()])?
+        assert drill.get("status")? == .Str("drilled")
+        let _ = backup_call(cmd, ["cancel", "state"])?
+        let tick = backup_call(cmd, ["tick", "state"])?
+        assert tick.get("status")? == .Str("cancelled")
+        let cancelled = backup_call(cmd, ["status", "state"])?
+        let latest = cancelled.get("receipts")?.at(0)?.get("id")?.as_str() ?? fail std.NotFound {}
+        let zero = std.text.repeat("0", 32)
+        let other = if latest == zero { std.text.repeat("1", 32) } else { zero.clone() }
+        let denied = backup_call(cmd, ["cleanup", "state", other], 2)?
+        assert denied.get("code")? == .Str("VAMP_BACKUP_STALE")
+        let cleanup = ["cleanup", "state", latest.clone()]
+        let completed = backup_call(cmd, cleanup)?
+        assert completed.get("status")? == .Str("cleanup_complete") && completed.get("id")? == .Str(id.clone())
+        assert completed.get("sequence")? == saved.get("sequence")?
+        assert backup_call(cmd, cleanup)? == completed
+        assert backup_call(cmd, ["status", "state"])? == cancelled
+        assert backup_call(cmd, ["tick", "state"])?.get("status")? == .Str("cancelled")
+        let restored = backup_call(cmd, ["restore", "state", id.clone(), "recovered"])?
+        assert restored.get("sequence")?.as_u64() == .Some(4)
+        let blocked = backup_call(cmd, ["restore", "state", id.clone(), "recovered"], 2)?
+        assert blocked.get("code")? == .Str("VAMP_BACKUP_USAGE")
+        for dir in ["example.hcx", "recovered/database.hcx"] {
+            assert std.sys.Fs.read("$root/$dir")? == wal
+            assert std.sys.Fs.read("$root/$dir.head")? == head
+        }
+    }
+}

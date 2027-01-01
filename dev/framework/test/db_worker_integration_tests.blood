@@ -1,0 +1,78 @@
+namespace vamp_test
+
+priv fn worker_activity_call(base: std.sys.Command, project: str, status: u8 = 0) -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let cmd = base.clone()
+    cmd.args = ["db", "worker", "activity", "fixture-private journal/backup", project.clone(), "publish", "1", "--json"]
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("worker activity $project", result.status, .Code(status))
+    assert result.stderr.is_empty() && result.stdout.lines().len() == 1
+    for fragment in ["fixture-private", "harbor_guide", "visitor_map", "Harbor guide", "Visitor map",
+        "event_id", "row_id", "payload", "story.hcx"] {
+        assert !result.stdout.contains(fragment)
+    }
+    let reply = std.json.decode<CliResponse>(result.stdout)?
+    assert reply.v == 1 && reply.ok == (status == 0)
+    if status == 0 { reply.data.get("worker")? } else { reply.errors[0].clone() }
+}
+
+@timeout(ms: 120_000)
+test "worker activity inspects a private backup without dispatching jobs or exposing events" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_WORKER_EXAMPLE")
+        if selected is .None || client is .None {
+            std.r#test.skip("Select the development worker operator and job activity example")
+        }
+        let helper = selected ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let seed = std.sys.command(client ?? fail std.NotFound {})
+        seed.cwd = root.clone()
+        seed.env = .Some([])
+        seed.timeout_ns = 15_000_000_000
+        seed.args = ["--job-activity", "fixture-private journal"]
+        assert std.sys.Process.run_status(seed)?.status == .Code(0)
+        let snapshot = "$root/fixture-private journal/backup"
+        let journal = std.sys.Fs.read("$snapshot/committed.wal")?
+        let checkpoint = std.sys.Fs.read("$snapshot/checkpoint.bin")?
+        let manifest = std.sys.Fs.read("$snapshot/manifest.json")?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 15_000_000_000
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", "HC_BACKUP_KEY_SECRET=fixture-private",
+            "HC_BACKUP_DEST_PRIVATE=fixture-private", "DATABASE_URL=fixture-private"])
+        cmd.args = ["db", "worker", "activity", "fixture-private journal/backup", "8", "publish", "1"]
+        let raw = std.sys.Process.run_status(cmd)?
+        assert raw.status == .Code(0) && raw.stderr.is_empty() && raw.stdout.lines().len() == 1
+        let report = std.json.Value.parse(raw.stdout)?
+        assert "${std.json.encode(report)}\n" == raw.stdout && !raw.stdout.contains("fixture-private")
+        let activity = worker_activity_call(cmd, "8")?
+        for value in [report, activity] {
+            assert value.get("project")?.as_u64() == .Some(8) && value.get("handler")? == .Str("publish")
+            assert value.get("handler_version")?.as_u64() == .Some(1) && value.get("generation")?.as_u64() == .Some(0)
+            assert value.get("total")?.as_u64() == .Some(2) && value.get("attempts")?.as_u64() == .Some(0)
+            assert value.get("pending")?.as_u64() == .Some(1) && value.get("scheduled")?.as_u64() == .Some(1)
+            let entries = value.get("entries")?
+            assert entries.at(0)?.get("phase")? == .Str("scheduled") && entries.at(0)?.get("seq")?.as_u64() == .Some(2)
+            assert entries.at(1)?.get("phase")? == .Str("pending") && entries.at(1)?.get("seq")?.as_u64() == .Some(1)
+        }
+        let empty = worker_activity_call(cmd, "9")?
+        assert empty.get("project")?.as_u64() == .Some(9) && empty.get("total")?.as_u64() == .Some(0)
+        assert worker_activity_call(cmd, "0", 2)?.get("code")? == .Str("VAMP_WORKER_ARGUMENTS")
+        assert std.sys.Fs.read("$snapshot/committed.wal")? == journal
+        assert std.sys.Fs.read("$snapshot/checkpoint.bin")? == checkpoint
+        assert std.sys.Fs.read("$snapshot/manifest.json")? == manifest
+        std.sys.write_text("$snapshot/manifest.json", "fixture-private")?
+        assert worker_activity_call(cmd, "8", 1)?.get("code")? == .Str("VAMP_WORKER_FAILED")
+        let error = std.sys.Process.run_status(cmd)?
+        assert error.status == .Code(1) && error.stdout.is_empty() && !error.stderr.contains("fixture-private")
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$cli"])
+        assert worker_activity_call(cmd, "8", 1)?.get("code")? == .Str("VAMP_WORKER_INCOMPATIBLE")
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=fixture-private"])
+        assert worker_activity_call(cmd, "8", 1)?.get("code")? == .Str("VAMP_WORKER_TOOL")
+    }
+}

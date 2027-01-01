@@ -56,6 +56,23 @@ test "Web dependencies or generated files keep full compatibility checks on the 
     }
 }
 
+test "setup and compiler commands accept a Web-dependent library without accepting a damaged app" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.ProjectVersion(false) } {
+        std.sys.Fs.make_dir_all("/repo/server/src")?
+        std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"server\"], toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/repo/server/package.blood", "Package {\n name: \"vamp_server\"\n deps: [Dep { name: \"vamp_web\" }]\n}")?
+        std.sys.write_text("/repo/package.lock", "Lock { deps: [] }")?
+        let plan = setup_plan("/repo/server/src", true)?
+        assert plan.root == "/repo" && plan.member == "server" && plan.package == "vamp_server"
+        assert plan.entry.is_empty() && plan.pin == "0.0.24"
+        assert tool_project("/repo/server/src")?.plain
+        std.sys.Fs.make_dir_all("/repo/server/config")?
+        std.sys.write_text("/repo/server/config/routes.blood", "")?
+        let broken: Option<SetupPlan> = try setup_plan("/repo/server/src", true)
+        assert broken is .None && project_refusal("/repo/server/src")? == "VAMP_MANIFEST"
+    }
+}
+
 test "plain libraries use the launcher when unpinned and refuse unsafe output or entry names" {
     provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.ProjectVersion(true) } {
         std.sys.Fs.make_dir_all("/lib")?

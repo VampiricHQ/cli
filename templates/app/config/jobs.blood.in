@@ -1,5 +1,13 @@
 namespace __APP__
 
+// Bind the authenticated operator to a stable audit ID after checking
+// this operation and queue. Never accept an actor ID from the command.
+priv layer AppQueueOperator: vamp_web.QueueOperator {
+    fn authorized(_queue: str, _operation: vamp_web.QueueAction) -> Option<i64> {
+        .None // No queue operator configured.
+    }
+}
+
 priv fn app_jobs() -> Vec<vamp_web.JobKind> {
     [
         // vamp:begin jobs
@@ -84,6 +92,7 @@ priv fn run_jobs(queue: str) -> vamp_web.JobReport
 
 priv fn dispatch_jobs(args: [str]) -> u8
     needs {
+        vamp_web.QueueOperator,
         // vamp:begin dispatch_needs
         // vamp:end dispatch_needs
         // vamp:hemocortex
@@ -113,6 +122,20 @@ priv fn dispatch_jobs(args: [str]) -> u8
                 }
             } else if operation == "list" {
                 if !app_jobs().is_empty() { result.jobs = vamp_server.list_jobs(queue)? }
+            } else if operation == "status" {
+                if app_jobs().is_empty() { return task_error(1, "prepare")? }
+                let stats = vamp_server.queue_stats(queue, job_now())?
+                std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(stats)}\n")?
+                return 0
+            } else if operation == "pause" || operation == "resume" || operation == "cancel" {
+                if app_jobs().is_empty() { return task_error(1, "prepare")? }
+                let changed = if operation == "pause" { vamp_server.pause_queue(queue, job_now())? }
+                    else if operation == "resume" { vamp_server.resume_queue(queue, job_now())? }
+                    else {
+                        let id = args[4].parse_i64() ?? return task_error(2, "usage")?
+                        vamp_server.cancel_job(id, job_now())?
+                    }
+                if !changed { return task_error(1, "queue_control")? }
             } else if operation == "retry" {
                 let id = args[4].parse_i64() ?? return task_error(2, "usage")?
                 if app_jobs().is_empty() || !vamp_server.retry_job(id, job_now())? { return task_error(1, "not_parked")? }

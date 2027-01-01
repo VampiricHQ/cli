@@ -59,13 +59,13 @@ priv fn studio_ready(mut child: std.sys.IoChild) -> StudioSession
     fail std.NotFound {}
 }
 
-priv fn studio_api(session: StudioSession, action: str, body: str) -> str
+priv fn studio_api(session: StudioSession, action: str, body: str, expected_status: u16 = 200) -> str
     needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
     let request = http.ClientRequest.post("${session.origin}/api/v1/$action").with_timeout(.{ total_ms: 3_000 })
         .with_text_body(body).with_header("Authorization", "Bearer ${session.key}")?
         .with_header("Content-Type", "application/json")?
     let response = http.Client.execute(request)?
-    std.r#test.assert_eq("Studio $action", response.status, 200)
+    std.r#test.assert_eq("Studio $action", response.status, expected_status)
     response.text()?
 }
 
@@ -235,8 +235,14 @@ test "Studio MCP keeps stdout reserved for JSON-RPC with a file or a running dat
     }
 }
 
+priv fn nightwire_stories(session: StudioSession) -> Vec<Vec<Option<str>>>
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader, std.json.Bad } {
+    let data = studio_api(session, "rows", r#"{"table":"stories","sort":"id"}"#)?
+    std.json.decode<StudioRows>(data)?.rows
+}
+
 @timeout(ms: 90_000)
-test "Nightwire renders a story edited in Studio before and after restarting both processes" {
+test "Nightwire creates a story and sees the Studio edit after a stale batch and a restart" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
@@ -256,6 +262,7 @@ test "Nightwire renders a story edited in Studio before and after restarting bot
         std.sys.write_text(temp.join("public/assets/vamp.css")?, "body {}")?
         let cookie = ""
         let title = "Studio after midnight"
+        let committed: Vec<Vec<Option<str>>> = []
         for first in [true, false] {
             let studio = studio_launch(cli, temp.path())?
             defer studio.abort()
@@ -271,21 +278,42 @@ test "Nightwire renders a story edited in Studio before and after restarting bot
                                                     own_group: true, reset_sigpipe: true })?
             defer app.abort()
             let port = ready_port(mut app)?
-            let home = http.ClientRequest.get("http://127.0.0.1:$port/").with_timeout(.{ total_ms: 3_000 })
+            let origin = "http://127.0.0.1:$port"
             if first {
-                // Nightwire seeds a new private board on the first visit.
-                let initial = http.Client.execute(home)?
+                let initial = http.Client.execute(http.ClientRequest.get("$origin/submit").with_timeout(.{ total_ms: 3_000 }))?
                 assert initial.status == 200
                 let header = initial.headers.get("Set-Cookie") ?? fail std.NotFound {}
                 cookie = header.split_once(";")?.before.clone()
-                let data = studio_api(session, "rows", r#"{"table":"stories","sort":"id"}"#)?
-                let rows = std.json.decode<StudioRows>(data)?.rows
-                assert rows.len() == 2 && rows[0][1] == .Some("7")
-                let original = std.json.encode(rows[0])
+                let markup = initial.text()?
+                let proof = markup.split_once("name=\"proof\" value=\"")?.after.split_once("\"")?.before
+                let create = http.ClientRequest.post("$origin/stories").with_timeout(.{ total_ms: 3_000 })
+                    .with_header("Cookie", cookie)?.with_header("Origin", origin)?
+                    .with_header("Content-Type", "application/x-www-form-urlencoded")?
+                    .with_text_body("proof=$proof&title=App+at+midnight&url=https%3A%2F%2Fexample.org%2Fnews")
+                let posted = http.Client.execute(create)?
+                assert posted.status == 303 && posted.headers.get("Location") == .Some("/stories/43")
+                let rows = nightwire_stories(session)?
+                assert rows.len() == 3 && rows[2][1] == .Some("43") && rows[2].contains(.Some("App at midnight"))
+                let original = std.json.encode(rows[2])
                 let batch = "{\"table\":\"stories\",\"changes\":[{\"op\":\"update\",\"original\":$original,\"values\":{\"title\":\"$title\"}}]}"
                 assert studio_api(session, "save", batch)? == "{\"saved\":1}"
+                committed = nightwire_stories(session)?
+                assert committed[0] == rows[0] && committed[1] == rows[1] && committed[2].contains(.Some(title.clone()))
+
+                // The second change uses the pre-save original. Its conflict
+                // must undo the preceding valid edit to a different story.
+                let other = std.json.encode(rows[0])
+                let stale = """
+                    {"table":"stories","changes":[
+                      {"op":"update","original":$other,"values":{"title":"Must roll back"}},
+                      {"op":"update","original":$original,"values":{"title":"Stale title"}}
+                    ]}
+                    """
+                let _ = studio_api(session, "save", stale, 409)?
             }
-            let page = http.Client.execute(home.with_header("Cookie", cookie)?)?
+            assert nightwire_stories(session)? == committed
+            let story = http.ClientRequest.get("$origin/stories/43").with_timeout(.{ total_ms: 3_000 })
+            let page = http.Client.execute(story.with_header("Cookie", cookie)?)?
             assert page.status == 200 && page.text()?.contains(title)
             stop(mut app)?
             stop(mut studio)?

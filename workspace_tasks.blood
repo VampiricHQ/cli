@@ -1,0 +1,238 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct WorkspaceTaskOptions {
+    @cli.Command(positional: true)
+    target: Option<str> = .None
+    dry_run: bool = false
+    parallel: Option<u64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ScriptDeclaration { name: str, script: str, depends: Vec<str> = [] }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ScriptFile { v: u8, tasks: Vec<ScriptDeclaration> }
+
+@derive(std.Json, Eq)
+priv struct WorkspaceTaskStep {
+    id: str
+    directory: str
+    script: str
+    depends: Vec<str> = []
+    batch: u64 = 0
+    status: str = "planned"
+}
+
+@derive(std.Json, Eq)
+priv struct WorkspaceTaskPlan {
+    v: u8 = 1
+    toolchain: str
+    parallel: u64
+    steps: Vec<WorkspaceTaskStep> = []
+}
+
+priv fn task_reference(name: str) -> bool {
+    let parts = name.split(":")
+    (parts.len() == 1 || parts.len() == 2) && workspace_name(parts[0]) &&
+        (parts.len() == 1 || workspace_name(parts[1]))
+}
+
+priv fn parse_workspace_tasks(args: Vec<str>) -> Action {
+    let usage = usage_error("tasks run", code: "VAMP_TASK_ARGUMENTS",
+        message: "Choose a task or member:task and a parallel limit of 1 or 2.", next: "vamp help tasks run")
+    let opts = cli.parse<WorkspaceTaskOptions>(args) ?? return .Print(usage)
+    if !task_reference(opts.target ?? "") || (opts.parallel is .Some(n) && (n < 1 || n > 2)) {
+        return .Print(usage)
+    }
+    .Runner(RunnerRequest { name: "tasks run", options: .{ environment: "development", database: .None }, workspace: .Some(opts) })
+}
+
+// Preserve Web's registered application tasks and its permission checks.
+priv fn plain_task_project(start: str) -> bool needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if find_root(start, "package.blood")? is .Some(root) {
+        return !web_package(root, pin_manifest(std.path.join(root, "package.blood"), false)?)?
+    }
+    find_root(start, "workspace.blood")? is .Some
+}
+
+priv fn task_script(root: str, script: str) -> str needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let invalid = Diagnostic { code: "VAMP_TASK_SCRIPT", message: "Choose a regular .blood script inside the declaring package." }
+    if script.len() > 512 || !script.ends_with(".blood") { fail invalid }
+    for part in script.split("/") { if !workspace_name(part) { fail invalid } }
+    let path = std.path.join(root, script)
+    if !std.sys.Fs.exists(path)? || std.sys.Fs.resolve(path)? != path || std.sys.Fs.lstat(path)?.kind != .File ||
+        find_root(std.path.parent(path) ?? fail invalid, "package.blood")? != .Some(root.clone()) { fail invalid }
+    path
+}
+
+priv fn task_catalog(report: WorkspaceReport) -> Vec<WorkspaceTaskStep>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !report.complete {
+        fail Diagnostic { code: "VAMP_TASK_WORKSPACE", message: "Resolve missing or ambiguous workspace members before planning tasks." }
+    }
+    let steps: Vec<WorkspaceTaskStep> = []
+    let seen: std.Set<str> = std.Set.new()
+    for member in report.members {
+        let root = std.path.normalize(std.path.join(report.root, member.path))
+        let file = std.path.join(root, "vamp.tasks.json")
+        if !pin_file(file)? { continue }
+        let invalid = Diagnostic { code: "VAMP_TASK_FILE", message: "Check the version 1 task declarations for ${member.name}.",
+            path: .Some(file.clone()) }
+        if web_package(root, pin_manifest(std.path.join(root, "package.blood"), false)?)? { fail invalid }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 65_536) ?? fail invalid
+        let doc = std.json.decode_bytes<ScriptFile>(bytes) ?? fail invalid
+        if doc.v != 1 || steps.len() + doc.tasks.len() > 256 { fail invalid }
+        for item in doc.tasks {
+            let id = "${member.name}:${item.name}"
+            if !workspace_name(item.name) || !seen.insert(id.clone()) || item.depends.len() > 32 { fail invalid }
+            let _ = task_script(root, item.script)?
+            let step = WorkspaceTaskStep { id, directory: member.path.clone(), script: item.script.clone() }
+            for dep in item.depends {
+                if !task_reference(dep) { fail invalid }
+                let key = if dep.contains(":") { dep.clone() } else { "${member.name}:$dep" }
+                if !step.depends.contains(key) { step.depends.push(key) }
+            }
+            steps.push(step)
+        }
+    }
+    steps.sort_by { a, b => a.id.cmp(b.id) }
+    steps
+}
+
+// Expand the requested closure first. Only completed batches unlock later
+// steps, so preview order and execution agree even with parallel workers.
+priv fn task_schedule(catalog: [WorkspaceTaskStep], options: WorkspaceTaskOptions, pin: str)
+    -> WorkspaceTaskPlan fails { Diagnostic } {
+    let plan = WorkspaceTaskPlan { toolchain: pin.clone(), parallel: options.parallel ?? 1 }
+    let target = options.target.clone() ?? ""
+    let index = Map.new<str, u64>()
+    let wanted: std.Set<str> = std.Set.new()
+    let queue: Vec<str> = []
+    for i in 0..catalog.len() {
+        let id = catalog[i].id
+        index.insert(id.clone(), i)
+        if target.is_empty() || id == target || id.ends_with(":$target") {
+            if wanted.insert(id.clone()) { queue.push(id.clone()) }
+        }
+    }
+    if !target.is_empty() && queue.is_empty() {
+        fail Diagnostic { code: "VAMP_UNKNOWN_TASK", message: "No workspace task matches $target.", hint: .Some("Run vamp tasks.") }
+    }
+    while !queue.is_empty() {
+        let id = queue.pop() ?? break
+        let i = index.lookup(id) ?? fail Diagnostic { code: "VAMP_TASK_DEPENDENCY", message: "Missing prerequisite $id." }
+        for dep in catalog[i].depends {
+            if wanted.insert(dep.clone()) { queue.push(dep.clone()) }
+        }
+    }
+    let done: std.Set<str> = std.Set.new()
+    let batch = 0u64
+    while done.len() < wanted.len() {
+        batch += 1
+        let before = plan.steps.len()
+        for item in catalog {
+            if !wanted.contains(item.id) || done.contains(item.id) { continue }
+            let ready = for dep in item.depends { if !done.contains(dep) { break false } } else { true }
+            if !ready { continue }
+            let step = item.clone()
+            step.batch = batch
+            plan.steps.push(step)
+            if plan.steps.len() - before == plan.parallel { break }
+        }
+        if plan.steps.len() == before {
+            fail Diagnostic { code: "VAMP_TASK_CYCLE", message: "The selected tasks have a dependency cycle. Check depends in vamp.tasks.json." }
+        }
+        for i in before..plan.steps.len() { let _ = done.insert(plan.steps[i].id.clone()) }
+    }
+    plan
+}
+
+priv fn task_command(root: str, step: WorkspaceTaskStep, pin: str) -> std.sys.Command
+    needs { std.sys.Fs, std.sys.Env } fails { Diagnostic } {
+    let cwd = std.path.normalize(std.path.join(root, step.directory))
+    let script = try { task_script(cwd, step.script)? } catch {
+        std.sys.IoError { .. } => fail Diagnostic { code: "VAMP_IO", message: "Could not read the task script." },
+        _ => ?,
+    }
+    let command = blood_command(cwd, ["run", "--frozen", script], pin)
+    command.timeout_ns = 600_000_000_000
+    command
+}
+
+priv fn run_task_script(cmd: std.sys.Command) -> Option<Diagnostic> needs { ToolRunner } {
+    try {
+        let child = ToolRunner.run(cmd)?
+        if child.status == 0 { .None }
+        else { .Some(Diagnostic { code: "VAMP_TASK_FAILED", message: "Blood exited with status ${child.status}." }) }
+    } catch { issue => .Some(issue) }
+}
+
+priv fn run_task_pair(a: std.sys.Command, b: std.sys.Command) -> Vec<Option<Diagnostic>>
+    needs { ToolRunner, std.tasks.Tasks } {
+    scope {
+        let first = fork { run_task_script(a) }
+        let second = run_task_script(b)
+        [std.tasks.Task.join_ok(move first), second]
+    }
+}
+
+priv fn task_failure(mut plan: WorkspaceTaskPlan, index: u64, issue: Diagnostic) -> Diagnostic {
+    plan.steps[index].status = "failed"
+    Diagnostic { code: issue.code.clone(), message: "${plan.steps[index].id} failed. ${issue.message}" }
+}
+
+priv fn run_task_plan(root: str, mut plan: WorkspaceTaskPlan) -> Vec<Diagnostic>
+    needs { std.sys.Fs, std.sys.Env, ToolRunner, std.tasks.Tasks } {
+    let errors: Vec<Diagnostic> = []
+    let i = 0u64
+    while i < plan.steps.len() {
+        let pair = i + 1 < plan.steps.len() && plan.steps[i + 1].batch == plan.steps[i].batch
+        let end = if pair { i + 2 } else { i + 1 }
+        // A prerequisite may have changed a script. Validate the entire batch
+        // before launching any of it, leaving unstarted peers planned.
+        let commands: Vec<std.sys.Command> = []
+        for j in i..end {
+            match (try task_command(root, plan.steps[j], plan.toolchain)) {
+                .Ok(command) => commands.push(command),
+                .Err(issue) => errors.push(task_failure(mut plan, j, issue)),
+            }
+        }
+        if !errors.is_empty() { return errors }
+        let results: Vec<Option<Diagnostic>> = if pair { run_task_pair(commands[0], commands[1]) }
+            else { [run_task_script(commands[0])] }
+        for j in i..end {
+            if results[j - i] is .Some(issue) { errors.push(task_failure(mut plan, j, issue)) }
+            else { plan.steps[j].status = "passed" }
+        }
+        if !errors.is_empty() { return errors }
+        i = end
+    }
+    errors
+}
+
+priv fn execute_workspace_tasks(start: str, options: WorkspaceTaskOptions) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner, std.tasks.Tasks } fails { Diagnostic, std.sys.IoError } {
+    let listing = options.target is .None
+    let name = if listing { "tasks" } else { "tasks run" }
+    let report = workspace_inventory(start)?
+    let plan = task_schedule(task_catalog(report)?, options, report.toolchain)?
+    if !listing && !options.dry_run {
+        let app = tool_project(report.root)?
+        plan.toolchain = blood_version(report.root, app.pin)?
+        let errors = run_task_plan(report.root, mut plan)
+        if !errors.is_empty() {
+            let data = Data { task_plan: .Some(plan) }
+            return Reply { status: .Failed, body: Envelope { ok: false, command: name.clone(), data, errors } }
+        }
+    }
+    let lines: Vec<str> = []
+    for step in plan.steps {
+        let deps = if step.depends.is_empty() { "" } else { " after ${std.text.join(step.depends, ", ")}" }
+        lines.push("${step.batch}  ${step.id}  ${step.script}$deps  ${step.status}")
+    }
+    let summary = if lines.is_empty() { "No workspace tasks. Define scripts in vamp.tasks.json." } else { std.text.join(lines, "\n") }
+    success(name, Data { count: .Some(plan.steps.len()), summary, task_plan: .Some(plan) })
+}

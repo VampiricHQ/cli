@@ -1,0 +1,358 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct PkgChangeArgs {
+    @cli.Command(positional: true)
+    name: str
+    github: Option<str> = .None
+    rev: Option<str> = .None
+    tag: Option<str> = .None
+    caps: Option<str> = .None
+    test_only: bool = false
+    allow_ffi: bool = false
+    offline: bool = false
+    apply: Option<str> = .None
+}
+
+priv struct PkgChangeOptions { path: str, verb: str, args: PkgChangeArgs }
+
+@derive(std.Json, Eq)
+priv struct PkgGrant {
+    name: str
+    direct: bool
+    caps: Vec<str>
+    allow_ffi: bool
+    @std.Json(omit_empty) allow_callbacks: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+priv struct PkgChange {
+    name: str
+    operation: str
+    blood: str
+    @std.Json(omit_empty) tag: str = ""
+    @std.Json(omit_empty) commit: str = ""
+    approval: str = ""
+    applied: bool = false
+    before: Vec<PkgReview> = []
+    after: Vec<PkgReview> = []
+    required: Vec<PkgGrant> = []
+}
+
+@derive(std.Json)
+priv struct PkgChangedName { name: str }
+
+@derive(std.Json)
+priv struct PkgResolution {
+    ok: bool
+    command: str
+    code: str = ""
+    dep: str = ""
+    changed: bool = false
+    added: Vec<PkgChangedName> = []
+    removed: Vec<PkgChangedName> = []
+    updated: Vec<PkgChangedName> = []
+    required: Vec<PkgGrant> = []
+}
+
+priv fn pkg_change_commands() -> Vec<Command> {
+    let entries: Vec<Command> = [Command { handler: .PkgChange, info: .{
+        path: "pkg find", usage: "vamp pkg find NAME", arguments: ["NAME"],
+        description: "Look up an exact name in the pinned Blood compiler's bundled package guide.",
+        examples: ["vamp pkg find html"],
+    } }]
+    for verb in ["add", "remove", "update"] {
+        let args: Vec<str> = ["NAME"]
+        if verb == "add" {
+            args.push("[--github OWNER/REPO (--rev SHA | --tag vX.Y.Z)]")
+            args.push("[--caps LIST]")
+            args.push("[--test-only]")
+            args.push("[--allow-ffi]")
+        }
+        args.push("[--offline]")
+        args.push("[--apply DIGEST]")
+        entries.push(Command { handler: .PkgChange, info: .{
+            path: "pkg $verb", usage: "vamp pkg $verb ${std.text.join(args, " ")}", arguments: args,
+            description: "Preview Blood's $verb operation and review locked revisions and permissions before applying.",
+            examples: ["vamp pkg $verb html --offline --json"], mutating: true,
+        } })
+    }
+    entries
+}
+
+priv fn parse_pkg_change(path: str, args: [str]) -> Action {
+    let bad = usage_error(path, code: "VAMP_PKG_ARGUMENTS", message: "Provide one package name and valid review options.",
+        next: "vamp help $path")
+    let opts = cli.parse<PkgChangeArgs>(args.to_vec()) ?? return .Print(bad)
+    if !pkg_label(opts.name) || (opts.apply is .Some(token) && !schema_hex(token)) ||
+        (path == "pkg find" && args.len() != 1) { return .Print(bad) }
+    if path != "pkg add" && (opts.github is .Some || opts.rev is .Some || opts.tag is .Some || opts.caps is .Some ||
+        opts.test_only || opts.allow_ffi) { return .Print(bad) }
+    if opts.caps is .Some(caps) && !pkg_labels(caps.split(",")) { return .Print(bad) }
+    if opts.github is .Some(repo) {
+        let parts = repo.split("/")
+        if parts.len() != 2 || !pkg_labels(parts) { return .Print(bad) }
+        if opts.tag is .Some(tag) {
+            if opts.rev is .Some || !tag.starts_with("v") || !vamp_distribution.valid_version(tag[1..tag.len()]) {
+                return .Print(bad)
+            }
+        } else {
+            let rev = opts.rev ?? ""
+            if rev.len() != 40 { return .Print(bad) }
+            for i in 0..rev.len() { if !std.text.is_ascii_hexdigit(rev.byte(i)) { return .Print(bad) } }
+        }
+    } else if opts.rev is .Some || opts.tag is .Some { return .Print(bad) }
+    .PkgChange(.{ path: path.clone(), verb: path[4..path.len()].clone(), args: opts })
+}
+
+@derive(std.Json)
+priv struct PkgGuide { topic: str, text: str }
+
+// Blood 0.0.24 has no registry search. Inspect only the names in the
+// compiler's offline catalog, excluding examples and prose in the guide.
+priv fn pkg_find(child: ChildReport, report: PkgChange) -> Reply fails { Diagnostic } {
+    let unsupported = Diagnostic { code: "VAMP_PKG_UNSUPPORTED", message: "Blood did not provide a package catalog." }
+    if child.status != 0 || child.stdout.len() > 1_048_576 { fail unsupported }
+    let guide = std.json.decode<PkgGuide>(child.stdout) ?? fail unsupported
+    let entries = (guide.text.split_once("\n# Blood packages\n") ?? fail unsupported).after
+    if guide.topic != "packages" { fail unsupported }
+    for line in entries.lines() {
+        if !line.starts_with("- `") { continue }
+        let names = (line.split_once(":") ?? continue).before
+        if names.contains("`${report.name}`") {
+            return success("pkg find", Data { summary: "${report.name} is listed in the Blood ${report.blood} package guide.",
+                pkg_change: .Some(report.clone()) })
+        }
+    }
+    fail Diagnostic { code: "VAMP_PKG_NOT_FOUND", message: "No exact match in the pinned Blood package guide." }
+}
+
+priv fn pkg_resolve_args(options: PkgChangeOptions) -> Vec<str> {
+    let opts = options.args
+    let args: Vec<str> = ["--json", "pkg", options.verb.clone()]
+    if opts.github is .Some(repo) {
+        if opts.tag is .Some(tag) {
+            args.push("github:$repo")
+            args.push("--tag=$tag")
+        } else { args.push("github:$repo@${opts.rev ?? ""}") }
+        args.push("--name=${opts.name}")
+    } else { args.push(opts.name.clone()) }
+    if opts.caps is .Some(caps) { args.push("--caps=$caps") }
+    if opts.test_only { args.push("--test") }
+    if opts.allow_ffi { args.push("--allow-ffi") }
+    args
+}
+
+priv fn pkg_change_command(dir: str, options: PkgChangeOptions, pin: str) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = blood_command(dir, pkg_resolve_args(options), pin)
+    // Blood 0.0.24 can refresh Git tags with BLOOD_OFFLINE alone. Pass the
+    // explicit switch for both resolution stages. Remove rejects the switch.
+    let env = cmd.env.clone() ?? []
+    if options.args.offline || env.contains("BLOOD_OFFLINE=1") {
+        if options.verb != "remove" { cmd.args.push("--offline") }
+        if !env.contains("BLOOD_OFFLINE=1") { env.push("BLOOD_OFFLINE=1") }
+        cmd.env = .Some(env)
+    }
+    cmd
+}
+
+priv fn pkg_resolve(dir: str, options: PkgChangeOptions, pin: str) -> PkgResolution
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let cmd = pkg_change_command(dir, options, pin)
+    let child = ToolRunner.run(cmd)?
+    if child.stdout.len() > 1_048_576 { fail pkg_invalid() }
+    let result = std.json.decode<PkgResolution>(child.stdout) ?? fail pkg_invalid()
+    if result.command != options.verb { fail pkg_invalid() }
+    if !result.ok && child.status == 3 && result.code == "authority_required" && !result.required.is_empty() {
+        if result.required.len() > 32 { fail pkg_invalid() }
+        for grant in result.required {
+            if !pkg_label(grant.name) || !pkg_labels(grant.caps) || !pkg_labels(grant.allow_callbacks) { fail pkg_invalid() }
+        }
+        return result
+    }
+    if !result.ok || child.status != 0 {
+        fail Diagnostic { code: "VAMP_PKG_RESOLUTION", message: "Blood could not resolve this dependency change.",
+            hint: .Some("Check the name, source, permissions and offline cache. Review vamp pkg info and vamp setup --dry-run.") }
+    }
+    if result.dep != options.args.name || result.added.len() + result.updated.len() + result.removed.len() > 32 {
+        fail pkg_invalid()
+    }
+    result
+}
+
+priv fn pkg_change_snapshot(project: SetupPlan) -> Snapshot needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let doc = pin_target(project.root)? ?? fail setup_lock_error()
+    let paths: Vec<str> = ["package.lock"]
+    if doc.path.ends_with("/workspace.blood") {
+        paths.push("workspace.blood")
+        let scan = scan_workspace(doc, "", true)?
+        if !scan.complete { fail setup_lock_error() }
+        for member in scan.packages { paths.push(std.path.relative(project.root, member.path)) }
+    } else { paths.push("package.blood") }
+    snapshot(project.root, paths)?
+}
+
+// Copy the exact read set into two private trees so frozen info can describe
+// both sides of every affected dependency without reading project code.
+priv fn pkg_stage(state: Snapshot, dir: str) needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    for file in state.files {
+        if file.path.starts_with(".vamp/") { continue }
+        let path = std.path.join(dir, file.path)
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? fail setup_lock_error())?
+        std.sys.write_text(path, file.content ?? fail setup_lock_error())?
+    }
+}
+
+priv fn pkg_details(dir: str, pin: str, name: str) -> PkgReview needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    if !pkg_label(name) { fail pkg_invalid() }
+    let cmd = blood_command(dir, ["--json", "pkg", "info", name.clone(), "--frozen"], pin)
+    let reply = pkg_report(ToolRunner.run(cmd)?, "pkg info", name, pin)?
+    reply.body.data.pkg_review ?? fail pkg_invalid()
+}
+
+priv fn pkg_stage_plan(state: Snapshot, dir: str, manifest: str) -> Plan needs { std.sys.Fs } fails { Diagnostic } {
+    let plan = Plan {}
+    for path in [manifest.clone(), "package.lock"] {
+        let before = original(state, path)? ?? fail setup_lock_error()
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/$path", 4_194_304) ?? fail setup_lock_error()
+        let after = bytes.to_str() ?? fail setup_lock_error()
+        if before != after {
+            plan.edits.push(Edit { change: .{ path: path.clone(), operation: "update", reason: "Blood dependency resolution" },
+                before: .Some(before.clone()), after: .Some(after.clone()) })
+        }
+    }
+    plan
+}
+
+priv fn pkg_approval(root: str, manifest: str, options: PkgChangeOptions, state: Snapshot, plan: Plan) -> str {
+    let bytes: Vec<str> = [root.clone(), manifest.clone(), std.json.encode(pkg_resolve_args(options))]
+    for file in state.files {
+        bytes.push(file.path.clone())
+        bytes.push(std.enc.hex_str(std.crypto.sha256(file.content ?? "")))
+    }
+    for edit in plan.edits {
+        bytes.push(edit.change.path.clone())
+        bytes.push(std.enc.hex_str(std.crypto.sha256(edit.after ?? "")))
+    }
+    std.enc.hex_str(std.crypto.sha256(std.json.encode(bytes)))
+}
+
+// Resolve the tag in a third tree. Only the operation against the original
+// manifests at the full commit may contribute edits or a no-op result.
+priv fn pkg_resolve_change(project: SetupPlan, state: Snapshot, dir: str, options: PkgChangeOptions, mut view: PkgChange)
+    -> PkgResolution needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let member = std.path.join(dir, project.member)
+    let tag = options.args.tag ?? return pkg_resolve(member, options, project.pin)?
+    let lookup = std.r#test.TempDir.new()?
+    defer lookup.close_quiet()
+    pkg_stage(state, lookup.path())?
+    view.tag = tag.clone()
+    let request = pkg_resolve(std.path.join(lookup.path(), project.member), options, project.pin)?
+    if !request.ok { return request }
+    let pkg = pkg_details(lookup.path(), project.pin, options.args.name)?
+    if pkg.source.kind != "git" || pkg.source.commit.len() != 40 { fail pkg_invalid() }
+    view.commit = pkg.source.commit.clone()
+    let pinned = options.clone()
+    pinned.args.tag = .None
+    pinned.args.rev = .Some(view.commit.clone())
+    let result = pkg_resolve(member, pinned, project.pin)?
+    if result.ok && pkg_details(dir, project.pin, options.args.name)?.source.commit != view.commit {
+        fail pkg_invalid()
+    }
+    result
+}
+
+priv fn pkg_change_review(project: SetupPlan, options: PkgChangeOptions, report: PkgChange) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let path = options.path
+    if project.package.is_empty() || project.lock_sha256.is_empty() {
+        fail Diagnostic { code: "VAMP_PKG_PROJECT", message: "Run inside a package with a reviewed package.lock.",
+            hint: .Some("Select a workspace member and run blood pkg lock if the lockfile is missing.") }
+    }
+    let manifest = if project.member == "." { "package.blood" } else { "${project.member}/package.blood" }
+    let state = pkg_change_snapshot(project)?
+    let _ = original(state, manifest)? ?? fail setup_lock_error()
+    let previous = std.r#test.TempDir.new()?
+    defer previous.close_quiet()
+    let next = std.r#test.TempDir.new()?
+    defer next.close_quiet()
+    pkg_stage(state, previous.path())?
+    pkg_stage(state, next.path())?
+    let view = report.clone()
+    let resolved = pkg_resolve_change(project, state, next.path(), options, mut view)?
+    if !resolved.ok {
+        view.required = resolved.required.clone()
+        let grants: Vec<str> = []
+        for grant in view.required {
+            let native = if grant.allow_ffi { " FFI" } else { "" }
+            grants.push("${grant.name} ${std.text.join(grant.caps, ",")}$native")
+        }
+        let refused = failure(path, Diagnostic { code: "VAMP_PKG_GRANTS", message: "Blood requires explicit permissions for ${std.text.join(grants, " / ")}.",
+            hint: .Some("Review direct --caps and --allow-ffi flags. Review transitive grants separately with blood pkg add --dry-run.") })
+        refused.status = .Conflict
+        refused.body.data.pkg_change = .Some(view)
+        return refused
+    }
+    let plan = pkg_stage_plan(state, next.path(), manifest)?
+    if resolved.changed == plan.edits.is_empty() { fail pkg_invalid() }
+    if resolved.changed {
+        let direct = false
+        for item in resolved.removed {
+            view.before.push(pkg_details(previous.path(), project.pin, item.name)?)
+            if item.name == view.name { direct = true }
+        }
+        for item in resolved.updated {
+            view.before.push(pkg_details(previous.path(), project.pin, item.name)?)
+            view.after.push(pkg_details(next.path(), project.pin, item.name)?)
+            if item.name == view.name { direct = true }
+        }
+        for item in resolved.added {
+            view.after.push(pkg_details(next.path(), project.pin, item.name)?)
+            if item.name == view.name { direct = true }
+        }
+        if !direct {
+            view.before.push(pkg_details(previous.path(), project.pin, view.name)?)
+            view.after.push(pkg_details(next.path(), project.pin, view.name)?)
+        }
+        view.approval = pkg_approval(project.root, manifest, options, state, plan)
+    }
+    if std.json.encode(view).len() > 262_144 { fail pkg_invalid() }
+    if options.args.apply is .Some(token) {
+        if view.approval != token {
+            let stale = failure(path, Diagnostic { code: "VAMP_PKG_STALE", message: "The approval does not match this plan. Preview the change again." })
+            stale.status = .Conflict
+            return stale
+        }
+        apply_plan(project.root, Prepared { state, plan: plan.clone(), receipt: "" })?
+        view.applied = true
+    }
+    let text = "$path ${view.name}  ($manifest)"
+    if !view.tag.is_empty() { text.push("\nTag  ${view.tag}  Commit  ${view.commit}") }
+    if !resolved.changed { text.push("\nNo dependency changes.") }
+    for pkg in view.before { text.push("\nBefore  ${pkg_summary(pkg)}") }
+    for pkg in view.after { text.push("\nAfter   ${pkg_summary(pkg)}") }
+    if view.applied { text.push("\nApplied.") }
+    else if resolved.changed { text.push("\nTo apply, repeat this command with --apply ${view.approval}") }
+    let changes: Vec<Change> = []
+    for edit in plan.edits { changes.push(edit.change.clone()) }
+    success(path, Data { summary: text, changes, pkg_change: .Some(view) })
+}
+
+priv fn execute_pkg_change(start: str, options: PkgChangeOptions) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try {
+        let project = setup_plan(start, options.args.offline)?
+        if !vamp_distribution.valid_version(project.pin) || !project.launcher {
+            fail Diagnostic { code: "VAMP_PKG_PIN", message: "Install Blood and pin an exact compiler with vamp blood pin X.Y.Z." }
+        }
+        let compiler = blood_version(project.root, project.pin)?
+        let report = PkgChange { name: options.args.name.clone(), operation: options.verb.clone(), blood: compiler.clone() }
+        if options.verb == "find" {
+            let cmd = blood_command(project.root, ["--json", "guide", "packages"], compiler)
+            return pkg_find(ToolRunner.run(cmd)?, report)?
+        }
+        pkg_change_review(project, options, report)?
+    } catch {
+        std.sys.IoError { .. } => failure(options.path, Diagnostic { code: "VAMP_PKG_IO", message: "Check access to the manifests and staging directory." }),
+        issue => failure(options.path, issue),
+    }
+}

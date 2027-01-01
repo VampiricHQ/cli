@@ -1,0 +1,51 @@
+namespace vamp
+
+test "offline worker activity preserves exact handler scope and sends no inherited environment" {
+    let help = immediate(["help", "db", "worker", "activity"])
+    assert help.body.ok && help.body.data.commands.len() == 1
+    let info = help.body.data.commands[0]
+    assert info.path == "db worker activity" && !info.mutating && !info.requires_app
+    let options: Vec<str> = ["db", "worker", "activity", "private journal", "9223372036854775807", "story-2_updated", "65535", "--json"]
+    let plan = dispatch(options)
+    let .DbWorker(name, args) = plan.action else { fail std.NotFound {} }
+    assert plan.json && name == info.path
+    assert args == ["worker", "activity", "private journal", "9223372036854775807", "story-2_updated", "65535"]
+    assert maintenance_invocation("/operator", args).env == .Some([])
+    assert maintenance_invocation("/operator", ["worker", "--version"]).env == .Some([])
+    assert worker_scope("1", std.text.repeat("a", 64), "1")
+    for field in ["", "Upper", "x.y", "a b", "fixture-private/secret", std.text.repeat("_", 65)] {
+        let bad = immediate(["db", "worker", "activity", "snapshot", "8", field.clone(), "1", "--json"])
+        assert bad.status is .Usage && !render(bad).contains("fixture-private")
+    }
+    for bad in ["", "-1", "0", "01", "9223372036854775808", "3.0", "1e5"] {
+        assert !worker_scope(bad, "letters", "1") && !worker_scope("1", "letters", bad)
+    }
+    assert !worker_scope("1", "letters", "65536")
+    assert immediate(["db","worker"]).status is .Usage
+    assert immediate(["db","worker","activity","file","8","handler"]).status is .Usage
+    assert immediate(["db","worker","activity","file","8","handler","1","extra"]).status is .Usage
+}
+
+test "worker activity accepts only the requested scope and a bounded redacted report" {
+    let args: Vec<str> = ["worker", "activity", "backup", "8", "story_published", "1"]
+    let raw = r#"{"version":1,"project":8,"handler":"story_published","handler_version":1,"sampled_at":100,
+        "total":1,"pending":1,"scheduled":0,"leased":0,"expired":0,"dead":0,"done":0,
+        "attempts":0,"replays":0,"oldest_age":20,"next_run":80,"schedules":0,"next_tick":null,
+        "generation":0,"max_attempts":4,"max_replays":3,"max_in_flight":2,"timeout_ms":0,
+        "entries":[{"seq":1,"phase":"pending","attempts":0,"replays":0,"age_seconds":20,
+        "next_run":80,"expires_at":null}]}"#
+    let value = std.json.Value.parse(raw)?
+    assert worker_result(args, value)
+    let expected = "${std.json.encode(value)}\n"
+    let success_reply = success("db worker activity", Data { worker: .Some(value) })
+    assert render(success_reply) == expected
+    for bad in [raw.replace("story_published", "other"), raw.replace("project\":8", "project\":9"),
+        raw.replace("handler_version\":1", "handler_version\":2"), raw.replace("version\":1", "version\":3"),
+        raw.replace("seq\":1", "seq\":2"), raw.replace("generation\":0", "generation\":99"),
+        raw.replace("total\":1", "total\":2"), raw.replace("pending\":1", "pending\":2"),
+        raw.replace("phase\":\"pending", "phase\":\"private"), raw.replace("attempts\":0", "attempts\":5"),
+        raw.replace("expires_at", "event_id"), raw.replace("schedules\":0", "schedules\":65"),
+        raw.replace("}]}", r#","payload":"fixture-private"}]}"#), raw.replace("]}", r#"],"key":"fixture-private"}"#)] {
+        assert !worker_result(args, std.json.Value.parse(bad)?)
+    }
+}

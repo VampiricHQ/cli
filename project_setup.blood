@@ -1,0 +1,186 @@
+namespace vamp
+
+@derive(cli.Command, Copy)
+priv struct ProjectSetupOptions { dry_run: bool = false, offline: bool = false }
+
+@derive(std.Json, Eq)
+priv struct SetupPlan {
+    root: str
+    member: str = "."
+    package: str = ""
+    entry: str = ""
+    pin: str = ""
+    compiler: str = ""
+    launcher: bool = false
+    manifest_sha256: str
+    lockfile: str
+    lock_sha256: str = ""
+    dependencies: u64 = 0
+    missing_tools: Vec<str> = []
+    downloads: Vec<str> = []
+    actions: Vec<str> = []
+    dry_run: bool = true
+    offline: bool = false
+    restored: bool = false
+}
+
+priv fn project_setup_command() -> Command {
+    Command { handler: .ProjectSetup, info: .{
+        path: "setup", usage: "vamp setup [--dry-run] [--offline]",
+        description: "Inspect a Blood checkout or restore its pinned compiler and locked dependencies. Never runs project code or prepares a database.",
+        mutating: true, arguments: ["[--dry-run]", "[--offline]"],
+        examples: ["vamp setup --dry-run --json", "vamp setup --offline"],
+    } }
+}
+
+// Count only top-level records in the generated lock. Never put dependency
+// URLs, paths, credentials or arbitrary text from a lock into the report.
+priv fn setup_dependencies(text: str) -> Option<u64> {
+    let i = 0u64
+    for literal in ["Lock", "{", "deps", ":", "["] {
+        pin_space(text, mut i)
+        if !text.matches_at(i, literal) { return .None }
+        i += literal.len()
+    }
+    let count = 0u64
+    pin_space(text, mut i)
+    while i < text.len() && text.byte(i) != ']' {
+        if !text.matches_at(i, "LockedDep") { return .None }
+        i += "LockedDep".len()
+        pin_space(text, mut i)
+        if !text.matches_at(i, "{") || !pin_value_end(text, mut i) { return .None }
+        count += 1
+        if i < text.len() && text.byte(i) == ',' { i += 1 }
+        pin_space(text, mut i)
+    }
+    if !text.matches_at(i, "]") { return .None }
+    i += 1
+    pin_space(text, mut i)
+    if i < text.len() && text.byte(i) == ',' { i += 1 }
+    pin_space(text, mut i)
+    if !text.matches_at(i, "}") { return .None }
+    i += 1
+    pin_space(text, mut i)
+    if i != text.len() { return .None }
+    .Some(count)
+}
+
+// Inspection uses filesystem metadata only. In particular, neither a missing
+// compiler nor a project-supplied executable on PATH can trigger a download.
+priv fn setup_binary(name: str, root: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let path = std.sys.which(name, .BinaryOnly) ?? return .None
+    if !std.path.is_abs(path) { return .None }
+    let real = std.sys.Fs.resolve(path) ?? return .None
+    if real == root || real.starts_with("$root/") { return .None }
+    .Some(real)
+}
+
+// Use the same scan for planning, staging and the final check. Include paths
+// so that added, removed and moved wildcard members also invalidate a plan.
+priv fn setup_manifest_digest(doc: PinManifest, stage: str = "") -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let digest = std.enc.hex_str(std.crypto.sha256(doc.source))
+    if !doc.path.ends_with("/workspace.blood") { return digest }
+    let scan = scan_workspace(doc, stage, false, true)?
+    if !scan.complete {
+        fail Diagnostic { code: "VAMP_SETUP_MEMBER", message: "A workspace member directory or manifest is missing.",
+            path: .Some(doc.path.clone()), hint: .Some("Check the members list and restore the missing package.blood files.") }
+    }
+    scan.manifest_hashes.sort_by { a, b => a.cmp(b) }
+    scan.manifest_hashes.push(digest)
+    std.enc.hex_str(std.crypto.sha256(std.json.encode(scan.manifest_hashes)))
+}
+
+priv fn setup_plan(start: str, offline: bool) -> SetupPlan
+    needs { std.sys.Fs, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
+    let source = pin_target(start)? ?? fail Diagnostic { code: "VAMP_NO_APP", message: "Run vamp setup inside a Blood package or workspace." }
+    let root = std.path.parent(source.path) ?? fail invalid_manifest(source.path, "project directory")
+    let plan = SetupPlan { root: root.clone(), lockfile: std.path.join(root, "package.lock"), pin: source.version.clone(),
+        manifest_sha256: setup_manifest_digest(source)?, offline }
+    if find_root(start, "package.blood")? is .Some(dir) && (dir == root || dir.starts_with("$root/")) {
+        let doc = if dir == root && source.path.ends_with("/package.blood") { source.clone() }
+            else { pin_manifest(std.path.join(dir, "package.blood"), false)? }
+        if !safe_token(doc.package_name) || doc.package_name.starts_with(".") || doc.package_name.starts_with("-") ||
+            (!doc.entry.is_empty() && (!safe_token(doc.entry) || doc.entry.starts_with(".") || doc.entry.starts_with("-"))) {
+            fail invalid_manifest(doc.path, "package name and entry")
+        }
+        if web_package(dir, doc)? { let _ = compatible_project(dir)? }
+        plan.member = std.path.relative(root, dir)
+        plan.package = doc.package_name.clone()
+        plan.entry = doc.entry.clone()
+    }
+    if pin_file(plan.lockfile)? {
+        let invalid = invalid_manifest(plan.lockfile, "Blood lockfile with a deps list")
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(plan.lockfile, 4_194_304) ?? fail invalid
+        let text = bytes.to_str() ?? fail invalid
+        plan.dependencies = setup_dependencies(text) ?? fail invalid
+        plan.lock_sha256 = std.enc.hex_str(std.crypto.sha256(bytes.view_of()))
+    }
+    let launcher = setup_binary("blood", root)
+    plan.launcher = launcher is .Some
+    if !plan.launcher { plan.missing_tools.push("blood") }
+    if setup_binary(std.sys.Env.var("BLOOD_CC") ?? "clang", root) is .None { plan.missing_tools.push("clang") }
+    if setup_binary("ld", root) is .None { plan.missing_tools.push("ld") }
+    if !plan.pin.is_empty() {
+        let home = std.sys.Env.var("HOME") ?? ""
+        let tail = "/toolchains/v${plan.pin}/blood"
+        if (home.starts_with("/") && setup_binary("$home/.blood$tail", root) is .Some) ||
+            (launcher is .Some(exe) && exe.ends_with(tail)) { plan.compiler = plan.pin.clone() }
+        if plan.compiler.is_empty() { plan.downloads.push("Blood ${plan.pin}") }
+    }
+    if plan.dependencies > 0 {
+        plan.downloads.push(if plan.dependencies == 1 { "1 locked package if uncached" }
+            else { "Up to ${plan.dependencies} locked packages" })
+        if setup_binary("git", root) is .None { plan.missing_tools.push("git") }
+    }
+    plan
+}
+
+priv fn setup_summary(plan: SetupPlan) -> str {
+    let title = if plan.dry_run { "Setup plan" } else { "Project setup" }
+    let text = "$title · ${plan.root}\nMember  ${plan.member}"
+    if !plan.package.is_empty() { text.push("  ${plan.package}") }
+    if !plan.entry.is_empty() { text.push("\nEntry  ${plan.entry}") }
+    if plan.pin.is_empty() { text.push("\nNo compiler pin. Review vamp blood pin VERSION.") }
+    else { text.push("\nBlood  ${plan.pin}") }
+    text.push("\nLock  ${plan.lockfile}")
+    if plan.lock_sha256.is_empty() { text.push(" (missing) · review blood pkg lock") }
+    else { text.push("\nSHA-256  ${plan.lock_sha256}\nLocked packages  ${plan.dependencies}") }
+    if !plan.launcher { text.push("\nInstall the Blood launcher from github.com/anomalyco/blood and put blood on PATH.") }
+    for tool in plan.missing_tools { text.push("\nMissing  $tool") }
+    for item in plan.downloads { text.push("\nMay need  $item") }
+    for action in plan.actions { text.push("\n$action") }
+    if plan.offline { text.push("\nOffline · downloads disabled") }
+    if plan.dry_run { text.push("\nNo commands ran and no files changed.") }
+    if plan.restored {
+        text.push("\nVerified the compiler and locked packages.")
+        if plan.actions.is_empty() { text.push(" Already up to date.") }
+    }
+    text
+}
+
+priv fn setup_reply(plan: SetupPlan) -> Reply {
+    let next: Vec<str> = []
+    if plan.restored {
+        next.push(if plan.missing_tools.is_empty() { "vamp check" } else { "vamp doctor" })
+    } else if plan.launcher && !plan.pin.is_empty() && !plan.lock_sha256.is_empty() {
+        next.push(if plan.offline { "vamp setup --offline" } else { "vamp setup" })
+    }
+    let summary = setup_summary(plan)
+    if !next.is_empty() { summary.push("\nNext  ${next[0]}") }
+    let result = success("setup", Data { summary, project_setup: .Some(plan.clone()) })
+    result.body.next = next
+    result
+}
+
+priv fn execute_project_setup(options: ProjectSetupOptions) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try {
+        let offline = options.offline || std.sys.Env.var("BLOOD_OFFLINE") == .Some("1")
+        let plan = setup_plan(std.sys.Fs.resolve(".")?, offline)?
+        if !options.dry_run { plan = setup_restore(plan, offline)? }
+        setup_reply(plan)
+    } catch {
+        std.sys.IoError { .. } => failure("setup", Diagnostic { code: "VAMP_SETUP_IO", message: "Check access to the project and Blood cache." }),
+        issue => failure("setup", issue),
+    }
+}

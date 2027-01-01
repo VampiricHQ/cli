@@ -1,0 +1,119 @@
+namespace vamp_test
+
+@timeout(ms: 180_000)
+test "managed retention retires an approved older generation and recovers the newer one independently" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let binary = std.sys.Env.var("VAMP_TEST_HC_HISTORY_SERVER")
+        let client = std.sys.Env.var("VAMP_TEST_HC_HISTORY_EXAMPLE")
+        if selected is .None || binary is .None || client is .None {
+            std.r#test.skip("Select the managed replica operator, loopback server and history client")
+        }
+        let helper = selected ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let before = history_fixture(binary ?? fail std.NotFound {}, example, root)?
+        let after = std.sys.Fs.read_text("$root/receipts/status.json")?
+        let state = "fixture-private state"
+        let vault = "$root/fixture-private-vault"
+        let reserve = "$root/fixture-private-secondary"
+        let receipts = "$root/fixture-private recovery"
+        for dir in ["$root/$state", vault.clone(), reserve.clone(), receipts.clone()] {
+            std.sys.Fs.create_dir_mode(dir, 448)?
+        }
+        std.sys.Fs.write("$root/fixture-private-key", std.sys.Random.bytes(32)?)?
+        let config = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":3600,
+            "retainCopies":1,"replicaDestination":"standby-2","replicaReceipts":"recovery"}"#
+        std.sys.write_text("$root/schedule.json", config)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 30_000_000_000
+        let operator = "VAMP_HC_MAINTAIN=$helper"
+        let secondary = "HC_BACKUP_DEST_STANDBY_2=$reserve"
+        let key = "HC_BACKUP_KEY_BACKUP_KEY=$root/fixture-private-key"
+        cmd.env = .Some([operator.clone(), "HC_BACKUP_DEST_OFFSITE=$vault", secondary.clone(), key.clone(),
+            "HC_BACKUP_RECEIPTS_RECOVERY=$receipts", "DATABASE_URL=fixture-private"])
+        let init = ["replica-init", state.clone(), "standby-2", receipts.clone()]
+        let list = ["replica-list", state.clone(), "standby-2", receipts.clone()]
+        let generations = Vec.new<str>()
+        let copies = Vec.new<str>()
+        for publication in [before, after] {
+            std.sys.write_text("$root/trusted.json", publication)?
+            let review = protection_call(cmd, ["plan", "schedule.json", "archive folder", "trusted.json", state.clone()])?
+            let approval = review.get("approval")?.as_str() ?? fail std.NotFound {}
+            let _ = protection_call(cmd, ["apply", "schedule.json", "archive folder", "trusted.json", state.clone(), approval.clone()])?
+            if generations.is_empty() {
+                std.sys.write_text("$reserve/fixture-private-unrelated", "unmanaged")?
+                assert protection_call(cmd, init, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+                assert std.sys.Fs.read_text("$reserve/fixture-private-unrelated")? == "unmanaged"
+                std.sys.Fs.remove("$reserve/fixture-private-unrelated")?
+                let managed = protection_call(cmd, init)?
+                assert managed.get("status")? == .Str("initialized") && managed.get("unique_files")?.as_u64() == .Some(0)
+                assert std.json.encode(managed.get("generations")?) == "[]"
+            }
+            let tick = protection_call(cmd, ["tick", state.clone()])?
+            let id = tick.get("id")?.as_str() ?? fail std.NotFound {}
+            let status = protection_call(cmd, ["status", state.clone()])?
+            let generation = status.get("last_replica")?.as_str() ?? fail std.NotFound {}
+            assert !generations.contains(generation) && !copies.contains(id)
+            assert std.sys.Fs.exists("$receipts/$generation/hc-recovery.json")?
+            assert std.sys.Fs.exists("$reserve/hc-history-$id.hcb")?
+            generations.push(generation.clone())
+            copies.push(id.clone())
+        }
+        let old = generations[0]
+        let latest = generations[1]
+        let old_file = "$reserve/hc-history-${copies[0]}.hcb"
+        let kept_file = "$reserve/hc-history-${copies[1]}.hcb"
+        let old_bytes = std.sys.Fs.lstat(old_file)?.len
+        let kept_bytes = std.sys.Fs.lstat(kept_file)?.len
+        let inventory = protection_call(cmd, list)?
+        assert inventory.get("generations")?.at(0)?.get("generation")? == .Str(old.clone())
+        assert inventory.get("generations")?.at(1)?.get("generation")? == .Str(latest.clone())
+        assert inventory.get("unique_files")?.as_u64() == .Some(2)
+        assert inventory.get("unique_bytes")?.as_u64() == .Some(old_bytes + kept_bytes)
+        let current = ["replica-plan", state.clone(), "standby-2", receipts.clone(), latest.clone()]
+        assert protection_call(cmd, current, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        let preview = protection_call(cmd, ["replica-preview", state.clone(), "standby-2", receipts.clone(), old.clone()])?
+        assert preview.get("status")? == .Str("preview") && (try preview.get("approval")) is .Err
+        cmd.args = ["db", "protection", "replica-preview", state.clone(), "standby-2", receipts.clone(), old.clone()]
+        let summary = std.sys.Process.run_status(cmd)?
+        assert summary.status == .Code(0) && summary.stderr.is_empty() && summary.stdout == "${std.json.encode(preview)}\n"
+        assert protection_call(cmd, list)? == inventory && std.sys.Fs.exists(old_file)?
+        let plan = protection_call(cmd, ["replica-plan", state.clone(), "standby-2", receipts.clone(), old.clone()])?
+        assert plan.get("generation")? == .Str(old.clone()) && plan.get("replacement")? == .Str(latest.clone())
+        assert plan.get("files")?.as_u64() == .Some(1) && plan.get("bytes")?.as_u64() == .Some(old_bytes)
+        assert plan.get("shared_files")?.as_u64() == .Some(0)
+        let token = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        let comparison = std.json.encode(plan).replace("review", "preview").replace(",\"approval\":\"$token\"", "")
+        assert std.json.encode(preview) == comparison
+        let wrong = ["replica-expire", state.clone(), "standby-2", receipts.clone(), old.clone(), latest.clone()]
+        assert protection_call(cmd, wrong, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        assert protection_call(cmd, list)? == inventory && std.sys.Fs.exists(old_file)?
+        let expire = ["replica-expire", state.clone(), "standby-2", receipts.clone(), old.clone(), token.clone()]
+        let retired = protection_call(cmd, expire)?
+        assert retired.get("status")? == .Str("retired") && retired.get("approval")? == plan.get("approval")?
+        // A lost reply can be retried with exactly the approved arguments.
+        cmd.args = ["db", "protection"]
+        for arg in expire { cmd.args.push(arg.clone()) }
+        let retry = std.sys.Process.run_status(cmd)?
+        assert retry.status == .Code(0) && retry.stderr.is_empty() && retry.stdout == "${std.json.encode(retired)}\n"
+        let remaining = protection_call(cmd, list)?
+        assert remaining.get("unique_files")?.as_u64() == .Some(1) && remaining.get("unique_bytes")?.as_u64() == .Some(kept_bytes)
+        assert remaining.get("generations")?.at(0)?.get("generation")? == .Str(latest.clone())
+        assert !std.sys.Fs.exists(old_file)? && !std.sys.Fs.exists("$receipts/$old/hc-recovery.json")?
+        assert std.sys.Fs.exists("$receipts/.retired-$old")?
+        assert std.sys.Fs.exists(kept_file)? && std.sys.Fs.exists("$receipts/$latest/hc-recovery.json")?
+        std.sys.Fs.remove_tree(vault)?
+        std.sys.Fs.remove_tree("$root/$state")?
+        cmd.env = .Some([operator, secondary, key])
+        let set = "$receipts/$latest"
+        assert protection_call(cmd, ["timeline", set.clone(), "latest"])?.get("id")? == .Str(copies[1].clone())
+        let _ = sealed_call(cmd, ["recover", set, copies[1].clone(), "latest", "recovered"])?
+        history_example(example, root, ["recovered/database.hcx", "read"], "likes=2 matches=1")?
+    }
+}

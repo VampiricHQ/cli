@@ -1,0 +1,99 @@
+namespace vamp
+
+priv const BRANCH_REPORT_BYTES: u64 = 16_384
+
+// The operator uses hc_schema.policy_alias for branch names, the same
+// grammar as a history alias. A branch always selects an explicit instant.
+priv fn branch_arguments(verb: str, fields: [str]) -> bool {
+    if verb == "branch-list" { return fields.len() == 1 }
+    if fields.len() < 2 || !history_alias(fields[1]) { return false }
+    match verb {
+        "branch-plan" | "branch-hold" => {
+            if verb == "branch-plan" {
+                if fields.len() != 3 { return false }
+            } else if fields.len() != 4 || !protection_digest(fields[3]) { return false }
+            fields[2] != "latest" && protection_time(fields[2])
+        },
+        "branch-release-plan" => fields.len() == 2,
+        "branch-release" => fields.len() == 3 && protection_digest(fields[2]),
+        _ => false,
+    }
+}
+
+// Release checks the destination and media bindings without decrypting
+// historical copies. Keep key and replica receipt aliases out of this call.
+priv fn branch_release_process(program: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = maintenance_invocation(program,args)
+    let aliases = Vec.new<str>()
+    for (name,value) in std.sys.Env.vars() {
+        if name.starts_with("HC_BACKUP_DEST_") || name.starts_with("HC_BACKUP_ORIGINALS_") {
+            aliases.push("$name=$value")
+        }
+    }
+    cmd.env = .Some(move aliases)
+    move cmd
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BranchReview {
+    status: str
+    branch: str
+    at_ns: i64
+    sequence: u64
+    copy_id: str
+    objects: u64
+    bytes: u64
+    approval: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BranchHold {
+    branch: str
+    at_ns: i64
+    sequence: u64
+    copy_id: str
+    objects: u64
+    bytes: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BranchList { branches: Vec<BranchHold> }
+
+priv fn branch_evidence(at_ns: i64, sequence: u64, copy_id: str, objects: u64, bytes: u64) -> bool {
+    at_ns >= 0 && sequence > 0 && cleanup_approval(copy_id) && objects > 0 && objects <= 4096 &&
+        bytes > 0 && bytes <= 1_073_741_824
+}
+
+priv fn branch_list_result(raw: str) -> bool {
+    let list = std.json.decode<BranchList>(raw) ?? return false
+    if list.branches.len() > 16 || std.json.encode(list) != raw { return false }
+    let seen = Vec.new<str>()
+    let total = 0u64
+    for hold in list.branches {
+        if !history_alias(hold.branch) || seen.contains(hold.branch) ||
+            !branch_evidence(hold.at_ns,hold.sequence,hold.copy_id,hold.objects,hold.bytes) { return false }
+        seen.push(hold.branch.clone())
+        total += hold.objects
+        if total > 4096 { return false }
+    }
+    true
+}
+
+priv fn branch_result(args: [str], raw: str) -> bool {
+    if raw.len() > BRANCH_REPORT_BYTES || args.len() < 3 || !branch_arguments(args[1],args[2..]) { return false }
+    if args[1] == "branch-list" { return branch_list_result(raw) }
+    let report = std.json.decode<BranchReview>(raw) ?? return false
+    if report.branch != args[3] || !protection_digest(report.approval) ||
+        !branch_evidence(report.at_ns,report.sequence,report.copy_id,report.objects,report.bytes) ||
+        std.json.encode(report) != raw { return false }
+    match args[1] {
+        "branch-plan" => report.status == "review" && "${report.at_ns}" == args[4],
+        "branch-hold" => report.status == "held" && "${report.at_ns}" == args[4] && report.approval == args[5],
+        "branch-release-plan" => report.status == "release_review",
+        "branch-release" => report.status == "released" && report.approval == args[4],
+        _ => false,
+    }
+}

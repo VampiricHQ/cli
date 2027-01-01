@@ -79,8 +79,12 @@ priv fn startup(raw: Vec<str>) -> Invocation needs { std.sys.Stdio, std.sys.Env,
     if raw.len() > argv.len() + 1 { return dispatch(raw) }
     if raw.len() != argv.len() { argv.push("--json") }
     if argv[1].starts_with("-") { return dispatch(argv) }
-    // Pinned examples include their runtime. Do not infer a --local checkout.
-    for arg in argv { if arg == "--example" || arg.starts_with("--example=") { return dispatch(argv) } }
+    // Plain Blood and pinned examples never need a local Web checkout.
+    for arg in argv {
+        if arg == "--example" || arg.starts_with("--example=") || arg == "--blood" || arg.starts_with("--blood=") {
+            return dispatch(argv)
+        }
+    }
     let local = argv.contains("--local")
     for arg in argv { if arg.starts_with("--local=") { local = true } }
     let ask = (argv.len() == 2 || (argv.len() == 4 && argv[2] == "--local" && !argv[3].starts_with("-")) ||

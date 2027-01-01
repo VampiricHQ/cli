@@ -1,0 +1,21 @@
+namespace vamp
+
+test "Web 0.0.19 declines deployment contracts before packaging for any target" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let project = std.r#test.TempDir.new()?
+        defer project.close_quiet()
+        let root = project.path()
+        let targets: Vec<LegacyTarget> = [.Static, .Native, .Container]
+        for target in targets { check_deployment(root, target)? }
+        std.sys.Fs.create_dir("$root/config")?
+        std.sys.write_text("$root/config/deployment.json", r#"{"schema":1,"routes":[]}"#)?
+        for target in targets {
+            try { check_deployment(root, target)?; assert false } catch {
+                Diagnostic { code, path, .. } => {
+                    assert code == "VAMP_DEPLOYMENT" && path == .Some("config/deployment.json")
+                },
+                _ => ?
+            }
+        }
+    }
+}

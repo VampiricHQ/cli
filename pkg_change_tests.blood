@@ -1,0 +1,112 @@
+namespace vamp
+
+test "package changes reject ambiguous operands, unsafe Git sources and implicit approval" {
+    for verb in ["find", "add", "remove", "update"] {
+        assert immediate(["help", "pkg", verb.clone()]).body.ok
+        assert immediate(["pkg", verb.clone()]).status is .Usage
+        assert immediate(["pkg", verb.clone(), "html", "image"]).status is .Usage
+        assert immediate(["pkg", verb.clone(), "../lib"]).status is .Usage
+        assert immediate(["pkg", verb.clone(), "html", "--apply", "yes"]).status is .Usage
+    }
+    assert immediate(["pkg", "update", "html", "--caps", "Clock"]).status is .Usage
+    assert immediate(["pkg", "remove", "html", "--test-only"]).status is .Usage
+    assert immediate(["pkg", "add", "html", "--github", "owner/repo"]).status is .Usage
+    assert immediate(["pkg", "add", "html", "--rev", "main"]).status is .Usage
+    assert immediate(["pkg", "add", "html", "--github", "owner/repo", "--rev", "main"]).status is .Usage
+    let sha = "32e47f9978097df45434ccab5a16849ffda48d57"
+    let bad = immediate(["pkg", "add", "html", "--github", "https://private-token@example.invalid/repo", "--rev", sha.clone()])
+    assert bad.status is .Usage && !std.json.encode(bad.body).contains("private-token")
+    let action = dispatch(["pkg", "add", "vamp_image", "--github", "VampiricHQ/vamp_image", "--rev", sha.clone(),
+        "--test-only", "--allow-ffi", "--caps", "Fs,Process", "--offline", "--json"])
+    let .PkgChange(request) = action.action else { fail std.NotFound {} }
+    assert action.json && request.args.offline && request.args.apply is .None
+    assert pkg_resolve_args(request) == ["--json", "pkg", "add", "github:VampiricHQ/vamp_image@$sha",
+        "--name=vamp_image", "--caps=Fs,Process", "--test", "--allow-ffi"]
+}
+
+test "package tags accept only explicit release versions and bind approval to the selected tag" {
+    let rev = "32e47f9978097df45434ccab5a16849ffda48d57"
+    for tag in ["", "main", "v", "0.0.7", "v0.0", "v0.00.7", "v0.0.7-rc", "v0.0.7^{commit}", "../v0.0.7"] {
+        assert immediate(["pkg", "add", "sample", "--github", "owner/sample", "--tag", tag.clone()]).status is .Usage
+    }
+    for verb in ["remove", "update", "find"] {
+        assert immediate(["pkg", verb.clone(), "sample", "--tag", "v0.0.7"]).status is .Usage
+    }
+    assert immediate(["pkg", "add", "sample", "--tag", "v0.0.7"]).status is .Usage
+    assert immediate(["pkg", "add", "sample", "--github", "owner/sample", "--tag", "v0.0.7", "--rev", rev.clone()]).status is .Usage
+    let action = dispatch(["pkg", "add", "sample", "--github", "owner/sample", "--tag", "v0.0.7", "--offline", "--caps", "Fs"])
+    let .PkgChange(options) = action.action else { fail std.NotFound {} }
+    assert options.args.offline && options.args.rev is .None
+    assert pkg_resolve_args(options) == ["--json", "pkg", "add", "github:owner/sample", "--tag=v0.0.7", "--name=sample", "--caps=Fs"]
+    let state = Snapshot { files: [], migrations: [] }
+    let plan = Plan { edits: [] }
+    let approval = pkg_approval("/root", "package.blood", options, state, plan)
+    let other = options.clone()
+    other.args.tag = .Some("v0.0.8")
+    assert approval != pkg_approval("/root", "package.blood", other, state, plan)
+    other.args.tag = .None
+    other.args.rev = .Some(rev)
+    assert approval != pkg_approval("/root", "package.blood", other, state, plan)
+}
+
+test "offline package changes pass Blood the explicit switch for add and update only" {
+    provide { std.sys.Env.Test } {
+        for explicit in [true, false] {
+            if !explicit { std.sys.Env.Test.set("BLOOD_OFFLINE", "1") }
+            for verb in ["add", "update", "remove"] {
+                let args: Vec<str> = ["pkg", verb.clone(), "html"]
+                if explicit { args.push("--offline") }
+                let .PkgChange(options) = dispatch(args).action else { fail std.NotFound {} }
+                let command = pkg_change_command("/garden", options, "0.0.24")
+                assert (command.env ?? []).contains("BLOOD_OFFLINE=1")
+                assert command.args.contains("--offline") == (verb != "remove")
+            }
+        }
+    }
+}
+
+test "package lookup checks exact catalog entries and excludes guide examples and descriptions" {
+    let guide = PkgGuide { topic: "packages", text: "- `other`: example\n# Blood packages\n- `sql`, `sql.sqlite`: private `other`\n" }
+    let child = ChildReport { status: 0, stdout: std.json.encode(guide) }
+    let query = PkgChange { name: "sql.sqlite", operation: "find", blood: "0.0.24" }
+    let found = pkg_find(child, query)?
+    assert found.body.ok && !std.json.encode(found.body).contains("private")
+    for name in ["other", "sqlite", "sq"] {
+        query.name = name.clone()
+        assert (try pkg_find(child, query)) is .Err(issue) && issue.code == "VAMP_PKG_NOT_FOUND"
+    }
+    assert (try pkg_find(.{ status: 0, stdout: "{}" }, query)) is .Err(issue) && issue.code == "VAMP_PKG_UNSUPPORTED"
+}
+
+test "package approval covers source, member, workspace inputs, permissions and staged output" {
+    let .PkgChange(options) = dispatch(["pkg", "add", "html"]).action else { fail std.NotFound {} }
+    let state = Snapshot { files: [.{ path: "package.lock", content: .Some("old") }], migrations: [] }
+    let plan = Plan { edits: [.{ change: .{ path: "package.lock", operation: "update", reason: "resolution" },
+        before: .Some("old"), after: .Some("new") }] }
+    let token = pkg_approval("/root", "package.blood", options, state, plan)
+    assert schema_hex(token)
+    assert token != pkg_approval("/other", "package.blood", options, state, plan)
+    assert token != pkg_approval("/root", "app/package.blood", options, state, plan)
+    let .PkgChange(ffi) = dispatch(["pkg", "add", "html", "--allow-ffi"]).action else { fail std.NotFound {} }
+    assert token != pkg_approval("/root", "package.blood", ffi, state, plan)
+    let edits = Plan { edits: [] }
+    assert token != pkg_approval("/root", "package.blood", options, state, edits)
+    state.files.push(.{ path: "other/package.blood", content: .Some("unrelated change") })
+    assert token != pkg_approval("/root", "package.blood", options, state, plan)
+}
+
+test "dependency changes require an explicit compiler pin and never follow linked manifests" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/garden")?
+        std.sys.write_text("/garden/package.blood", "Package { name: \"garden\" }")?
+        std.sys.write_text("/garden/package.lock", "Lock { deps: [] }")?
+        let project = setup_plan("/garden", true)?
+        assert project.pin.is_empty()
+        let state = pkg_change_snapshot(project)?
+        assert original(state, "package.lock")? == .Some("Lock { deps: [] }")
+        std.sys.Fs.rename("/garden/package.lock", "/garden/private")?
+        std.sys.Fs.symlink("/garden/private", "/garden/package.lock")?
+        let result: Option<Snapshot> = try pkg_change_snapshot(project)
+        assert result is .None
+    }
+}

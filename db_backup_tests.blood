@@ -1,0 +1,72 @@
+namespace vamp
+
+test "backup diagnostics keep recognized failures and never echo the maintenance stderr" {
+    for (code, status) in [("USAGE", 2u8), ("STALE", 2u8), ("BUSY", 1u8), ("MISSED", 1u8),
+        ("INVALID", 1u8), ("IO", 1u8)] {
+        let reply = db_backup_error("db backup run", status, "HC_BACKUP_$code fixture-private\n")
+        assert exit_code(reply.status) == status && reply.body.errors[0].code == "VAMP_BACKUP_$code"
+        assert !render(reply).contains("fixture-private")
+    }
+    let unknown = db_backup_error("db backup run", 3, "unknown fixture-private")
+    assert unknown.body.errors[0].code == "VAMP_BACKUP_FAILED" && exit_code(unknown.status) == 1
+    assert !render(unknown).contains("fixture-private")
+}
+
+test "the human backup review includes the whole approval and keeps text on one line per field" {
+    let receipt = std.json.Value.parse(r#"{"approval":"abc","next_run":42,"checks":["a","b"],"text":"a\nb"}"#)?
+    let text = render_db_backup(receipt)
+    assert text == "approval  abc\nnext run  42\nchecks  [\"a\",\"b\"]\ntext  a\\nb\n"
+}
+
+test "backup actions are discoverable without an app and reject incomplete or sensitive arguments" {
+    for verb in ["plan", "apply", "run", "tick", "status", "cancel", "cleanup", "drill", "restore"] {
+        let info = immediate(["help", "db", "backup", verb.clone()])
+        assert info.body.ok && info.body.data.commands.len() == 1
+        let command = info.body.data.commands[0]
+        assert command.path == "db backup $verb" && !command.requires_app
+        assert command.mutating == (verb != "plan" && verb != "status")
+        let empty = immediate(["db", "backup", verb.clone(), "--json"])
+        assert empty.status is .Usage && empty.body.command == command.path
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["apply", "policy", "source", "state"],
+        ["run", "state", "fixture-value"],
+        ["drill", "state", "--key=fixture-value"],
+        ["restore", "state", "id", ""],
+        ["plan", "policy", "source", "state", "--token=fixture-value"],
+        ["status", "--key", "fixture-value"],
+    ]
+    for args in invalid {
+        let words: Vec<str> = ["db", "backup", "--json"]
+        for arg in args { words.push(arg.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !render(reply).contains("fixture-value")
+    }
+}
+
+test "backup and protection cleanup require an explicit lowercase retained ID and bind the result to it" {
+    let id = "0123456789abcdef0123456789abcdef"
+    let action = dispatch(["db", "backup", "cleanup", "private state", id.clone(), "--json"])
+    let .DbBackup(name, actual) = action.action else { fail std.NotFound {} }
+    assert action.json && name == "db backup cleanup"
+    assert actual == ["policy", "cleanup", "private state", id.clone()]
+    for group in ["backup", "protection"] {
+        for bad in ["latest", "", "fixture-private", "0123456789ABCDEF0123456789ABCDEF",
+            id.replace("f", "g"), "${id}0", std.text.repeat("0", 31)] {
+            let reply = immediate(["db", group.clone(), "cleanup", "state", bad.clone(), "--json"])
+            assert reply.status is .Usage && !render(reply).contains("fixture-private")
+        }
+        assert immediate(["db", group.clone(), "cleanup", "state"]).status is .Usage
+        assert immediate(["db", group.clone(), "cleanup", "state", id.clone(), "extra"]).status is .Usage
+    }
+    let args = ["protection", "cleanup", "state", id.clone()]
+    let raw = r#"{"status":"cleanup_complete","id":"ID","sequence":7}"#.replace("ID", id)
+    let result = std.json.Value.parse(raw)?
+    assert cleanup_result(id, result) && protection_result(args, result)
+    for invalid in [raw.replace("cleanup_complete", "verified"), raw.replace(id, id.replace("a", "b")),
+        raw.replace("sequence", "other"), raw.replace("7}", "-1}"),
+        raw.replace("7}", r#"7,"checks":[]}"#), raw.replace("7}", r#"7,"internal":"fixture-private"}"#)] {
+        let value = std.json.Value.parse(invalid)?
+        assert !cleanup_result(id, value) && !protection_result(args, value)
+    }
+}

@@ -41,6 +41,7 @@ priv fn execute_generation(root: str, available: Vec<Generator>, request: Genera
     needs { std.sys.Fs } {
     let name = canonical_generator(request.name)
     try {
+        if name == "generate feature" { return generate_feature(root, request)? }
         let decoded = component_resource(name, request.args)?
         let resource = resolve_associations(root, name, linked_spec(root, name, decoded)?)?
         let ctx = context_for(root, name, resource)?
@@ -67,7 +68,8 @@ priv fn execute_generation(root: str, available: Vec<Generator>, request: Genera
 
 priv fn generate_in_project(request: GenerationRequest) -> Reply needs { std.sys.Fs } {
     try {
-        let _ = component_resource(canonical_generator(request.name), request.args)?
+        if request.name == "generate feature" { let _ = feature_input(request.args)? }
+        else { let _ = component_resource(canonical_generator(request.name), request.args)? }
         let project = compatible_project(std.sys.Fs.resolve(".")?)?
         execute_generation(project.root, generators(), request)
     } catch {

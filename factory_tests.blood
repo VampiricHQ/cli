@@ -17,6 +17,9 @@ priv fn factory_test_inputs(parent: str, request: NewRequest) -> Vec<str>
 }
 
 test "factory recognizes only the exact default static publication sources and runtime" {
+    // The CLI may be compiled against development Web while the publication
+    // cache still targets the last release. Always check the exact same pin.
+    let web = provide { std.sys.SystemEnv } { std.sys.Env.var("VAMP_TEST_FACTORY_WEB") ?? "web" }
     provide { std.sys.SystemFs, std.sys.Env.Test } {
         let temp = std.r#test.TempDir.new_in("/tmp", "vamp-factory")?
         defer temp.close_quiet()
@@ -27,7 +30,7 @@ test "factory recognizes only the exact default static publication sources and r
         for name in ["x/../post", "Title", "vamp_web", "vamp_server", "html", "sql", "vamp_hemocortex"] {
             assert !factory_name(name)
         }
-        let request = NewRequest { app: app.name.clone(), local: "web", static: true, hemocortex: true, dry_run: true }
+        let request = NewRequest { app: app.name.clone(), local: web.clone(), static: true, hemocortex: true, dry_run: true }
         for browser in [false, true] {
             request.wasm = browser
             let files = factory_test_inputs(temp.path(), request)?

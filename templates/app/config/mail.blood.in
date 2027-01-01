@@ -7,8 +7,57 @@ priv fn preview_mail(name: str) -> Option<vamp_web.MailEnvelope> fails { vamp_we
     .None
 }
 
+// vamp:offline-mail 1
+// Account providers can call these hooks after accepting a sign-up or reset
+// request. Test dispatch supplies no identity provider, credentials or ticket.
+priv service AppMail {
+    fn deliver(key: str, target: vamp_web.MailTarget, letter: vamp_web.MailEnvelope) -> Option<vamp_web.MailEnvelope>
+}
+
+priv layer OfflineMail: AppMail {
+    fn deliver(key: str, target: vamp_web.MailTarget, letter: vamp_web.MailEnvelope) -> Option<vamp_web.MailEnvelope> {
+        if !letter.sender.ends_with(".invalid") || !letter.recipient.ends_with(".invalid") { return .None }
+        let recorder = vamp_web.RecordingMail.new()
+        if recorder.deliver(key, target, letter) != .Accepted { return .None }
+        .Some(recorder.messages()[0].clone())
+    }
+}
+
+priv fn signup_notice(target: vamp_web.MailTarget) -> Option<vamp_web.MailEnvelope> needs { AppMail } {
+    AppMail.deliver("signup", target, .{
+        sender: "accounts@example.invalid", recipient: target.address.clone(), subject: "Confirm your __APP__ sign-up",
+        text: "Welcome to __APP__. Confirm your email at https://example.invalid/signup",
+        html: "<p>Welcome to __APP__. <a href=\"https://example.invalid/signup\">Confirm your email</a></p>",
+    })
+}
+
+priv fn reset_notice(target: vamp_web.MailTarget) -> Option<vamp_web.MailEnvelope> needs { AppMail } {
+    AppMail.deliver("reset", target, .{
+        sender: "accounts@example.invalid", recipient: target.address.clone(), subject: "Reset your __APP__ password",
+        text: "Reset your __APP__ password at https://example.invalid/reset. Ignore this message if you did not request a reset.",
+        html: "<p><a href=\"https://example.invalid/reset\">Reset your __APP__ password</a></p><p>Ignore this message if you did not request a reset.</p>",
+    })
+}
+
+@derive(std.Json)
+priv struct OfflineNotice { version: u64 = 1, kind: str, letter: vamp_web.MailEnvelope }
+
 /// Deliberately has no database, transport, filesystem or network effect.
 priv fn dispatch_mail(args: [str]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() == 3 && args[1] == "test" {
+        let target = vamp_web.MailTarget { address: "alex@example.invalid", title: "Alex", consent: true, visible: true }
+        provide { OfflineMail } {
+            let result = match args[2] {
+                "signup" => signup_notice(target),
+                "reset" => reset_notice(target),
+                _ => return 2,
+            }
+            let letter = result ?? return 1
+            let notice = OfflineNotice { kind: args[2].clone(), letter }
+            std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(notice)}\n")?
+            return 0
+        }
+    }
     if args.len() != 4 || args[1] != "preview" || args[3] != "weekly" { return 2 }
     let result = preview_mail(args[2]) ?? return 1
     let letter = result ?? return 2

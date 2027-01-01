@@ -12,7 +12,7 @@ priv fn factory_runtime_matches(key: str) -> bool {
 // A hand-renamed app can have a valid identifier but shadow a package
 // in the pinned lock. Blood refuses to compile such a workspace.
 priv fn factory_name(name: str) -> bool {
-    let options = NewOptions { names: [name.clone()], yes: true, local: .None, example: .None,
+    let options = NewOptions { names: [name.clone()], yes: true, local: .None, example: .None, blood: .None,
                                database: .None, style: .None }
     if !(parse_new(options) is .New(_)) { return false }
     match name {

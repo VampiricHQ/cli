@@ -1,0 +1,207 @@
+namespace vamp
+
+priv fn forward_feature(batch: Batch, version: u64, next_version: u64) -> str {
+    let table = batch.resource.names.plural
+    if next_version >= 9223372036854775807 {
+        return "Keep migration history. No higher migration number is available. Review vamp db status before planning a forward migration."
+    }
+    let next = migration_digits(next_version)
+    "If migration $version is applied, keep its history. Stop new writes, archive $table and review a forward migration database/changes/${next}_retire_$table.blood. Check vamp db status before migrating."
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct FeatureRecipe {
+    version: u64
+    generators: Vec<str>
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct FeatureChoice {
+    name: str
+    recipe: FeatureRecipe
+    behavior_forms: bool
+}
+
+priv fn feature_command() -> Command {
+    Command { handler: .Generate, info: CommandInfo {
+        path: "generate feature", usage: "vamp generate feature RECIPE MODEL [FIELD:TYPE ...] [--plural NAME] [--dry-run]",
+        description: "Plan or apply one recipe from config/features with a single undo receipt.",
+        arguments: ["RECIPE", "MODEL", "[FIELD:TYPE[=DEFAULT] ...]", "[--plural NAME]", "[--dry-run]"],
+        requires_app: true, mutating: true,
+        examples: ["vamp generate feature notify Comment body:str --dry-run --json"],
+    } }
+}
+
+priv fn feature_input(args: Vec<str>) -> ResourceSpec fails { SpecError } {
+    if args.len() < 2 || !valid_identifier(args[0]) || args[0].len() > 64 {
+        fail bad_field("feature", "Supply a recipe name and model, for example notify Comment body:str")
+    }
+    let spec = component_resource("generate feature", args.slice(1, args.len()))?
+    if !feature_model(spec) { fail bad_field("feature", "Choose scalar fields and a single generated id") }
+    spec
+}
+
+priv fn feature_model(spec: ResourceSpec) -> bool {
+    !spec.owned && spec.key.is_empty() && spec.parent is .None && !spec.fields.any({ f => f.reference is .Some })
+}
+
+priv fn feature_path(name: str) -> str fails { Diagnostic } {
+    if !valid_identifier(name) || name.len() > 64 { fail plan_problem("config/features", "Invalid recipe name") }
+    "config/features/$name.json"
+}
+
+priv fn validate_feature_recipe(recipe: FeatureRecipe, path: str) fails { Diagnostic } {
+    let invalid = plan_problem(path, "Start a version 1 recipe with scaffold or resource. Add policy, helper, job or mailer at most once each")
+    let steps = recipe.generators
+    if recipe.version != 1 || steps.is_empty() || (steps[0] != "scaffold" && steps[0] != "resource") { fail invalid }
+    let seen: Vec<str> = []
+    for i in 1..steps.len() {
+        let kind = steps[i]
+        if seen.contains(kind) || (kind != "policy" && kind != "helper" && kind != "job" && kind != "mailer") { fail invalid }
+        seen.push(kind.clone())
+    }
+}
+
+priv fn read_feature(state: Snapshot, path: str) -> FeatureRecipe fails { Diagnostic } {
+    let source = original(state, path)? ?? fail plan_problem(path, "Create the project recipe before generating a feature")
+    if source.len() > 4096 { fail plan_problem(path, "Keep the feature recipe within 4096 bytes") }
+    let recipe = std.json.decode<FeatureRecipe>(source) ?? fail plan_problem(path, "Use a version 1 JSON feature recipe")
+    validate_feature_recipe(recipe, path)?
+    recipe
+}
+
+// A project can change a recipe for future models. Reconstruct existing
+// features from their recorded, validated steps, never from output paths.
+priv fn checked_feature(record: Receipt, path: str) -> FeatureChoice fails { Diagnostic } {
+    let invalid = plan_problem(path, "Review the original feature receipt and generator version")
+    let choice = record.feature ?? fail invalid
+    let version = record.migration ?? fail invalid
+    if record.version != 1 || record.generator != "generate feature" || !known_template(record) ||
+        version == 0 || version >= 9223372036854775807 || !valid_identifier(choice.name) || choice.name.len() > 64 { fail invalid }
+    validate_feature_recipe(choice.recipe, path)?
+    let spec = existing_spec(record, path)?
+    if !feature_model(spec) || receipt_path(record.generator, spec)? != path { fail invalid }
+    choice.clone()
+}
+
+priv fn uses_queue(choice: FeatureChoice) -> bool {
+    choice.recipe.generators.contains("job") || choice.recipe.generators.contains("mailer")
+}
+
+// Streams and editor behaviors both need an actual scaffold. A resource
+// recipe declares a model but supplies no editor or reader endpoints.
+priv fn recorded_scaffold(state: Snapshot, names: ResourceNames, missing: Diagnostic) -> ResourceSpec fails { Diagnostic } {
+    let direct = ".vamp/generators/scaffold-${names.singular}.json"
+    let feature = ".vamp/generators/feature-${names.singular}.json"
+    let from_feature = original(state, feature)? is .Some
+    if from_feature && original(state, direct)? is .Some {
+        fail plan_problem(feature, "Review competing scaffold and feature receipts before extending this model")
+    }
+    let path = if from_feature { feature } else { direct }
+    let record = std.json.decode<Receipt>(original(state, path)? ?? fail missing.clone()) ?? fail missing.clone()
+    if record.version != 1 || record.model != names.record || !known_template(record) { fail missing.clone() }
+    if from_feature {
+        let choice = checked_feature(record, path)?
+        if choice.recipe.generators[0] != "scaffold" { fail missing.clone() }
+    } else if record.generator != "generate scaffold" { fail missing.clone() }
+    existing_spec(record, path)?
+}
+
+priv fn feature_batch(root: str, name: str, spec: ResourceSpec, undo: bool = false) -> Batch needs { std.sys.Fs } fails { Diagnostic } {
+    let path = feature_path(name)?
+    if !feature_model(spec) { fail plan_problem(path, "Use scalar fields and a single id") }
+    let owner = "generate feature"
+    let receipt = receipt_path(owner, spec)?
+    let inputs: Vec<str> = [receipt.clone()]
+    if !undo { inputs.push(path.clone()) }
+    let state = snapshot(root, inputs)?
+    let invalid = plan_problem(receipt, "Check the original recipe, model and migration before regenerating")
+    let recorded: Option<FeatureChoice> = .None
+    let install = false
+    let migration: Option<u64> = .None
+    if original(state, receipt)? is .Some(raw) {
+        let prior = std.json.decode<Receipt>(raw) ?? fail invalid
+        recorded = .Some(checked_feature(prior, receipt)?)
+        install = installs_queue(prior)
+        migration = prior.migration
+    }
+    let recipe = if undo { (recorded ?? fail invalid).recipe.clone() } else { read_feature(state, path)? }
+    let base = "generate ${recipe.generators[0]}"
+    let ctx = context_for(root, base, spec, owner)?
+    let selected = reader_template(root, base, spec, mut ctx, owner)?
+    let choice = FeatureChoice { name: name.clone(), recipe: recipe.clone(), behavior_forms: ctx.behavior_forms }
+    let version = ctx.number.parse_u64() ?? fail invalid
+    if (spec.names.plural == "vamp_jobs" || spec.names.plural == "vamp_job_effects") &&
+        (uses_queue(choice) || queue_number(state.migrations, QUEUE_MIGRATION)? is .Some) {
+        fail plan_problem(path, "Choose a table name outside the job queue schema with --plural NAME")
+    }
+    if recorded is .Some(saved) {
+        if saved.name != name || saved.recipe != recipe || migration != .Some(version) { fail invalid }
+        choice.behavior_forms = saved.behavior_forms
+        ctx.behavior_forms = saved.behavior_forms
+    } else if uses_queue(choice) && queue_number(state.migrations, QUEUE_MIGRATION)? is .None {
+        if version >= 9223372036854775806 { fail plan_problem(path, "Two migration numbers are needed") }
+        version += 1
+        ctx.number = migration_digits(version)
+        install = true
+    }
+    let files: Vec<Proposal> = []
+    if install {
+        if version < 2 || !uses_queue(choice) { fail invalid }
+        for file in move queue_installer(ctx.app, migration_digits(version - 1)) { files.push(file) }
+    }
+    // Only the batch owns the queue. A child must never allocate another number.
+    let worker = RenderContext { app: ctx.app.clone() }
+    for step in recipe.generators {
+        let outputs = match step {
+            "scaffold" => scaffold_files(spec, ctx),
+            "resource" => resource_files(spec, ctx),
+            "policy" => policy_files(spec, ctx),
+            "helper" => helper_files(spec, ctx),
+            "job" => {
+                let job = component_resource("generate job", ["Notify${spec.names.record}"]) ?? fail invalid
+                job_files(job, worker)
+            },
+            "mailer" => {
+                let mailer = component_resource("generate mailer", ["${spec.names.record}Notice"]) ?? fail invalid
+                mailer_files(mailer, worker)
+            },
+            _ => fail invalid,
+        }
+        for file in move outputs { files.push(file) }
+    }
+    Batch { name: owner, resource: spec.clone(), proposals: files, migration: .Some(version), reader_template: selected,
+            reader_seo: ctx.reader_seo, feature: .Some(choice) }
+}
+
+/// Preview additions only. A shared registry can contain unrelated private app code.
+priv fn feature_diff(batch: Batch, work: Prepared) -> str {
+    let diff = ""
+    for edit in work.plan.edits {
+        let path = edit.change.path
+        if edit.before == edit.after || path == work.receipt { continue }
+        diff.push("+++ $path\n")
+        for item in batch.proposals {
+            if item.path != path { continue }
+            if item.registration is .Some(key) { diff.push("@@ $key @@\n") }
+            for line in owned_text(item).lines() { diff.push("+$line\n") }
+        }
+    }
+    diff
+}
+
+priv fn generate_feature(root: str, request: GenerationRequest) -> Reply needs { std.sys.Fs } fails { SpecError, Diagnostic } {
+    let spec = feature_input(request.args)?
+    let batch = feature_batch(root, request.args[0], spec)?
+    let work = prepare(root, batch)?
+    let reply = plan_reply(request.name, work.plan)
+    if !reply.body.ok { return reply }
+    if request.dry_run { reply.body.data.diff = feature_diff(batch, work) }
+    else { apply_plan(root, work)? }
+    reply.body.data.reader_template = batch.reader_template.clone()
+    reply.body.data.summary = "${request.args[0]} · ${spec.names.record} · ${work.receipt}"
+    reply.body.next = ["vamp test ${spec.names.request_test}", "vamp db status", "vamp destroy feature ${spec.names.record} --dry-run"]
+    reply
+}

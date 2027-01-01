@@ -45,12 +45,11 @@ priv fn recorded_behavior(record: Receipt, path: str) -> ResourceSpec fails { Di
 priv fn behavior_spec(root: str, input: ResourceSpec) -> ResourceSpec needs { std.sys.Fs } fails { Diagnostic } {
     let target = input.behavior ?? fail plan_problem(BEHAVIOR_CONFIG, "Supply --resource MODEL")
     let path = ".vamp/generators/scaffold-${target.owner.singular}.json"
-    let state = snapshot(root, [path.clone(), BEHAVIOR_CONFIG, target.owner.model.clone()])?
+    let state = snapshot(root, [path.clone(), ".vamp/generators/feature-${target.owner.singular}.json",
+        BEHAVIOR_CONFIG, target.owner.model.clone()])?
     let invalid = plan_problem(path, "Generate a scaffold with an editable text field for ${target.owner.record} first")
-    let receipt = std.json.decode<Receipt>(original(state, path)? ?? fail invalid) ?? fail invalid
-    if receipt.version != 1 || receipt.generator != "generate scaffold" || receipt.model != target.owner.record ||
-       !known_template(receipt) || original(state, target.owner.model)? is .None { fail invalid }
-    let scaffold = existing_spec(receipt, path)?
+    if original(state, target.owner.model)? is .None { fail invalid }
+    let scaffold = recorded_scaffold(state, target.owner, invalid)?
     let owner = scaffold.names
     let registry = original(state, BEHAVIOR_CONFIG)? ?? ""
     if !registry.contains("fn editor_behavior(") || registry.count("// vamp:begin behaviors") != 1 ||

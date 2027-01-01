@@ -1,0 +1,52 @@
+namespace vamp
+
+@derive(std.Json)
+priv struct CloudChange { operation: str, target: u64, lock_sha256: str, approval: str }
+
+priv fn parse_rehearsal(name: str, args: Vec<str>) -> Action {
+    let request = CloudRequest { name: name.clone() }
+    let selected = false
+    let i = 0u64
+    while i < args.len() {
+        let option = args[i]
+        i += 1
+        if option == "--rehearse" && !selected {
+            selected = true
+            continue
+        }
+        if i >= args.len() { return cloud_options_error(name) }
+        let value = args[i]
+        i += 1
+        if option == "--apply" && request.apply.is_empty() && schema_hex(value) {
+            request.apply = value.clone()
+            continue
+        }
+        if !request.operation.is_empty() { return cloud_options_error(name) }
+        let target = std.num.parse_u64(value) ?? return cloud_options_error(name)
+        if target == 0 || "$target" != value { return cloud_options_error(name) }
+        request.target = target
+        if name == "cloud rollback" && option == "--release" { request.operation = "rollback" }
+        else if name != "cloud rollback" && option == "--retry" { request.operation = "retry" }
+        else if name != "cloud rollback" && option == "--edition" && target <= 2 { request.operation = "verify" }
+        else { return cloud_options_error(name) }
+    }
+    if !selected || request.operation.is_empty() { return cloud_options_error(name) }
+    .Cloud(request)
+}
+
+priv fn rehearsal_report(request: CloudRequest, link: CloudLink, report: CloudReport, title: str)
+    -> Reply fails { Diagnostic } {
+    let text = "$title\nLocal fixture · ${request.operation} ${request.target} · ${report.state}"
+    if request.apply.is_empty() {
+        if report.state != "review" || !schema_hex(report.approval) ||
+            !schema_hex(report.binary_sha256) || !schema_hex(report.client_sha256) { fail cloud_invalid() }
+        text.push("\nLock ${link.lock_sha256}\nBinary ${report.binary_sha256}\nClient ${report.client_sha256}")
+        text.push("\nReview the project and checksums. To queue this check, repeat with --apply ${report.approval}")
+    } else {
+        if report.state != "queued" && report.state != "replayed" { fail cloud_invalid() }
+        if report.history.is_empty() || report.history[0].operation != request.operation { fail cloud_invalid() }
+        text.push("\nCheck #${report.history[0].id}. Follow it with vamp cloud status.")
+    }
+    text.push("\nNo local source was uploaded. Public traffic is unchanged.")
+    success(request.name, Data { summary: text, cloud: .Some(report.clone()) })
+}

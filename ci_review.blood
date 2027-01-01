@@ -1,0 +1,237 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+priv struct CiChange { path: str, change: str }
+
+@derive(std.Json, Eq)
+priv struct CiAssets {
+    directory: str
+    files: u64 = 0
+    bytes: u64 = 0
+    @std.Json(omit_empty) budget: Option<u64> = .None
+    @std.Json(omit_empty) largest: str = ""
+    largest_bytes: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct CiReview {
+    base: str
+    revision: str
+    migrations: Vec<CiChange> = []
+    api: Vec<CiChange> = []
+    browser: str = "not requested"
+    @std.Json(omit_empty) accessibility: Option<SeoAudit> = .None
+    @std.Json(omit_empty) assets: Option<CiAssets> = .None
+}
+
+priv fn ci_diff_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_DIFF", message: "Cannot compare the app against the requested local Git commit.",
+        hint: .Some("Check the checkout and make sure the base commit is present locally.") }
+}
+
+priv fn ci_changed_file(mut review: CiReview, path: str, change: str) fails { Diagnostic } {
+    if !path.ends_with(".blood") { return }
+    let migration = path == "database/migrations.blood" || path.starts_with("database/changes/")
+    // Both JSON and HTML handlers use the same registry. Report potential
+    // contract inputs, without inferring compatibility from a file name.
+    let api = path == "config/routes.blood" || path == "config/api_only.blood" ||
+              path.starts_with("config/routes/") || path.starts_with("shared/") ||
+              path.starts_with("app/actions/") || path.starts_with("app/data/")
+    if !migration && !api { return }
+    if !safe_relative(path) {
+        fail Diagnostic { code: "VAMP_DIFF_PATH", message: "A changed source path cannot be displayed safely.",
+            hint: .Some("Use portable Blood file names containing letters, digits, dots, hyphens and underscores.") }
+    }
+    let item = CiChange { path: path.clone(), change: change.clone() }
+    if migration { review.migrations.push(item) } else { review.api.push(item) }
+}
+
+// Compare the final working tree to one immutable revision. Disable rename
+// detection so moving a change out of database/changes still reports a deletion.
+priv fn ci_changes(app: Project, base: str) -> CiReview needs { ToolRunner, std.sys.Env } fails { Diagnostic } {
+    let revision = git_paths(app, ["rev-parse", "--verify", "--end-of-options", "${base}^{commit}"])?.trim()
+    if !valid_base(revision) { fail ci_diff_error() }
+    let review = CiReview { base: base.clone(), revision }
+    let edits = git_paths(app, ["diff", "--relative", "--no-ext-diff", "--no-textconv", "--no-renames",
+        "--name-status", "-z", review.revision.clone(), "--", "."])?
+    let extra = git_paths(app, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."])?
+    let status = ""
+    for item in edits.split("\0") {
+        if status.is_empty() {
+            status = item.clone()
+        } else {
+            let change = match status {
+                "A" => "added", "D" => "deleted", "M" | "T" => "modified",
+                _ => fail ci_diff_error(),
+            }
+            ci_changed_file(mut review, item, change)?
+            status = ""
+        }
+    }
+    if !status.is_empty() { fail ci_diff_error() }
+    for path in extra.split("\0") { ci_changed_file(mut review, path, "added")? }
+    review.migrations.sort_by { a, b => a.path.cmp(b.path) }
+    review.api.sort_by { a, b => a.path.cmp(b.path) }
+    review
+}
+
+// Use the output selected by build_project, never a stale dist from an older
+// build or the source assets for a mixed release.
+priv fn ci_public_directory(binary: str) -> str {
+    if binary.is_empty() { return "dist" }
+    if binary == "$MIXED_OUTPUT/bin/server" { return "$MIXED_OUTPUT/public" }
+    "public"
+}
+
+priv fn ci_assets(app: Project, directory: str, budget: Option<u64>) -> CiAssets
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let assets = CiAssets { directory: directory.clone(), budget }
+    if !inspect_path(app.root, assets.directory, true)? {
+        if directory != "public" { fail site_error(directory, "Missing the built public directory.") }
+        return assets
+    }
+    let inventory = SiteInventory {}
+    site_inventory("${app.root}/${assets.directory}", "", mut inventory)?
+    for entry in inventory.entries {
+        if entry.path.ends_with("/") || entry.path.ends_with(".html") { continue }
+        assets.files += 1
+        assets.bytes += entry.bytes
+        if entry.bytes > assets.largest_bytes || (entry.bytes == assets.largest_bytes && entry.path < assets.largest) {
+            assets.largest = entry.path.clone()
+            assets.largest_bytes = entry.bytes
+        }
+    }
+    assets
+}
+
+priv fn ci_accessibility(audit: SeoAudit) -> SeoAudit {
+    let result = SeoAudit { checked: audit.checked, unchecked: audit.unchecked }
+    for page in audit.pages {
+        let issues: Vec<SeoFinding> = []
+        for finding in page.findings {
+            if finding.code.starts_with("a11y.") || !page.checked { issues.push(finding.clone()) }
+        }
+        if !issues.is_empty() {
+            result.findings += issues.len()
+            result.pages.push(.{ path: page.path.clone(), source: page.source.clone(), checked: page.checked, findings: issues })
+        }
+    }
+    result
+}
+
+priv fn ci_audit(app: Project, directory: str) -> SeoAudit
+    needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let report = if directory != "public" {
+        seo_static(app, "${app.root}/$directory", SeoOptions { paths: [], origin: .None, from_dist: false, database: .None, feed: .None })?
+    } else { seo_report(seo_routes(app, [])?) }
+    let audit = report.body.data.audit ?? fail seo_probe_problem("Missing the page audit.")
+    ci_accessibility(audit)
+}
+
+priv fn ci_reject(mut result: Reply, move issue: Diagnostic, next: str) {
+    result.status = .Failed
+    result.body.ok = false
+    result.body.errors.push(issue)
+    if !result.body.next.contains(next) { result.body.next.push(next.clone()) }
+}
+
+priv fn ci_assess(mut result: Reply, review: CiReview) {
+    if review.assets is .Some(assets) && assets.budget is .Some(limit) && assets.bytes > limit {
+        ci_reject(mut result, Diagnostic { code: "VAMP_ASSET_BUDGET", path: .Some("${assets.directory}/${assets.largest}"),
+            message: "Assets total ${assets.bytes} bytes, over the $limit byte budget. Largest file is ${assets.largest_bytes} bytes." },
+            "vamp ci --review --base ${review.base} --asset-budget $limit --json")
+    }
+    if review.accessibility is .Some(audit) && (audit.findings > 0 || audit.unchecked > 0) {
+        ci_reject(mut result, Diagnostic { code: "VAMP_ACCESSIBILITY",
+            message: "Found ${audit.findings} accessibility or rendering issues. Check the listed pages." }, "vamp seo audit --json")
+    }
+}
+
+priv fn ci_summary(review: CiReview) -> str {
+    let text = "Review against ${review.base}  ${review.revision}\n"
+    text.push("Migration files  ${review.migrations.len()}\n")
+    for item in review.migrations { text.push("  ${item.change}  ${item.path}\n") }
+    text.push("API inputs  ${review.api.len()}\n")
+    for item in review.api { text.push("  ${item.change}  ${item.path}\n") }
+    text.push("Browser  ${review.browser}")
+    if review.assets is .Some(assets) {
+        text.push("\nAssets  ${assets.directory}/  ${assets.files} files  ${assets.bytes} bytes")
+        if assets.budget is .Some(limit) { text.push("  budget $limit bytes") }
+    }
+    if review.accessibility is .Some(audit) {
+        if audit.checked + audit.unchecked == 0 { text.push("\nAccessibility  no public HTML pages") }
+        else {
+            text.push("\nAccessibility  ${audit.checked} checked  ${audit.unchecked} unchecked  ${audit.findings} findings")
+            text.push(render_seo(audit, false))
+        }
+    }
+    text
+}
+
+// Run the normal frozen pipeline first. The browser can reuse its native app.
+priv fn execute_ci_review(options: CiOptions) -> Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, ToolRunner, std.sys.Net, std.sys.Poll,
+            std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
+    try {
+        let app = tool_project(std.sys.Fs.resolve(".")?)?
+        if app.plain {
+            return failure("ci", Diagnostic { code: "VAMP_NO_APP", message: "Run --review inside a Vampiric Web application.",
+                hint: .Some("Use vamp ci for a plain Blood package or workspace.") })
+        }
+        let base = options.base ?? "HEAD"
+        let review = try { ci_changes(app, base)? } catch {
+            problem => {
+                let issue = if problem.code == "VAMP_DIFF" { ci_diff_error() } else { problem }
+                let failed = failure("ci", issue)
+                failed.body.next.push("vamp ci --review --base $base --json")
+                return failed
+            },
+        }
+        if options.system { review.browser = "not run" }
+        let result = execute_ci(app, options.parallel ?? 2)?
+        let run = result.body.data.ci.clone() ?? return result
+        if result.body.ok {
+            let directory = ci_public_directory(result.body.data.binary)
+            try {
+                review.assets = .Some(ci_assets(app, directory, options.asset_budget)?)
+            } catch {
+                std.sys.IoError { .. } => ci_reject(mut result, Diagnostic { code: "VAMP_ASSET_IO",
+                    message: "Could not read the built public files." }, "vamp ci --review --json"),
+                issue => ci_reject(mut result, issue, "vamp ci --review --json"),
+            }
+            try {
+                review.accessibility = .Some(ci_audit(app, directory)?)
+            } catch {
+                std.sys.IoError { .. } => ci_reject(mut result, Diagnostic { code: "VAMP_AUDIT_IO",
+                    message: "Could not inspect rendered pages." }, "vamp seo audit --json"),
+                issue => ci_reject(mut result, issue, "vamp seo audit --json"),
+            }
+            ci_assess(mut result, review)
+            if options.system {
+                let browser = execute_system(ToolRequest { name: "test system", options: .{}, system: true }, result.body.data.binary)
+                if browser.body.ok {
+                    review.browser = "passed"
+                    run.steps.push("test system")
+                    result.body.data.system = browser.body.data.system
+                    result.body.data.summary.push("\n${browser.body.data.summary}")
+                } else {
+                    review.browser = "failed"
+                    for issue in browser.body.errors { ci_reject(mut result, issue.clone(), "vamp test system --json") }
+                }
+            }
+            if result.body.ok { run.steps.push("review") }
+            else {
+                run.stopped_at = "review"
+                result.body.data.summary = result.body.data.summary.replace("CI passed", "Frozen checks passed")
+            }
+        }
+        if !result.body.data.summary.is_empty() { result.body.data.summary.push("\n") }
+        result.body.data.summary.push(ci_summary(review))
+        run.review = .Some(review)
+        result.body.data.ci = .Some(run)
+        result
+    } catch {
+        std.sys.IoError { .. } => failure("ci", Diagnostic { code: "VAMP_IO", message: "Check project files and build directories." }),
+        issue => failure("ci", issue),
+    }
+}

@@ -59,10 +59,10 @@ priv fn template_use(bytes: Option<str>) -> TemplateUse fails { Diagnostic } {
     }
 }
 
-priv fn reader_template(root: str, name: str, spec: ResourceSpec, mut ctx: RenderContext) -> Option<TemplateUse>
+priv fn reader_template(root: str, name: str, spec: ResourceSpec, mut ctx: RenderContext, owner: str = "") -> Option<TemplateUse>
     needs { std.sys.Fs } fails { Diagnostic } {
     if name != "generate view" && name != "generate scaffold" { return .None }
-    let path = receipt_path(name, spec)?
+    let path = receipt_path(if owner.is_empty() { name } else { owner }, spec)?
     let files = snapshot(root, [READER_OVERRIDE, path.clone(), READER_SEO, READER_LAYOUT])?
     // Replay the original renderer, even if the app has changed providers.
     let legacy = false

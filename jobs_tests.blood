@@ -4,8 +4,14 @@ test "job command grammar separates one-shot work, bounded inspection and parked
     assert dispatch(["jobs", "work", "--once", "--queue", "mail", "--json"]).action is .Jobs(_)
     assert dispatch(["jobs", "list", "--environment", "test", "--json"]).action is .Jobs(_)
     assert dispatch(["jobs", "retry", "7"]).action is .Jobs(_)
+    assert dispatch(["jobs", "cancel", "7"]).action is .Jobs(_)
+    for verb in ["status", "pause", "resume"] {
+        assert dispatch(["jobs", verb.clone(), "--queue", "exports"]).action is .Jobs(_)
+    }
     let bad: Vec<Vec<str>> = [
         ["jobs", "retry", "0"], ["jobs", "retry", "-1"], ["jobs", "retry", "7", "8"],
+        ["jobs", "cancel", "0"], ["jobs", "cancel", "02"], ["jobs", "cancel", "1", "--queue", "x"],
+        ["jobs", "pause", "1"], ["jobs", "resume", "--once"], ["jobs", "status", "--queue", "../other"],
         ["jobs", "retry", "1", "--once"], ["jobs", "work", "1"], ["jobs", "list", "--once"],
         ["jobs", "list", "--queue", "bad name"], ["jobs", "list", "--environment", "production"],
         ["jobs", "list", "--database", "postgres://private"],
@@ -17,6 +23,14 @@ test "job command grammar separates one-shot work, bounded inspection and parked
 }
 
 test "job commands render a compact bounded report and reject malformed application output" {
+    let stats = job_reply("jobs status", .{ status: 0, stdout:
+        r#"{"paused":true,"depth":12,"blocked":12,"running":1,"oldest_wait":45}"# })
+    assert stats.body.ok && render(stats).contains("oldest wait 45s")
+    for bad in [r#"{"paused":true,"depth":1,"blocked":2,"running":1,"oldest_wait":45}"#,
+                r#"{"paused":false,"depth":2,"blocked":1,"running":0,"oldest_wait":3,"payload":"private"}"#] {
+        let invalid = job_reply("jobs status", .{ status: 0, stdout: bad.clone() })
+        assert !invalid.body.ok && !render(invalid).contains("private")
+    }
     let list = vamp_web.JobReport { jobs: [.{ id: 1, kind: "PublishPost", version: 1, queue: "default",
         due_at: 125, state: "ready", attempts: 1 }] }
     let reply = job_reply("jobs list", .{ status: 0, stdout: std.json.encode(list) })
@@ -48,7 +62,8 @@ priv layer ToolRunner.PriorWorker: ToolRunner needs { std.sys.Fs } {
         let bad = Diagnostic { code: "BAD_WORKER", message: "Unexpected worker or build invocation." }
         let env = cmd.env ?? []
         if cmd.program == "blood" {
-            if cmd.args.len() != 5 || cmd.args[1] != "build" || cmd.args[2] != "blog.main" ||
+            if cmd.args.len() != 8 || cmd.args[1] != "build" || cmd.args[2] != "blog.main" ||
+                cmd.args.slice(5, 8) != ["--dev", "--opt", "0"] ||
                 std.json.encode(env).contains("VAMP_APP_") { fail bad }
             std.sys.write_text(cmd.args[4], "worker") ?? fail bad
             return ChildReport { status: 0, stdout: r#"{"ok":true}"# }

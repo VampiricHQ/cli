@@ -1,0 +1,147 @@
+namespace vamp
+
+test "space commands take preview arguments and use an empty capability probe" {
+    provide { std.sys.Env.Test } {
+        for name in ["HC_BACKUP_DEST_OFFSITE", "HC_BACKUP_KEY_BACKUP_KEY", "HC_BACKUP_ORIGINALS_MEDIA",
+            "HC_BACKUP_RECEIPTS_SAFE", "DATABASE_URL"] {
+            std.sys.Env.Test.set(name, "/private/$name")
+        }
+        let generation = std.text.repeat("a", 64)
+        for stem in ["original", "original-group", "replica"] {
+            let verb = "$stem-space"
+            let help = immediate(["help", "db", "protection", verb.clone()])
+            assert help.body.ok && help.body.data.commands.len() == 1
+            let info = help.body.data.commands[0]
+            assert info.path == "db protection $verb" && !info.requires_app && !info.mutating
+            let (probe, capability, limit) = protection_probe(verb)
+            assert probe == "--space-version" && capability == "protection_space=1" && limit == 20_481
+            assert info.description.contains(capability) && !info.usage.contains("APPROVAL")
+            assert maintenance_invocation("/operator", ["protection", probe]).env == .Some([])
+            let expected: Vec<str> = ["protection", verb.clone(), "private state", "app data.hcx", "8", "12"]
+            if stem == "replica" {
+                expected[3] = "mirror"
+                expected[4] = "private receipts"
+                expected[5] = generation.clone()
+            } else if stem == "original-group" { expected[2] = "private group.json" }
+            let words: Vec<str> = ["db", "--json"]
+            for field in expected { words.push(field.clone()) }
+            let request = dispatch(words)
+            let .DbProtection(name, args) = request.action else { fail std.NotFound {} }
+            assert request.json && name == info.path && args == expected
+            let cmd = protection_command("/operator", args)
+            expected[1] = "$stem-preview"
+            assert cmd.env == protection_command("/operator", expected).env
+            if stem == "replica" {
+                for bad in [generation.upper(), std.text.repeat("a", 63), std.text.repeat("g", 64)] {
+                    let invalid = words.clone()
+                    invalid[7] = bad.clone()
+                    assert immediate(invalid).status is .Usage
+                }
+                let invalid = words.clone()
+                invalid[5] = "Bad_alias"
+                assert immediate(invalid).status is .Usage
+            } else {
+                for i in [6u64, 7] {
+                    for bad in ["01", "0", "9223372036854775808", "+1"] {
+                        let invalid = words.clone()
+                        invalid[i] = bad.clone()
+                        assert immediate(invalid).status is .Usage
+                    }
+                }
+            }
+            assert immediate(["db", "protection", verb.clone(), "state"]).status is .Usage
+            words.push("unwanted-approval")
+            assert immediate(words).status is .Usage
+        }
+    }
+}
+
+priv fn space_original_fixture(count: u64) -> SpacePreview {
+    SpacePreview { version: 1, allocated_bytes: 4096, shared_allocated_bytes: 0,
+        original: .Some(original_preview_fixture(count)) }
+}
+
+priv fn space_replica_fixture() -> SpacePreview {
+    let p = ReplicaRetirement { status: "preview", destination: "mirror", generation: std.text.repeat("a", 64),
+        replacement: std.text.repeat("b", 64), oldest_ns: 10, through_ns: 20, replacement_oldest_ns: 15,
+        replacement_through_ns: 30, retained_generations: 1, files: 1, bytes: 200, original_bytes: 0,
+        shared_files: 1, shared_bytes: 300 }
+    SpacePreview { version: 1, allocated_bytes: 4096, shared_allocated_bytes: 8192, replica: .Some(move p) }
+}
+
+test "original space binds a single measured payload to the requested upload and schedule count" {
+    let solo = ["protection", "original-space", "fixture-private", "journal", "8", "12"]
+    let group = ["protection", "original-group-space", "fixture-private", "journal", "8", "12"]
+    for count in [1u64, 2, 16] {
+        let args = if count == 1 { solo } else { group }
+        let verb = args[1]
+        let report = space_original_fixture(count)
+        let raw = std.json.encode(report)
+        assert space_result(solo, raw) == (count == 1) && space_result(group, raw) == (count > 1)
+        let reply = protection_output("db protection $verb", args, original_group_stdout(raw))
+        assert reply.body.ok && render(reply) == "$raw\n" && !render(reply).contains("approval")
+        reply.json = true
+        assert render(reply).contains("\"protection\":$raw") && !render(reply).contains("fixture-private")
+        report.allocated_bytes = 0
+        assert space_result(args, std.json.encode(report))
+        for bad in [raw.replace("\"project\":8", "\"project\":9"), raw.replace("\"upload\":12", "\"upload\":13"),
+            raw.replace("\"shared_allocated_bytes\":0", "\"shared_allocated_bytes\":512"),
+            raw.replace("vault-1", "bad_name"), raw.replace("67108864", "67108865")] {
+            assert !space_result(args, bad)
+        }
+    }
+    assert !space_result(group, std.json.encode(space_original_fixture(17)))
+    assert !space_result(solo, std.json.encode(space_replica_fixture()))
+}
+
+test "replica space separates retained files from retirement candidates and permits sparse files" {
+    let generation = std.text.repeat("a", 64)
+    let args = ["protection", "replica-space", "state", "mirror", "fixture-private", generation.clone()]
+    let report = space_replica_fixture()
+    let raw = std.json.encode(report)
+    let reply = protection_output("db protection replica-space", args, original_group_stdout(raw))
+    assert reply.body.ok && render(reply) == "$raw\n" && !render(reply).contains("approval")
+    assert !space_result(args, std.json.encode(space_original_fixture(1)))
+    let shared = raw.replace("\"files\":1,\"bytes\":200", "\"files\":0,\"bytes\":0")
+    let unique = raw.replace("\"shared_files\":1,\"shared_bytes\":300", "\"shared_files\":0,\"shared_bytes\":0")
+    assert space_result(args, shared.replace("4096", "0"))
+    assert space_result(args, unique.replace("8192", "0"))
+    assert space_result(args, raw.replace("4096", "0").replace("8192", "0"))
+    for bad in [shared, unique, raw.replace("mirror", "other"), raw.replace("preview", "review"),
+        raw.replace(generation, std.text.repeat("c", 64)), raw.replace(std.text.repeat("b", 64), generation),
+        raw.replace("8192", "8193"), raw.replace("4096", "18446744073709551104"),
+        raw.replace("\"bytes\":200", "\"bytes\":80"), raw.replace("\"original_bytes\":0", "\"original_bytes\":90"),
+        raw.replace("\"shared_bytes\":300", "\"shared_bytes\":18446744073709551615"),
+        raw.replace("\"oldest_ns\":10", "\"approval\":\"\",\"oldest_ns\":10")] {
+        assert !space_result(args, bad)
+    }
+}
+
+test "space reports reject mixed, private, malformed and incomplete previews without exposing content" {
+    let args = ["protection", "original-space", "fixture-private", "journal", "8", "12"]
+    let name = "db protection original-space"
+    let report = space_original_fixture(1)
+    let raw = std.json.encode(report)
+    report.replica = space_replica_fixture().replica
+    let approval = std.text.repeat("f", 64)
+    for bad in [std.json.encode(report), r#"{"version":1,"allocated_bytes":4096,"shared_allocated_bytes":0}"#,
+        raw.replace("\"version\":1", "\"version\":2"), raw.replace("4096", "4095"),
+        raw.replace("\"original\":", "\"replica\":null,\"original\":"),
+        raw.replace("\"original\":", "\"approval\":\"$approval\",\"original\":"),
+        raw.replace("\"project\":8", "\"project\":8,\"path\":\"fixture-private\""),
+        raw.replace("\"allocated_bytes\":4096", "\"allocated_bytes\":4096,\"allocated_bytes\":4096"),
+        raw.replace("\"version\":1,\"allocated_bytes\":4096", "\"allocated_bytes\":4096,\"version\":1"),
+        "$raw\n$raw", " $raw", std.text.repeat("x", 20_481)] {
+        let result = protection_output(name, args, original_group_stdout(bad))
+        assert !result.body.ok && !render(result).contains(approval) && !render(result).contains("fixture-private")
+    }
+    let partial = original_group_stdout(raw)
+    partial.truncated = true
+    assert !protection_output(name, args, partial).body.ok
+    for code in [1u8, 2] {
+        let failed = original_group_stdout("fixture-private")
+        failed.status = .Code(code)
+        let result = protection_output(name, args, failed)
+        assert exit_code(result.status) == code && !render(result).contains("fixture-private")
+    }
+}

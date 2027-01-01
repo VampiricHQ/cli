@@ -1,0 +1,50 @@
+namespace vamp
+
+test "standalone prose about foreign fences permits reuse but native and embedded inputs still bypass it" {
+    assert workspace_local_source("namespace article\n  // A foreign fence owns its body.\npub fn main() {}\n")
+    for source in ["foreign fn run()", "// A comment\nextern fn run()", "native: true", "allow_ffi",
+        "let url = \"https://example.test\"; embed(\"style.css\")", "// end\"#; embed(\"style.css\")",
+        "// */ include_bytes(\"logo\")", r#"// ${embed(file)}"#] {
+        assert !workspace_local_source(source)
+    }
+}
+
+test "build reuse is explicit and never selects tests, deployment or migration commands" {
+    let .Tool(tool) = dispatch(["build", "--workspace", "--reuse", "--dry-run", "--json"]).action else { fail std.NotFound {} }
+    assert tool.selection is .Some(opts) && opts.reuse && opts.dry_run
+    assert dispatch(["build", "--member", "app", "--reuse"]).action is .Tool(_)
+    let bad: Vec<Vec<str>> = [["check", "--workspace", "--reuse"], ["test", "--workspace", "--reuse"],
+        ["build", "--workspace", "--dry-run"], ["build", "--reuse"], ["ci", "--reuse"],
+        ["build", "--release", "--reuse"], ["db", "migrate", "--reuse"]]
+    for args in bad { assert immediate(args).status is .Usage }
+}
+
+test "changed reuse inputs report replacements once, additions, removals and toolchain changes" {
+    let item = ReuseDecision { member: "app", output: "app/tmp/bin/app", reason: "fixture" }
+    let a = upgrade_digest("a")
+    let b = upgrade_digest("b")
+    changed_inputs(["$a:unchanged", "$a:lib/main.blood", "$a:gone", "$a:<toolchain>"],
+        ["$a:unchanged", "$b:lib/main.blood", "$b:added", "$b:<toolchain>"], mut item)
+    assert item.changed == ["<toolchain>", "added", "gone", "lib/main.blood"]
+    assert item.omitted == 0
+    let many: Vec<str> = []
+    for i in 0..35 { many.push("$a:file$i.blood") }
+    let other = ReuseDecision { member: "bin", output: "bin/tmp/bin/bin", reason: "" }
+    changed_inputs(many, [], mut other)
+    assert other.changed.len() == 32 && other.omitted == 3
+}
+
+test "preview bypasses Wasm and external locks without creating build or cache directories" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        graph_fixture()?
+        let member = Project { name: "cli", member: "apps/cli", root: "/repo/apps/cli", workspace: "/repo",
+            entry: "cli.main", pin: "0.0.24", plain: true }
+        std.sys.Env.Test.set("HOME", "/home")
+        std.sys.write_text("/repo/package.lock", "Lock { deps: [LockedDep { name: \"html\" }] }")?
+        for wasm in [false, true] {
+            let (record, slot) = workspace_reuse(member, wasm, false)
+            assert slot is .None && record.decision == "build" && record.output.ends_with(".wasm") == wasm
+        }
+        assert !std.sys.Fs.exists("/repo/apps/cli/tmp")? && !std.sys.Fs.exists("/home/.cache")?
+    }
+}

@@ -11,9 +11,29 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             .Ok(status) => return status,
             .Err(issue) => failure("blood", issue),
         },
+        .CiReview(options) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live } { execute_ci_review(options) },
         .Deploy(request) => execute_deploy_plan(request),
+        .Cloud(request) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_cloud(request) },
         .DbService(name) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live } { run_db_service(name) },
         .Blood(request) => provide { ToolRunner.Local } { execute_blood(request) },
+        .ProjectSetup(options) => provide { ToolRunner.Local } { execute_project_setup(options) },
+        .Workspace(options) => provide { ToolRunner.Local } {
+            if (try std.sys.Fs.resolve(".")) is .Ok(start) { execute_workspace(start, options) }
+            else { failure("workspace", Diagnostic { code: "VAMP_IO", message: "Could not resolve the current directory." }) }
+        },
+        .PkgReview(options) => provide { ToolRunner.Local } {
+            if (try std.sys.Fs.resolve(".")) is .Ok(start) { execute_pkg_review(start, options) }
+            else { failure(options.path, Diagnostic { code: "VAMP_IO", message: "Could not resolve the current directory." }) }
+        },
+        .PkgChange(options) => provide { ToolRunner.Local } {
+            if (try std.sys.Fs.resolve(".")) is .Ok(start) { execute_pkg_change(start, options) }
+            else { failure(options.path, Diagnostic { code: "VAMP_IO", message: "Could not resolve the current directory." }) }
+        },
+        .Performance(request) => provide { ToolRunner.Local } { execute_performance(request) },
+        .Run(request) => provide { ToolRunner.Local } { execute_run(request, plan.json) },
         .Plugin(request) => provide { ToolRunner.Local } { execute_plugin(request) },
         .DocsServer => return serve_docs(),
         .Print(output) => output,
@@ -32,17 +52,29 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             std.sys.Poll.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_server(request, plan.json) },
         .SchemaPush(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
-            std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+            std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_schema_push(options) },
         .BackendSchema(name, options) => run_backend_schema(name, options),
+        .SchemaDiff(options) => run_schema_diff(options),
         .SchemaPull(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
-            std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+            std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_schema_pull(options) },
+        .DbConnect(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_db_connect(options) },
         .Studio(options) => provide { std.sys.Signals.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } { run_studio(options, plan.json) },
         .Database(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_database(request) },
+        .DbBackup(name, args) => run_db_backup(name, args),
+        .DbRecovery(name, args) => run_db_recovery(name, args),
+        .DbPg(name, args) => run_db_pg(name, args),
+        .DbHistory(name, args) => run_db_history(name, args),
+        .DbProtection(name, args) => run_db_protection(name, args),
+        .DbContent(name, args) => run_db_content(name, args),
+        .DbWorker(name, args) => run_db_worker(name, args),
+        .DbExplain(name, args) => run_db_explain(name, args),
         .Assets(request) => provide { ToolRunner.Local } { execute_assets(request) },
         .Credentials(name) => execute_credentials(name),
-        .Runner(request) => provide { ToolRunner.Local } { execute_runner(request, plan.json) },
+        .Runner(request) => provide { ToolRunner.Local, std.tasks.PoolTasks } { execute_runner(request, plan.json) },
         .Jobs(request) => provide { ToolRunner.Local, std.sys.Signals.Live } { execute_jobs(request) },
         .Mail(request) => provide { ToolRunner.Local } { execute_mail(request) },
         .Inspect(request) => provide { ToolRunner.Local } { execute_inspect(request) },
@@ -56,6 +88,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         },
         .Expand(request) => provide { ToolRunner.Local } { execute_expand(request) },
         .Add(options) => provide { std.tasks.PoolTasks, Progress(width, "add") } { execute_add(options, plan.json) },
+        .ExtensionChange(command, options) => provide { std.tasks.PoolTasks, Progress(width, command) } {
+            change_extension(command, options)
+        },
         .Settings(value) => execute_settings(value),
         .Install => provide { ToolRunner.Local } { execute_install() },
         .Update(request) => provide { ToolRunner.Local, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } { execute_update(request) },
@@ -69,7 +104,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
     }
     let text = render_terminal(reply, color)
     try {
-        if reply.json || reply.body.ok {
+        if reply.json || reply.body.ok || reply.body.data.pg.is_some() {
             std.sys.Stdio.write_out_no_sigpipe(text)?
         } else {
             std.sys.Stdio.write_err_bytes_no_sigpipe(text)?

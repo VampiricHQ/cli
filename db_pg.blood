@@ -1,0 +1,125 @@
+namespace vamp
+
+priv fn db_pg_commands() -> Vec<Command> {
+    let commands = Vec.new<Command>()
+    let examples = Vec.new<str>()
+    for (verb, suffix, description, sample) in [
+        ("capabilities", "", "Show the Hemocortex PostgreSQL review capabilities and limits.", ""),
+        ("preflight", " FILE", "Review PostgreSQL declarations and reads without executing SQL. Save stdout for verification.", " schema.sql"),
+        ("verify", " FILE REPORT", "Compare PostgreSQL input with a saved Hemocortex review.", " schema.sql review.json"),
+    ] {
+        let name = "db pg $verb"
+        let example = "vamp $name$sample"
+        let arguments: Vec<str> = if suffix.is_empty() { [] } else { suffix.trim().split(" ") }
+        examples.push(example.clone())
+        commands.push(Command { handler: .DbPg, info: CommandInfo {
+            path: name.clone(), usage: "vamp $name$suffix", arguments, description: description.clone(),
+            examples: [example],
+        } })
+    }
+    commands.push(Command { handler: .DbPg, info: CommandInfo {
+        path: "db pg", usage: "vamp db pg COMMAND", arguments: ["COMMAND"], examples,
+        description: "Review PostgreSQL compatibility. Set VAMP_HC_MAINTAIN to the absolute path of hc_maintain.",
+    } })
+    commands
+}
+
+priv fn parse_db_pg(info: CommandInfo, args: Vec<str>) -> Action {
+    if info.path == "db pg" || args.len() != info.arguments.len() ||
+        args.any(|arg: str| arg.trim().is_empty() || arg.starts_with("-")) {
+        let usage = info.usage
+        let name = info.path
+        return .Print(usage_error(name, code: "VAMP_PG_ARGUMENTS", message: "Use $usage.", next: "vamp help $name"))
+    }
+    let verb = info.path.strip_prefix("db pg ") ?? ""
+    let argv: Vec<str> = ["pg", verb]
+    for arg in args { argv.push(arg.clone()) }
+    .DbPg(info.path.clone(), argv)
+}
+
+// Only the transport contract belongs here. Schema rules and the trusted
+// comparison of a saved review are implemented by the selected operator.
+@derive(std.Json)
+priv struct PgPins { version: u64, engine: str, max_input_bytes: u64, max_findings: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct PgReport {
+    version: u64
+    engine: str
+    capabilities: str
+    source_sha256: str
+    statements: u64
+    direct: u64
+    blocked: u64
+    translations: u64
+    findings: Vec<std.json.Value>
+}
+
+// No file names, backup aliases or application environment reach this probe.
+priv fn pg_probe(program: str) -> Option<std.json.Value> needs { std.sys.Process } {
+    let cmd = maintenance_invocation(program, ["pg", "capabilities"])
+    let output = std.sys.run_bytes(cmd, 65_536) ?? return .None
+    if output.spawn is .Some || output.truncated || output.timed_out || output.status != .Code(0) { return .None }
+    let document = maintenance_document(output.stdout) ?? return .None
+    let pins = std.json.decode<PgPins>(std.json.encode(document)) ?? return .None
+    if pins.version != 1 || !vamp_distribution.valid_version(pins.engine) ||
+        pins.max_input_bytes == 0 || pins.max_findings == 0 { return .None }
+    .Some(move document)
+}
+
+priv fn pg_result_matches(document: std.json.Value, descriptor: std.json.Value, status: u8) -> bool {
+    let report = std.json.decode<PgReport>(std.json.encode(document)) ?? return false
+    let encoded = std.json.encode(descriptor)
+    let pins = std.json.decode<PgPins>(encoded) ?? return false
+    if report.version != pins.version || report.engine != pins.engine ||
+        report.capabilities != std.enc.hex_32(std.crypto.sha256(encoded)) ||
+        report.source_sha256.len() != 64 || !std.enc.is_lower_hex(report.source_sha256) ||
+        report.findings.is_empty() || report.findings.len() > pins.max_findings { return false }
+    let direct = 0u64
+    let blocked = 0u64
+    let translations = 0u64
+    for finding in report.findings {
+        match finding.get("status") ?? return false {
+            .Str("direct") => direct += 1,
+            .Str("translation") => translations += 1,
+            .Str("blocked") => blocked += 1,
+            _ => return false,
+        }
+    }
+    let expected: u8 = if blocked > 0 { 1 } else if translations > 0 { 3 } else { 0 }
+    status == expected && blocked == report.blocked && direct == report.direct && translations == report.translations
+}
+
+priv fn run_db_pg(name: str, args: Vec<str>) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let missing = Diagnostic { code: "VAMP_PG_TOOL",
+        message: "Set VAMP_HC_MAINTAIN to the absolute path of a compatible hc_maintain executable." }
+    let program = hc_maintain_program() ?? return failure(name, missing)
+    let pins = pg_probe(program) ?? return failure(name, Diagnostic { code: "VAMP_PG_INCOMPATIBLE",
+        message: "Select an hc_maintain build with PostgreSQL preflight version 1." })
+    if name == "db pg capabilities" { return success(name, Data { pg: .Some(pins) }) }
+    let bad = Diagnostic { code: "VAMP_PG_REPORT", message: "Hemocortex did not return a complete, consistent review." }
+    let output = std.sys.run_bytes(maintenance_invocation(program, args), 8_388_608) ?? return failure(name, missing)
+    if output.spawn is .Some || output.truncated || output.timed_out { return failure(name, bad) }
+    let .Code(status) = output.status else { return failure(name, bad) }
+    if status == 2 {
+        let stale = std.text.from_utf8_lossy(output.stderr).starts_with("HC_PG_STALE ")
+        let reply = failure(name, if stale {
+            Diagnostic { code: "VAMP_PG_STALE", message: "The review is stale. Review the current input and capabilities again." }
+        } else {
+            Diagnostic { code: "VAMP_PG_INPUT", message: "Check the input paths, UTF-8, file size and saved report." }
+        })
+        reply.status = .Usage
+        return move reply
+    }
+    let document = maintenance_document(output.stdout) ?? return failure(name, bad)
+    if !pg_result_matches(document, pins, status) { return failure(name, bad) }
+    let data = Data { pg: .Some(document) }
+    if status == 0 { return success(name, move data) }
+    let diagnostic = if status == 1 {
+        Diagnostic { code: "VAMP_PG_BLOCKED", message: "Review the blocked PostgreSQL findings." }
+    } else {
+        Diagnostic { code: "VAMP_PG_TRANSLATION", message: "Review the required PostgreSQL translations." }
+    }
+    Reply { status: .Child(status), body: Envelope { ok: false, command: name.clone(), data, errors: [diagnostic] } }
+}

@@ -1,0 +1,101 @@
+namespace vamp_test
+
+@timeout(ms: 180_000)
+test "protection timeline verifies rotated windows in one state and permits recovery after source loss" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_OBJECT_EXAMPLE")
+        if selected is .None || client is .None {
+            std.r#test.skip("Select a timeline operator and a rotated story example")
+        }
+        let helper = selected ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let seed = std.sys.command(example)
+        seed.cwd = root.clone()
+        seed.env = .Some([])
+        seed.timeout_ns = 30_000_000_000
+        seed.args = ["--rotated-story", "fixture-private-story"]
+        assert std.sys.Process.run_status(seed)?.status == .Code(0)
+        let source = "$root/fixture-private-story"
+        let morning = std.json.Value.parse(std.sys.Fs.read_text("$source/morning.json")?)?.get("receipt")?
+        let afternoon = std.json.Value.parse(std.sys.Fs.read_text("$source/afternoon.json")?)?.get("receipt")?
+        let last = std.json.Value.parse(std.sys.Fs.read_text("$source/status.json")?)?.get("receipt")?
+        let state = "private state"
+        let vault = "$root/fixture-private-vault"
+        std.sys.Fs.create_dir_mode("$root/$state", 448)?
+        std.sys.Fs.create_dir_mode(vault, 448)?
+        std.sys.Fs.write("$root/fixture-private-key", std.sys.Random.bytes(32)?)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 30_000_000_000
+        let operator = "VAMP_HC_MAINTAIN=$helper"
+        let destination = "HC_BACKUP_DEST_OFFSITE=$vault"
+        let key = "HC_BACKUP_KEY_BACKUP_KEY=$root/fixture-private-key"
+        cmd.env = .Some([operator.clone(), destination.clone(), key.clone(), "HC_BACKUP_ORIGINALS_MEDIA=$source/objects"])
+        let policy = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":300,
+            "retainCopies":2,"retainSeconds":604800,"originals":"media"}"#
+        std.sys.write_text("$root/policy.json", policy)?
+        let ids = Vec.new<str>()
+        let previous = ""
+        let total = 0u64
+        for (name, trusted) in [("history","afternoon"), ("next-history","status")] {
+            let archive = "$source/$name"
+            let receipt = "$source/$trusted.json"
+            let plan = protection_call(cmd, ["plan", "policy.json", archive.clone(), receipt.clone(), state.clone()])?
+            assert plan.get("policy")?.get("retainSeconds")?.as_u64() == .Some(604800)
+            let lineage = plan.get("lineage")?.as_str() ?? fail std.NotFound {}
+            if !previous.is_empty() {
+                assert plan.get("previous_lineage")? == .Str(previous.clone()) && previous != lineage
+            }
+            previous = lineage.clone()
+            let approval = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+            let applied = protection_call(cmd, ["apply", "policy.json", archive, receipt, state.clone(), approval.clone()])?
+            assert applied.get("status")? == .Str("applied")
+            let tick = protection_call(cmd, ["tick", state.clone()])?
+            let id = tick.get("id")?.as_str() ?? fail std.NotFound {}
+            assert tick.get("status")? == .Str("verified") && !ids.contains(id)
+            ids.push(id.clone())
+            total += std.sys.Fs.lstat("$vault/hc-history-$id.hcb")?.len
+            total += std.sys.Fs.lstat("$vault/hc-originals-$id.hcb")?.len
+        }
+        std.sys.Fs.remove_tree(source)?
+        cmd.env = .Some([operator, destination, key])
+        let status = protection_call(cmd, ["status", state.clone()])?
+        assert status.get("policy")?.get("retainSeconds")?.as_u64() == .Some(604800)
+        for (receipt, i, folder, version) in [(morning, 0u64, "morning", 1u64), (afternoon, 1u64, "afternoon", 2u64)] {
+            let at = std.json.encode(receipt.get("utc_ns")?)
+            let timeline = protection_call(cmd, ["timeline", state.clone(), at.clone()])?
+            assert timeline.get("id")? == .Str(ids[i].clone()) && timeline.get("originals")? == .Bool(true)
+            assert timeline.get("windows")?.as_u64() == .Some(2) && timeline.get("copies")?.as_u64() == .Some(2)
+            assert timeline.get("bytes")?.as_u64() == .Some(total)
+            assert timeline.get("retained_seconds")?.as_u64() == .Some(604800) && timeline.get("target_met")? == .Bool(false)
+            assert timeline.get("through_ns")? == last.get("utc_ns")?
+            let plan = timeline.get("plan")?
+            assert plan.get("target_ns")? == receipt.get("utc_ns")? && plan.get("selected_ns")? == receipt.get("utc_ns")?
+            assert plan.get("sequence")? == receipt.get("sequence")?
+            let _ = sealed_call(cmd, ["recover", state.clone(), ids[i].clone(), at.clone(), folder.clone()])?
+            let expected = "story=3 cover_version=$version inline_version=1 attachment_version=$version bytes=1114112"
+            history_example(example, root, ["--read-object-story", folder.clone()], expected)?
+        }
+        let latest = protection_call(cmd, ["timeline", state.clone(), "latest"])?
+        assert latest.get("id")? == .Str(ids[1].clone()) && latest.get("plan")?.get("target_ns")? == last.get("utc_ns")?
+        // A healthy newest copy cannot certify the entire timeline when
+        // an older copy loses its originals. Independent recovery remains possible.
+        let prior = ids[0]
+        let original = "$vault/hc-originals-$prior.hcb"
+        std.sys.Fs.rename(original, "$root/fixture-private-away")?
+        let denied = protection_call(cmd, ["timeline", state.clone(), "latest"], 1)?
+        assert denied.get("code")? == .Str("VAMP_PROTECTION_FAILED")
+        let _ = sealed_call(cmd, ["recover", state.clone(), ids[1].clone(), "latest", "independent"])?
+        assert std.sys.Fs.exists("$root/independent/database.hcx")?
+        std.sys.Fs.rename("$root/fixture-private-away", original)?
+        assert protection_call(cmd, ["timeline", state.clone(), "latest"])? == latest
+        assert protection_call(cmd, ["status", state.clone()])? == status
+        assert !std.sys.Fs.exists(source)?
+    }
+}

@@ -1,0 +1,67 @@
+namespace vamp_test
+
+@timeout(ms: 120_000)
+test "PostgreSQL reviews round trip the exact operator document and preserve the CI exit statuses" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let helper = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        if helper is .None { std.r#test.skip("Set VAMP_TEST_HC_MAINTAIN to a development hc_maintain build") }
+        let selected = helper ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = temp.path()
+        cmd.timeout_ns = 15_000_000_000
+        cmd.args = ["db", "pg", "capabilities", "--json"]
+        for env in [Vec.new<str>(), ["VAMP_HC_MAINTAIN=./maintain"], ["VAMP_HC_MAINTAIN=$cli"]] {
+            cmd.env = .Some(env.clone())
+            let unavailable = std.sys.Process.run_status(cmd)?
+            assert unavailable.status == .Code(1) && unavailable.stderr.is_empty()
+            assert !std.json.decode<CliResponse>(unavailable.stdout)?.ok
+        }
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$selected", "HC_BACKUP_KEY_FAKE=private", "APP_SECRET=private"])
+        let direct = std.sys.command(selected)
+        direct.cwd = temp.path()
+        direct.env = .Some([])
+        direct.timeout_ns = 15_000_000_000
+        direct.args = ["pg", "capabilities"]
+        cmd.args = ["db", "pg", "capabilities"]
+        let caps = std.sys.Process.run_status(cmd)?
+        assert caps.status == .Code(0) && caps.stdout == std.sys.Process.run_status(direct)?.stdout
+        let source = temp.join("schema file.sql")?
+        let baseline = temp.join("report file.json")?
+        for (ddl, code, diagnostic) in [
+            ("CREATE TABLE stories(slug TEXT PRIMARY KEY); SELECT slug FROM stories LIMIT $$1", 0u8, ""),
+            ("CREATE EXTENSION vector; INSERT INTO stories VALUES ('private')", 1u8, "VAMP_PG_BLOCKED"),
+            ("CREATE TABLE stories(id SERIAL PRIMARY KEY)", 3u8, "VAMP_PG_TRANSLATION"),
+        ] {
+            std.sys.write_text(source, ddl)?
+            direct.args = ["pg", "preflight", "schema file.sql"]
+            let expected = std.sys.Process.run_status(direct)?
+            cmd.args = ["db", "pg", "preflight", "schema file.sql"]
+            let saved = std.sys.Process.run_status(cmd)?
+            assert saved.status == .Code(code) && saved.stderr.is_empty()
+            assert saved.stdout == expected.stdout && !saved.stdout.contains("private")
+            assert std.sys.Fs.read_text(source)? == ddl
+            std.sys.write_text(baseline, saved.stdout)?
+            cmd.args = ["db", "pg", "verify", "schema file.sql", "report file.json"]
+            let verified = std.sys.Process.run_status(cmd)?
+            assert verified.status == .Code(code) && verified.stdout == expected.stdout && verified.stderr.is_empty()
+            cmd.args.push("--json")
+            let machine = std.sys.Process.run_status(cmd)?
+            assert machine.status == .Code(code) && machine.stderr.is_empty()
+            let reply = std.json.decode<CliResponse>(machine.stdout)?
+            assert reply.ok == (code == 0) && std.json.encode(reply.data.get("pg")?) == saved.stdout.trim()
+            if code != 0 { assert reply.errors[0].get("code")? == .Str(diagnostic.clone()) }
+            std.sys.write_text(source, "$ddl ")?
+            let stale = std.sys.Process.run_status(cmd)?
+            assert stale.status == .Code(2) && stale.stderr.is_empty()
+            assert std.json.decode<CliResponse>(stale.stdout)?.errors[0].get("code")? == .Str("VAMP_PG_STALE")
+        }
+        cmd.args = ["db", "pg", "preflight", "private-missing.sql"]
+        let missing = std.sys.Process.run_status(cmd)?
+        assert missing.status == .Code(2) && missing.stdout.is_empty()
+        assert missing.stderr.contains("VAMP_PG_INPUT") && !missing.stderr.contains("private")
+    }
+}

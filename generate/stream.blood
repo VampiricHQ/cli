@@ -15,13 +15,11 @@ priv fn stream_spec(root: str, input: ResourceSpec) -> ResourceSpec needs { std.
     let path = receipt_path("generate scaffold", input)?
     let route = "config/routes/$topic.blood"
     let registry = "config/routes.blood"
-    let state = snapshot(root, [path.clone(), names.model.clone(), names.controller.clone(), names.view.clone(),
+    let state = snapshot(root, [path.clone(), receipt_path("generate feature", input)?, names.model.clone(), names.controller.clone(), names.view.clone(),
                                 route.clone(), registry.clone()])?
     let missing = plan_problem(path, "Generate a scaffold for ${names.record} with both reader endpoints before adding a stream")
-    let record = original(state, path)? ?? fail missing
-    let prior = std.json.decode<Receipt>(record) ?? fail missing
-    if prior.version != 1 || prior.generator != "generate scaffold" || prior.model != names.record || prior.plural != topic { fail missing }
-    let spec = existing_spec(prior, path)?
+    let spec = recorded_scaffold(state, names, missing)?
+    if spec.names.plural != topic { fail missing }
     let routes = original(state, registry)? ?? ""
     let manual = "Restore // vamp:begin streams and // vamp:end streams inside registered_streams(). Insert ${stream_entry(spec).trim()}"
     if routes.count("// vamp:begin streams") != 1 || routes.count("// vamp:end streams") != 1 {

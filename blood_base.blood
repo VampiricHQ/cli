@@ -3,9 +3,10 @@ namespace vamp
 priv fn base_commands() -> Vec<Command> {
     let entries: Vec<Command> = []
     for (path, purpose) in [
-        ("run", "Run a package or script. Put program arguments after --."),
-        ("bench", "Run benchmarks."),
-        ("profile", "Profile a program or compiler invocation."),
+        ("blood run", "Run a package or script. Put program arguments after --."),
+        ("blood bench", "Run benchmarks."),
+        ("blood profile", "Profile a program or compiler invocation."),
+        ("blood pkg", "Manage packages with native Blood options."),
         ("map", "Explore the workspace and module dependencies."),
         ("show", "Inspect a symbol and its callers."),
         ("pkg", "Manage package dependencies."),

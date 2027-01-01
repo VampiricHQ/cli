@@ -12,6 +12,8 @@ Our ambition is to make Vamp CLI **the [Vite+](https://viteplus.dev/guide/) of t
 
 Vamp CLI 0.0.21 also [manages Blood versions](#manage-blood-toolchains), [starts local database services](#open-hemocortex-studio), [reviews backend schemas](#check-a-hemocortex-backend-schema) and [previews deployments](#preview-a-deployment). Check `vamp commands --json` for the options in your build.
 
+**Development builds** also [set up Blood projects](#set-up-a-blood-project), [generate complete features](docs/features.md), [test account email](docs/offline-mail.md) and [rehearse Cloud releases](#connect-a-local-cloud-editor).
+
 **[Hemocortex Studio](#open-hemocortex-studio)** — Run `vamp db studio` to open a local Hemocortex database in your browser. Edit records and connect your app to the same server.
 
 **[Static sites](STATIC.md)** — Build a static blog from Hemocortex or a
@@ -25,7 +27,9 @@ inspect the generated site.
 
 From a Blood package or workspace, use `vamp check`, `vamp lint`, `vamp test` and `vamp build`. These commands keep Vamp diagnostics and options. For example, `vamp test -k login` filters tests. In a Web app, `vamp dev` starts the development server.
 
-Run Blood directly through Vamp with `run`, `bench`, `profile`, `map`, `show`, `pkg`, `guide`, `rewrite` and `toolchain`. For overlapping commands use `vamp blood new`, `vamp blood check`, `vamp blood lint`, `vamp blood test` or `vamp blood build`. These use the project pin, Blood output (including native JSON) and its exit code. Use `-h` for Blood options.
+Run Blood directly through Vamp with `map`, `show`, `guide`, `rewrite` and `toolchain`. For overlapping commands use `vamp blood new`, `vamp blood check`, `vamp blood lint`, `vamp blood test` or `vamp blood build`. These use the project pin, Blood output (including native JSON) and its exit code. Use `-h` for Blood options.
+
+The 0.0.21 archive forwards `run`, `bench`, `profile` and `pkg` directly to Blood. Development builds add Vamp workflows at these paths. Use `vamp blood run`, `vamp blood bench`, `vamp blood profile` or `vamp blood pkg` for the original compiler interface. Package commands without a Vamp workflow, such as `vamp pkg fetch`, still go straight to Blood.
 
 ```sh
 vamp blood new hello
@@ -88,6 +92,11 @@ for what happens on a request and `vamp generate data` for how records are
 read and saved. The MVC spellings `view`, `controller` and `model` produce the
 same files. Use `vamp generate scaffold Post title:str` to generate all three.
 
+In the development build, a [feature recipe](docs/features.md) can include
+a policy, job and mailer with the scaffold. Preview the whole change with
+`vamp generate feature notify Comment body:str --dry-run`. One receipt
+lets you undo the batch while its migrations are pending.
+
 **Upgrading from 0.0.1 or 0.0.2?** Use the installer above once. The older
 updater cannot read the new Studio manifest. Put `~/.local/bin` ahead of
 any previous extracted bundle on PATH. Check `command -v vamp` and
@@ -113,6 +122,101 @@ to create a static Hemocortex blog with Studio, daisyUI and
 needs access to the pinned Hemocortex packages.
 The blog loads one small script on the archive and none on home or article
 pages. No Wasm tools are needed until you add a Blood island.
+
+## Set up a Blood project
+
+From any directory inside a package or workspace, inspect the checkout first.
+
+```sh
+vamp setup --dry-run --json
+vamp setup
+vamp setup --offline
+```
+
+The plan reads the manifests, lockfile and tool locations without running
+the compiler, fetching packages or executing project code. Look under
+`data.project_setup` for the workspace root, member, entry, exact pin and
+missing tools. A library can depend on Vampiric Web without declaring an app
+entry. The download list is an upper bound. Only Blood can confirm which
+packages its cache already holds.
+
+If `blood` is missing, install the [Blood launcher](https://github.com/anomalyco/blood)
+on PATH and run `blood --version`. Review the pin and lock before restoring
+an unfamiliar project. For a missing pin use `vamp blood pin VERSION`. To
+create a missing lock, review the dependencies and run `blood pkg lock`.
+Setup verifies the lock against private copies of the manifests. It rechecks
+the original inputs before reporting success. Compare `manifest_sha256`
+and `lock_sha256` between runs to detect changes to workspace membership,
+manifests or the lockfile. If a manifest changes during restore, review the
+new plan and retry. Setup never prepares a database or seeds data.
+
+For offline CI, set `BLOOD_PKG_CACHE` to the absolute path of a populated
+cache outside the checkout, or use Blood's default cache. Keep the same
+setting for setup, checks, tests and builds. With `--offline` or
+`BLOOD_OFFLINE=1`, setup refuses downloads. If Blood identifies a missing
+package, `VAMP_SETUP_OFFLINE` points to its line in `package.lock` without
+printing the dependency name or repository URL. A successful repeat reports
+`restored: true` and an empty `actions` list. Check the top-level `next`
+list for the suggested command. A ready checkout suggests `vamp check`.
+Missing tools lead to `vamp doctor` after restore.
+
+For a new package, choose a library, executable or two-member workspace.
+The Web wizard remains the default without `--blood`.
+
+```sh
+vamp new mathlib --blood lib
+vamp new greet --blood bin
+vamp new orchard --blood workspace
+cd orchard/app
+vamp setup --offline
+vamp run
+```
+
+To run a trusted script, use `vamp run tools/report.blood -- today`.
+Arguments after `--` belong to the program. For automation, put `--json`
+before the separator. Inspect `data.child_status` and the separate output
+streams in `data.run`. Use `vamp runner` for registered app operations.
+
+## Follow a change through a workspace
+
+From the `orchard` workspace above, inspect the dependency paths and
+check the executable without changing the lockfile.
+
+```sh
+vamp pkg info orchard
+vamp pkg why orchard_lib --json
+vamp workspace --member orchard_lib --json
+vamp check --member orchard
+vamp test --workspace
+vamp build --workspace
+```
+
+In a Git checkout, preview `vamp workspace --changed HEAD` and use
+`vamp test --workspace --changed --base HEAD` to test changed members
+and their consumers. Use `--member NAME` on a tool to select only that
+package. See [workspace selection](docs/workspace.md) and
+[offline dependency review](docs/pkg-review.md).
+
+For a local Blood executable, preview [native build reuse](docs/workspace.md#preview-and-reuse-native-outputs)
+with `vamp build --workspace --reuse --dry-run --json`. Omit `--dry-run` to
+check the selected sources, then restore or build the listed binaries.
+
+Run `vamp pkg find html` to look up an exact name in the pinned Blood
+guide. [Review a dependency change](docs/pkg-change.md) with `vamp pkg add html`,
+`vamp pkg update html` or `vamp pkg remove html`. Check the revisions,
+permissions and file changes before repeating the command with
+`--apply DIGEST`. To [install a tagged library](docs/pkg-change.md#install-a-tagged-library),
+use `--github OWNER/REPO --tag vX.Y.Z`. Vamp pins the resolved commit.
+
+For a repeatable operation, declare [workspace tasks](docs/workspace-tasks.md)
+in each package’s `vamp.tasks.json`. Run `vamp tasks` to list them and
+`vamp tasks run verify --dry-run --json` to review the order. Omit
+`--dry-run` to execute the selected Blood scripts and their prerequisites.
+
+Use [performance baselines](docs/performance.md) to compare the same
+benchmark or entry before and after a change. Start with `vamp bench --save before`
+or `vamp profile --save before`, then use `--compare before`. For formatting,
+`vamp fmt --check` reports when the project compiler lacks a formatter.
 
 ## Manage Blood toolchains
 
@@ -176,6 +280,15 @@ while the destination is absent.
 
 ## Preview a deployment
 
+Development builds can check an app's private `config/deployment.json`
+before packaging. Serialize the current Web route plan with
+`std.json.encode(plan.deployment(providers)?)` when routes or providers change.
+The static exporter checks the file-host profile. Native releases check the
+native and container profiles. Mixed builds check the native profile. A
+`VAMP_DEPLOYMENT` diagnostic lists the incompatible paths and capabilities.
+Existing projects without a contract keep their current workflow. The
+contract cannot verify an actual storage mount, worker or hosted runtime.
+
 In a generated app with a reviewed lockfile, run either spelling.
 
 ```sh
@@ -186,9 +299,46 @@ vamp cloud deploy --dry-run --project garden --environment staging --json
 The plan identifies the local build command, inputs, output and requested
 destination. The environment defaults to `preview`. Use `--target linux-x64`
 or `--target linux-arm64` for a native server. A plan runs no build, sends
-no data and cannot verify Cloud project access. Sign-in, linking, remote
-deployments and other hosted operations still return `VAMP_COMING_SOON`
-and exit 1. See `vamp cloud` for the command list.
+no data and cannot verify Cloud project access. See `vamp cloud` for the
+command list. Public deployment, promotion and domain changes remain unavailable.
+
+## Connect a local Cloud editor
+
+Use matching **development** builds on a trusted machine with fictional
+data. In a signed-in local editor, open **Account → Connect Vamp CLI**.
+Create a single-use code and supply it privately through `VAMP_CLOUD_CODE`.
+Keep it out of command arguments, the app and shell history. Replace the
+port below with the editor's port. Only HTTP on 127.0.0.1 is supported.
+
+```sh
+vamp cloud login --origin http://127.0.0.1:4181
+unset VAMP_CLOUD_CODE
+vamp cloud whoami --json
+vamp cloud link --project 3
+vamp cloud status
+vamp cloud logs --json
+```
+
+Link from the intended app, using the numeric ID of a hosting project you
+own. The CLI keeps the origin, owner ID, project ID, package name and lock
+digest in `tmp/vamp/cloud-link.json`. If a value changes, check the new
+destination and lock first. Use `vamp cloud link --project 3 --replace` to
+accept the change. Logs show the most recent 12 release checks.
+
+For a prepared local fixture, review `vamp deploy --rehearse --edition 1`.
+Check the project and artifact digests and repeat with `--apply CODE` to
+queue verification. Cloud owns the queue and records the result after the
+CLI exits. A failed check preserves the previous selection. Use
+`vamp cloud deploy --rehearse --retry ID` for a failure or
+`vamp cloud rollback --rehearse --release ID` for an earlier verified
+release. Both require a new review. Only the editor's fixed fixtures are
+available. No app source is uploaded or public traffic changed.
+
+Codes last five minutes. The CLI keeps a one-hour session in a user-only
+`cloud.json` under `$XDG_CONFIG_HOME/vamp` or `~/.config/vamp`. Run
+`vamp cloud logout` to revoke and remove it. **Revoke all CLI access** in
+Account cancels unused codes and active CLI sessions. Schema keys have
+separate permissions.
 
 ## Build from source
 
@@ -217,6 +367,23 @@ export VAMP_CLI="$PWD/tmp/bin/vamp"
 ```
 
 Repeat the copy step after editing CLI or Web sources. Run the tests below in the same temporary workspace. The integration tests use `VAMP_CLI` to select your build.
+
+For paired development checkouts, use the workspace and lock from
+`dev/framework` as above. To build the development CLI with **released
+Web 0.0.19**, use the tagged Web checkout and run these extra staging
+steps from the CLI checkout before entering `$work/framework`.
+
+```sh
+cp dev/toolchains/web-0.0.19/{workspace.blood,package.lock} "$work/framework/"
+cp dev/toolchains/web-0.0.19/vamp/*.blood "$work/framework/vamp/"
+```
+
+That release has different test packages and probes. Its [compatibility
+adapter](dev/toolchains/web-0.0.19/vamp/deployment.blood) refuses projects
+that require a deployment contract because the release cannot validate it.
+Use paired development sources for those projects. The
+[two-compiler workflow](.github/workflows/blood-toolchains.yml) checks
+the adapter and verifies that fetching packages preserves the lock.
 
 To install the source build permanently, first build Studio in a
 matching [Hemocortex](https://github.com/VampiricHQ/hemocortex/tree/208215adce4bcfd723ba7fc504f4b29d1c88c4d9) checkout.
@@ -256,6 +423,9 @@ VAMP_TEST_LIGHTHOUSE_CLI="$PWD/tmp/bin/vamp" blood test --engine native test/lig
 VAMP_TEST_BLOOD_STORE="$HOME/.blood/toolchains" blood test --frozen --engine native test/blood_manager_smoke_tests.blood
 VAMP_TEST_BLOOD_INSTALL=1 VAMP_TEST_BLOOD_STORE="$HOME/.blood/toolchains" blood test --frozen --engine native test/blood_install_smoke_tests.blood
 VAMP_TEST_HC_STUDIO="$PWD/tmp/bin/hc_studio" blood test --frozen --engine native test/db_service_smoke_tests.blood test/dev_database_smoke_tests.blood
+blood test --frozen --engine native vamp/db_backup_tests.blood test/db_backup_smoke_tests.blood
+VAMP_TEST_HC_MAINTAIN=/path/to/hc_maintain VAMP_TEST_HC_FIXTURES=/path/to/hemocortex/test/fixtures \
+  blood test --frozen --engine native test/db_backup_integration_tests.blood
 blood test --frozen --engine native test/command_contract_tests.blood test/jobs_smoke_tests.blood test/db_reset_smoke_tests.blood
 VAMP_TEST_SCHEMA_STUDIO=/path/to/development/hc_studio blood test --frozen --engine native hc_schema/ vamp/backend_schema_tests.blood test/schema_deployment_smoke_tests.blood
 ```
@@ -278,6 +448,31 @@ From `framework/journal/`, run the binary built above. These commands also work 
 ```
 
 `vamp test PATH` selects a file or directory. `vamp test --failed` intersects the last saved Blood test failures with this app. An empty selection exits 1. The compiler's suggested replay appears in `next` when available. The build publishes `tmp/bin/APP` inside the app only after compilation succeeds.
+
+In development builds, a Blood test that runs out of time reports `VAMP_TEST_TIMEOUT` with its name and the time limit when available. A timeout counts as a failed case in `vamp ci`. Use `vamp test --failed` from the same project to run the case again. Supply the same `--test-env` option for opt-in tests.
+
+### Reproduce a property test
+
+Use a fixed seed to repeat a run. For example, run
+`vamp test --seed 0 -k 'page size' --json`. A failing Blood property
+test reports the seed and, when available, a replay token in
+`errors[0].replay`. The token keeps the reduced input that reproduced
+the failure. Pass the entire token as one quoted argument.
+
+```sh
+vamp test --replay 'bt1_34_seeded.page size matches row count_0_1'
+```
+
+This example comes from the [replay test](dev/framework/test/replay_smoke_tests.blood).
+Use the token from your own test. Run it again after a fix. Replay selects
+one case and cannot be combined with a path, filter, seed or watch mode.
+For a name that cannot be safely quoted in a suggestion, repeat the seed
+and test filter instead.
+
+To [preview lint fixes](docs/lint-preview.md) without editing your sources,
+run `vamp lint --fix --dry-run --json`. In a plain Blood workspace,
+[`vamp test --watch`](docs/test-watch.md) also follows sibling sources,
+the lockfile and compiler selection.
 
 ### Audit SEO and accessibility
 
@@ -477,6 +672,12 @@ With Vamp CLI 0.0.14 or later, run `vamp add image --dry-run` in an HTML app to 
 
 JSON, CI and redirected input or output never prompt. Setup runs in these modes only with `--setup` or automatic setup enabled. A dry run always stays offline and skips execution. For extensions with local work, JSON includes `data.setup.summary` and `data.setup.status` (`preview`, `skipped`, `completed` or `failed`).
 
+### Maintain Image in a development checkout
+
+Run `vamp extension upgrade image --dry-run --json` to preview the reviewed Image 0.0.6 to 0.0.7 transition with cached inputs. Use `vamp extension upgrade image --offline` to apply the plan. A new Image install also writes `.vamp/extensions/image.json`. Keep the receipt, manifest, lock and starters together. Review any changed setup separately with `vamp add image --setup --offline`.
+
+Preview `vamp extension remove image --dry-run --json` before applying `vamp extension remove image --offline`. The command checks an isolated workspace, retains edited starters in `.vamp/retained/image/` and leaves database migrations and storage alone. A pin conflict, untracked installation or occupied retention path needs review. The [Image workflow](https://github.com/VampiricHQ/web/blob/main/extensions/README.md#upgrade-or-remove-image) lists its limits.
+
 ### Maintain extension setup
 
 Follow the [extension setup contract](https://github.com/VampiricHQ/web/blob/main/CONTRIBUTING.md#extension-setup). Each reviewed extension repository supplies a root `setup.blood`. An empty `SUMMARY` means no local work. For an active script the CLI supplies a small `main` that calls `run()` with filesystem access from the app root. Review all paths and file edits. A package download, an app-local script or a website listing cannot supply executable code to this step.
@@ -576,6 +777,8 @@ It omits session links, query results and raw server output.
 
 In a Web app configured for Hemocortex, prepare the development database
 first. Run `vamp dev --with-db` to start the app and its database together.
+Preview a worker and scheduler with `vamp dev --with-db --profile full --dry-run`.
+See [development profiles](docs/dev-profiles.md) for SQLite, queues and restart behavior.
 The development server reuses an existing project listener. It stops a
 listener it started when the app exits or startup fails. Choose
 `--port 0` for an available Web port. To supply your own address, use
@@ -763,6 +966,11 @@ before relying on a focused green result.
 
 ### Verify the application
 
+The development build adds [change review](docs/ci-review.md). Use
+`vamp ci --review --base HEAD --asset-budget 200000 --json` to see migration
+and API changes, accessibility findings and asset sizes alongside the full
+frozen checks. Add `--system` for browser results.
+
 ```sh
 vamp test --parallel 2
 vamp ci --parallel 2 --json
@@ -936,8 +1144,9 @@ VAMP_APP_SETTINGS=VAMP_APP_DIRECTORY,VAMP_APP_LABEL vamp jobs work --once
 ```
 
 This applies to `vamp server` with or without `--editor` and to both
-`vamp jobs work` modes. The compiler, discovery, tests, `vamp dev`, and
-other job commands retain their usual environment. Project files cannot
+`vamp jobs work` modes. With `vamp dev --profile jobs` or `--profile full`,
+only the worker receives these settings. The development server, scheduler,
+compiler, discovery, tests and other job commands retain their usual environment. Project files cannot
 request these settings. Leave `VAMP_APP_SETTINGS` unset to forward none.
 
 The development CLI supports the same jobs protocol when both Web and
@@ -1001,6 +1210,1133 @@ no socket and installs no public route. Browsers keep the HTML refresh link.
 From Night Journal, run `vamp db status --json` for the ordered migration list. A missing database has pending migrations and stays absent. Run `vamp db prepare` to create the database and apply pending versions. Use `db create` for an empty database, `db migrate` for pending migrations and `db seed` for a fictional draft in a prepared database. Repeating these commands preserves existing data.
 
 Night Journal defaults to `storage/databases/development.sqlite3`. Use `--environment test` for `tmp/test.sqlite3`. The [static blog starter](STATIC.md#build-from-hemocortex) uses `storage/databases/development.hcx` and `tmp/test.hcx`. Each environment reserves its default file. `--database PATH` accepts a custom file relative to the app root or an absolute path. Use separate custom files for each environment. Writes announce the target on stderr before launching the app. If another prepare holds the database lock, retry when it finishes.
+
+### Manage offline Hemocortex backups
+
+The development CLI needs an `hc_maintain` executable that reports
+`policy=1` with `--version`. Close the database before planning, applying
+or capturing a backup. Create separate
+private directories (mode `0700`) for the policy state and archive store.
+Start with an empty state directory. Keep the trusted state and a private
+file containing 32 random bytes (mode `0600`) safe independently of the
+archives. Recovery needs all three.
+
+Save this policy as `daily.json`. The names refer to paths supplied through
+the environment. Use uppercase letters and replace each hyphen with an
+underscore in the environment variable names.
+
+```json
+{"version":1,"destination":"offsite","keyRef":"backup-key","dailyUTC":"02:00","retainDaily":2,"drill":"weekly"}
+```
+
+```sh
+export VAMP_HC_MAINTAIN=/opt/hemocortex/hc_maintain
+export HC_BACKUP_DEST_OFFSITE=/mnt/backups/archive
+export HC_BACKUP_KEY_BACKUP_KEY=/private/keys/backup-key
+vamp db backup plan daily.json live.hcx state --json
+```
+
+Review the scope, downtime, estimated space, next UTC run and expiring IDs
+in `data.backup`. Replace `APPROVAL` with the exact `data.backup.approval`
+from this review. For a page store, append its numeric identity to both
+`plan` and `apply`. A stale approval requires a fresh review.
+
+```sh
+vamp db backup apply daily.json live.hcx state APPROVAL
+vamp db backup run state
+vamp db backup status state --json
+```
+
+Schedule `vamp db backup tick state` with the same working directory and
+environment during the daily one-hour capture window. Each invocation
+checks once. Monitor missed runs with `status`. To test recovery, choose an
+ID from `data.backup.receipts` and replace `ID` below. Restore requires a
+new directory. Verify the copy before switching the app to it.
+
+```sh
+vamp db backup drill state ID
+vamp db backup restore state ID recovered
+```
+
+Use `vamp db backup cancel state` to stop future captures and keep the
+existing receipts. Keep older key files available for retained backups.
+
+If expiry was interrupted, inspect `vamp db backup status state --json`.
+Review the entries in `data.backup.retiring` and the last receipt in
+`data.backup.receipts`. To approve finishing that expiry, replace `ID`
+with the **last retained receipt's** exact 32-character lowercase hex
+`id`. An ID under `retiring` cannot approve cleanup.
+
+```sh
+vamp db backup cleanup state ID
+```
+
+This needs an operator reporting `policy_cleanup=1` from
+`policy --cleanup-version` and the destination and key aliases.
+Cleanup only finishes the pending expiry. It leaves a cancelled schedule
+stopped. If the reply is lost, retry with the same ID. A changed latest
+receipt requires another status review.
+
+### Restore a recorded journal publication
+
+This experimental development workflow uses a local history archive created
+by `hc_server --history`. Use fictional data. The archive is **plaintext**.
+Keep the history directory and the separately trusted status file in private
+locations. See [Hemocortex's local history exercise](https://github.com/VampiricHQ/hemocortex/blob/main/docs/operations.md#recover-a-live-journal-at-a-recorded-time)
+to create both. This workflow covers logical journals only.
+
+Choose a trusted `hc_maintain` executable whose `history --version` prints
+`hemocortex 0.0.1 history=1`. Save a copy of the operator's status before
+planning. Use that same saved file for the review and restore.
+
+```sh
+export VAMP_HC_MAINTAIN=/opt/hemocortex/hc_maintain
+umask 077
+cp receipts/status.json saved-status.json
+vamp db history list history saved-status.json
+vamp db history plan history saved-status.json latest
+vamp db history restore history saved-status.json latest recovered
+```
+
+Inspect `gap` and `choices` in the list. A gap means later writes may be
+outside the archive. `latest` selects the last recorded publication in
+the saved status. To go back further, replace `latest` in **both** commands
+with a complete `utc_ns` integer from `choices`. Avoid floating-point
+conversion. Review the lineage, `sequence` and `selected_ns` before restoring.
+The target must be new. Reopen and check `recovered/database.hcx` before use.
+
+The default output is the operator's JSON. Add `--json` to read it under
+`data.history` in the Vamp envelope. Exit 2 means the command, time or
+destination needs correction. Exit 1 means the operator or archive could
+not be verified or the operation failed. Preserve any incomplete target
+and retry with a fresh directory.
+
+### Encrypt and relocate a recovery window
+
+Use a trusted development operator whose `history --sealed-version` prints
+`hemocortex 0.0.1 history_sealed=1`. This manual export covers recorded
+publications through the saved status. The live archive stays **plaintext**.
+Export again for later publications. Check `gap` for missing coverage.
+
+Use the [backup aliases](#manage-offline-hemocortex-backups) for a private
+destination directory and a separate private file holding 32 random bytes.
+Pass only alias names on the command line. Keep the new state directory
+outside both the original archive and the encrypted destination. Allow
+space there for temporary plaintext, including a restored database.
+
+```sh
+umask 077
+export VAMP_HC_MAINTAIN=/opt/hemocortex/hc_maintain
+export HC_BACKUP_DEST_OFFSITE=/mnt/backups/archive
+export HC_BACKUP_KEY_BACKUP_KEY=/private/keys/backup-key
+mkdir -m 700 window-state
+vamp db history seal history saved-status.json window-state offsite backup-key
+```
+
+The operator reads back the encrypted file, verifies the archive and
+reopens a test restore before issuing the receipt. Keep the trusted
+`window-state/hc-history-ID.json`, the destination's `hc-history-ID.hcb`
+and the original key safe independently. Use the ID from the trusted
+receipt. If you move these files, update both environment paths and use
+the new state directory. Keep the alias names unchanged.
+
+```sh
+vamp db history inspect window-state ID
+vamp db history recover window-state ID latest recovered
+```
+
+Replace `latest` with an exact `utc_ns` integer from `choices` to select an
+earlier publication. Use a new directory outside the state and destination
+directories. Check `recovered/database.hcx` before use. As with plaintext
+history, `--json` puts the result under `data.history`. Protect any partial
+work files after a failure. These commands do not schedule or expire exports.
+
+When an embedded owner explicitly rotates a healthy journal archive, keep
+the terminal receipt of the first window and the receipt for the second.
+With a development operator reporting `history_locate=1`, verify the
+overlap and locate a time across the two encrypted windows.
+
+```sh
+vamp db history locate first-state FIRST_ID second-state SECOND_ID UTC_NS
+```
+
+Use the returned `source` to choose the first or second state directory.
+Pass that directory, the returned `id` and the same timestamp to
+`vamp db history recover`. An exact boundary selects the second window.
+This operation requires both keys and enough private scratch for both
+drills. An independent server restart cannot bridge a gap.
+
+#### Review retention across a rotation
+
+Use a development operator whose `history --retention-version` prints
+`hemocortex 0.0.1 history_retention=1`. Provide the same trusted state
+directories, keys and destination aliases as for `locate`. Replace
+`FROM_UTC_NS` with the exact start of the required interval in UTC
+nanoseconds, or use `latest` to check only the newest publication.
+
+```sh
+vamp db history retention first-state FIRST_ID second-state SECOND_ID FROM_UTC_NS --json
+```
+
+Both copies are verified. Check `from_ns`, `boundary_ns` and `through_ns`
+in `data.history`. An interval starting before the rotation boundary needs
+the first copy. Exactly at the boundary or later, `requires_first` is false
+and `bytes_outside_window` equals `first_bytes`. Otherwise the byte count
+outside the interval is zero.
+
+`first_bytes` and `second_bytes` include each encrypted history file and
+any encrypted originals bundle. `shared_versions` and `shared_original_bytes`
+count versions and plaintext original bytes present in both copies.
+`additional_original_bytes` counts plaintext originals added in the
+second copy. Distinct versions count separately even with identical bytes.
+This report only describes coverage for the requested interval. It never
+authorizes deletion or changes either retained copy.
+
+### Schedule encrypted recovery windows
+
+Use `vamp db protection` with a development operator whose
+`protection --version` prints `hemocortex 0.0.1 protection=1`. Set the
+[destination and key aliases](#encrypt-and-relocate-a-recovery-window)
+and keep the live archive, trusted status, encrypted destination and
+private policy state separate. For recurring exports use the status file
+maintained by the server. A frozen copy cannot follow later publications.
+
+Save this policy as `protection.json`. Choose an interval from 60 to 86400
+seconds and keep 1 to 64 verified copies. Each copy holds a complete window.
+The schedule alone cannot guarantee continuous coverage or a recovery time.
+
+```json
+{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":3600,"retainCopies":4}
+```
+
+```sh
+umask 077
+mkdir -m 700 protection-state
+vamp db protection plan protection.json history receipts/status.json protection-state
+```
+
+Review the lineage, time range, destination and `expires_after_export`.
+Check `projects` for all project IDs seen across recorded publications.
+The plan's `expires_bytes` estimates how many encrypted bytes would expire
+across the history and any attached originals. Earlier development builds
+may omit those fields. Treat a missing value as unknown. Replace `APPROVAL`
+with the exact `approval` value. If the inputs or the recorded publication
+change before you apply, review a new plan.
+
+```sh
+vamp db protection apply protection.json history receipts/status.json protection-state APPROVAL
+vamp db protection tick protection-state
+vamp db protection status protection-state
+```
+
+Applying makes the first export due. Each `tick` runs once. Have an
+external scheduler call it regularly with the same executable and aliases,
+using absolute paths. The operator can recheck an unchanged export. Inspect
+`last_verified`, `missed`, `overdue` and `copies` before relying on coverage.
+Preserve interrupted work and check `pending`, `last_unclaimed` and `retiring`.
+
+```sh
+vamp db protection cancel protection-state
+vamp db history inspect protection-state ID
+vamp db history recover protection-state ID latest recovered
+```
+
+Cancelling stops future exports and retains the verified copies. Choose an
+ID from the trusted status. Keep previous keys until their windows expire.
+The default output is the operator's JSON. With `--json`, read
+`data.protection`. Exit 2 covers invalid inputs, changed approvals or
+continuity problems. Exit 1 covers operator, storage or verification failures.
+
+To finish interrupted expiry after cancellation, run
+`vamp db protection status protection-state --json` and review the IDs
+in `data.protection.retiring`. Use the **last retained copy's** `id`
+from `data.protection.copies` as approval. Copy all 32 lowercase hex
+characters into the following command in place of `ID`.
+
+```sh
+vamp db protection cleanup protection-state ID
+```
+
+Use an operator reporting `protection_cleanup=1` from
+`protection --cleanup-version`. Cleanup receives destination, key and
+receipt directory aliases. It keeps a cancelled schedule stopped. Repeating it with
+the same latest ID returns `cleanup_complete`, even if expiry has already
+finished. If the latest ID has changed, review status again.
+
+#### Retain time across recorder rotations
+
+For a seven-day recovery target, add `retainSeconds` to the version 1 policy.
+The allowed range is 60 to 31536000 seconds.
+
+```json
+{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":3600,"retainCopies":2,"retainSeconds":604800}
+```
+
+The operator keeps the newest `retainCopies` copies and the terminal copy
+of any additional archive needed to cover the requested duration. It
+measures back from the newest retained publication. If the policy would
+need more than 64 copies, the operation fails before shortening coverage.
+Keep all keys needed to verify the retained copies.
+
+After a healthy recorder rotation, use the **same state directory** with
+the successor archive and its trusted status. Keep the database, destination
+alias and location, and any original store unchanged. When rotating keys,
+use a fresh key alias and retain the previous one. Review the plan's
+`previous_lineage` against the preceding window and check the successor
+`lineage` and proposed expirations before applying the new approval.
+
+```sh
+vamp db protection plan protection.json next-history next-receipts/status.json protection-state
+vamp db protection apply protection.json next-history next-receipts/status.json protection-state APPROVAL
+vamp db protection tick protection-state
+vamp db protection timeline protection-state latest --json
+```
+
+`timeline` is a read-only verification. Use a development operator whose
+`protection --timeline-version` prints `hemocortex 0.0.1 protection_timeline=1`.
+Supply the destination and key aliases. The command can run after loss of
+the source database and original store. It verifies every retained copy,
+even for `latest`. One broken copy prevents a complete report. An
+independently verified copy can still be recovered by ID. To select an
+earlier publication, replace `latest` with an exact UTC nanosecond integer.
+
+The report under `data.protection` distinguishes `windows` (archive chains)
+from `copies` (retained exports). It includes their combined encrypted
+`bytes`, the bounds `oldest_ns` and `through_ns`, and the selected
+`id` and `plan.selected_ns`. The requested duration appears in
+`retained_seconds`. A zero value means no time target is configured.
+`target_met` is true only when a configured duration fits inside verified
+coverage. Check this field even on exit 0. A new schedule can take time to
+build sufficient history.
+
+To recover the selection, pass the returned copy ID and selected timestamp
+to `vamp db history recover protection-state ID UTC_NS recovered`. Choose
+a new recovery directory. A successful timeline check leaves the schedule
+and retained copies unchanged.
+
+#### Replicate retained recovery windows
+
+Use a development operator whose `protection --replica-version` prints
+`hemocortex 0.0.1 protection_replica=1`. Replication copies the retained
+encrypted journal and original files to a second directory and publishes
+a separate recovery receipt. It runs once per invocation. Use storage
+that can survive loss of the primary and keep the trusted receipts and
+keys separately.
+
+Supply the primary destination alias and all retained key aliases. Choose
+a different destination alias with 1–48 lowercase ASCII letters, digits or
+hyphens, beginning with a letter. For example, `standby-2` resolves through
+`HC_BACKUP_DEST_STANDBY_2`. Create private directories for the destination
+and receipts before running the command. Vamp forwards destination and key
+aliases and any original store aliases so the operator can reject overlapping
+directories when those stores are available. The original database and live
+file store can be offline.
+
+```sh
+umask 077
+mkdir -m 700 /mnt/standby/replica /mnt/trusted/replica-receipts
+export HC_BACKUP_DEST_STANDBY_2=/mnt/standby/replica
+vamp db protection replicate protection-state standby-2 /mnt/trusted/replica-receipts --json
+```
+
+Check for `status` equal to `verified` in `data.protection`. Inspect
+`timeline` for coverage and the latest copy ID. `uploaded` and `reused`
+count encrypted files. `uploaded_bytes` counts only new transfers.
+Repeating the same request with unchanged retained files reuses them
+and returns the same generation.
+
+Save the 64-character `generation` from the verified result independently.
+It names a directory containing `hc-recovery.json`. Preserve its exact
+name and protect the receipt from replacement. After losing the primary,
+configure the secondary destination and the retained key aliases. Replace
+`GENERATION` with the saved value and `ID` with a copy ID selected from
+the timeline.
+
+```sh
+recovery=/mnt/trusted/replica-receipts/GENERATION
+vamp db protection timeline "$recovery" latest --json
+vamp db protection drill "$recovery" 3600 600 --json
+vamp db history inspect "$recovery" ID
+vamp db history recover "$recovery" ID latest recovered
+```
+
+This portable set supports read-only recovery operations. Allow private
+scratch space for verification and use a new directory for the restore.
+The drill reports lag as `unmeasured` because it cannot observe the live
+writer. Repeat replication after new exports to keep the second copy current.
+
+#### Manage and retire replica generations
+
+Managed retirement requires a development operator whose
+`protection --replica-retention-version` reports
+`hemocortex 0.0.1 protection_replica_retention=1`. To use it, register
+two dedicated **empty** private directories after applying the protection
+policy and before the first transfer. Use fresh directories if an existing
+replica already contains data. Keep the primary state, destinations and
+keys available when managing the replica. This example starts with a
+freshly applied policy for manual replication. The first `tick` creates
+the retained primary export.
+
+```sh
+umask 077
+mkdir -m 700 /mnt/standby/managed /mnt/trusted/managed-receipts
+export HC_BACKUP_DEST_MANAGED=/mnt/standby/managed
+receipts=/mnt/trusted/managed-receipts
+vamp db protection replica-init protection-state managed "$receipts" --json
+vamp db protection tick protection-state --json
+vamp db protection replicate protection-state managed "$receipts" --json
+vamp db protection replica-list protection-state managed "$receipts" --json
+```
+
+After registration, each manual transfer or configured replication tick
+records the verified generation. `replica-list` reports up to 256
+generations in publication order, oldest first. Read `data.protection`
+for the generation IDs, copy counts, publication times and file sizes.
+`unique_files` and `unique_bytes` count each registered encrypted file
+once. During an interrupted retirement these totals may include removed
+files. Keep the inventory private. If `pending` is present, review the
+interrupted plan and resume it with the same generation and approval.
+
+Choose an older `GENERATION` from the list. The newest generation and
+the scheduler's `last_replica` are protected. Substitute the complete
+64-character lowercase hex ID.
+
+```sh
+vamp db protection replica-preview protection-state managed "$receipts" GENERATION
+```
+
+Paste the plain output into Studio's **Review replica retention** form.
+For scripts using `--json`, extract `data.protection` from the command
+envelope first. The read-only report has `status` set to
+`preview` and omits the `approval` field entirely. The generation IDs,
+coverage intervals and file counts are the same as in a plan for the
+same inventory. Keep these details private.
+
+**Retirement can shorten recovery coverage.** Compare `oldest_ns` and
+`through_ns` with `replacement_oldest_ns` and `replacement_through_ns`.
+Verify that the replacement covers the times you need before approving.
+`files` and `bytes` describe the encrypted files to remove, including
+`original_bytes`. Other generations still need the files counted by
+`shared_files` and `shared_bytes`, so those remain available. When ready
+to retire that generation, request a fresh plan and review it again.
+
+```sh
+vamp db protection replica-plan protection-state managed "$receipts" GENERATION --json
+```
+
+Use the reviewed generation and its exact 64-character `approval` for
+`APPROVAL`. The operator rechecks the approval before retirement. After
+an interruption, retry the same command. If the plan has changed, review
+it again before using a new approval.
+
+```sh
+vamp db protection replica-expire protection-state managed "$receipts" GENERATION APPROVAL --json
+vamp db protection replica-list protection-state managed "$receipts" --json
+```
+
+After success, confirm `status` is `retired` in the expiry report and
+check the remaining inventory. The retired receipt moves to
+`.retired-GENERATION`. Its original directory no longer provides a
+recovery set. Rehearse recovery from the replacement generation.
+
+#### Require a replica before primary expiry
+
+To make replication part of scheduled exports, include both replica
+aliases in the protection policy. The following example keeps the newest
+two exports and requires a verified secondary copy before expiring older
+primary files.
+
+```json
+{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":3600,"retainCopies":2,"replicaDestination":"standby-2","replicaReceipts":"recovery"}
+```
+
+Use the separate private directories from the previous example. Set
+`HC_BACKUP_DEST_STANDBY_2` and `HC_BACKUP_RECEIPTS_RECOVERY` to their
+absolute paths on the host running the scheduler. Keep the primary
+destination and all required keys available there. Both aliases are
+required together and the secondary destination must differ from the
+primary. Paths and key material stay outside the policy.
+
+Run the usual `plan` and review `replica_vault_id` and
+`replica_receipts_id` with the proposed expirations before `apply`.
+Each due `tick` verifies the replica before removing expired primary
+files. A successful replica appears in `status` as `last_replica`. Keep
+that generation ID independently with the recovery instructions.
+
+If `replica_pending` is true, the newest primary export still needs
+replication. A previous `last_replica` may describe older coverage.
+Preserve the primary files, restore access to the configured storage and
+keys, then retry `tick`. To finish after cancellation, review the last
+retained copy ID in `status` and use `cleanup` with that ID. Verify the
+result with `status` and rehearse recovery from the new generation.
+
+#### Follow numbered recovery windows
+
+On a new policy, set `followWindows` to a number from 2 to 64 together
+with `retainSeconds`. Use a server configured for numbered archives.
+Start with the first archive directory and its corresponding trusted status
+file. For example, set `"followWindows":8` on the seven-day policy above.
+
+```sh
+mkdir -m 700 numbered-state
+vamp db protection plan protection.json archives/1 receipts/1.json numbered-state
+vamp db protection apply protection.json archives/1 receipts/1.json numbered-state APPROVAL
+vamp db protection tick numbered-state
+vamp db protection status numbered-state --json
+```
+
+Review `archive_parent_id` and `status_parent_id` before applying the
+approval. Inspect `current_window` in the plan and status to see which
+window is selected. Only policies with `followWindows` include
+`"expiry_scope":"current_window_only"` in the plan and apply reports.
+Their expiry lists cover the known publication in that window. A single
+`tick` can catch up by verifying later numbered windows and expire
+additional copies in the same run. Check `status` afterward and verify
+coverage separately with `timeline`.
+
+#### Rehearse a retained recovery window
+
+Use an operator whose `protection --drill-version` prints
+`hemocortex 0.0.1 protection_drill=1`. Provide the encrypted destination
+and key aliases and enough private scratch space to restore the latest
+retained copy. The drill can run with the source database and original
+store offline. Vamp withholds all `HC_BACKUP_ORIGINALS_*` aliases.
+
+```sh
+vamp db protection drill protection-state 3600 600 --json
+```
+
+The two goals are recorded lag and restore duration in whole seconds,
+each from 1 to 31536000. In this example, allow an hour of recorded lag
+and ten minutes for the recovery checks. The drill leaves the schedule,
+retained copies and live data unchanged. Check `data.protection.id`,
+`checks`, `original_bytes`, `recorded_lag` and `restore_time`.
+
+`recorded_lag` measures the age of the first recorded publication beyond
+the protected sequence. It is zero when the trusted observation matches
+the copy. If the live history cannot be verified, `observed` is null and
+`recorded_lag` is `unmeasured`. A saved status alone cannot establish
+current writer health. `duration_ns` measures recovery and verification
+on this machine. A completed drill can report `missed` or `unmeasured`
+with exit 0. Check both findings before claiming a goal was met.
+
+#### Include external originals
+
+For a journal with Hemocortex's local object catalog, use an operator that
+supports external originals. Choose a new protection state directory.
+Set `HC_BACKUP_ORIGINALS_MEDIA` to the absolute path of the private object
+store and add the matching alias to the policy before planning.
+
+```json
+{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":3600,"retainCopies":4,"originals":"media"}
+```
+
+Keep the object store separate from the journal history, status file,
+policy state and encrypted destination. Supply the same alias to the
+scheduler. Review `originals_id` in the plan. Verify that `tick` reports
+`external_originals` and check `object_count`, `object_bytes` and
+`object_digest` on the retained copy. A database-only export cannot
+recover external files.
+
+When moving a copy, include **both** `hc-history-ID.hcb` and
+`hc-originals-ID.hcb`. Keep the trusted receipt and original key separate.
+Use `vamp db history inspect` and `recover` as above. Recovery no longer
+needs the original store. It creates `database.hcx` and an `objects/`
+directory containing the versions visible at the selected publication.
+Choose a time before a deletion if you need the earlier story and its links.
+
+#### Hold local originals for a branch
+
+Before a branch starts using a shared object store, protect the versions
+it needs from collection. Use a schedule with external originals and an
+operator whose `protection --branch-version` prints
+`hemocortex 0.0.1 protection_branch=1`. Set the schedule's destination,
+key and originals aliases. Choose the exact UTC nanosecond time for the
+branch as a nonnegative decimal integer without leading zeros. The
+operator rejects `latest`. Branch names start with a lowercase ASCII letter
+and allow up to 48 lowercase ASCII letters, digits and hyphens in total.
+
+```sh
+vamp db protection branch-plan protection-state draft-1 1798783500000000000 --json
+```
+
+Hemocortex verifies the historical SQL snapshot and finds the exact
+versions of all live originals at that point. Check `branch`, `at_ns`,
+`sequence`, `copy_id`, `objects` and `bytes` under `data.protection`. Use
+the review's private `approval` for `APPROVAL` with the same arguments.
+
+```sh
+vamp db protection branch-hold protection-state draft-1 1798783500000000000 APPROVAL --json
+vamp db protection branch-list protection-state --json
+```
+
+Confirm `held` and check `data.protection.branches` before relying on
+the hold. Each schedule supports up to 16 branch names and 4,096 objects
+across its holds. Each hold covers at least one object and at most 1 GiB.
+The hold protects local payloads until explicit release. Branch creation
+and backup retention remain separate.
+
+Release only after the branch stops using these originals or you verify
+an independent copy. Keep the destination and originals aliases available.
+Review the release plan and use its separate `approval` for `RELEASE_APPROVAL`.
+
+```sh
+vamp db protection branch-release-plan protection-state draft-1 --json
+vamp db protection branch-release protection-state draft-1 RELEASE_APPROVAL --json
+vamp db protection branch-list protection-state --json
+```
+
+Confirm `released` and check the remaining holds before planning collection.
+
+#### Collect one retired original offline
+
+Use a trusted operator whose `protection --original-retention-version`
+prints `hemocortex 0.0.1 protection_original_retention=1`. Enable
+`hc_objects.RETIREMENT_SCHEMA` after the object catalog in the application.
+Keep the retirement ledger. The example uses project 8 and upload 12.
+
+1. In an authorized owner session, remove references to the exact object
+   version, keeping restrictive foreign keys in place. A cascading reference to
+   the versions table blocks retirement. Call
+   `hc_objects.retire(object, grace_seconds)` and save the returned upload
+   ID. The file still counts against quota.
+2. Use one active schedule with `originals` and `retainSeconds`. Export
+   the final retirement window and retain it through grace and review.
+   Rotate the journal, capture the successor window and keep both copies.
+   Supply the destination, key, original store and any required replica
+   receipt aliases. Wait for the grace period and close the writer.
+3. Review the exact original against the closed journal. Use positive
+   decimal project and upload IDs without leading zeros.
+
+```sh
+vamp db protection original-plan protection-state app.hcx 8 12 --json
+```
+
+Check the object, revision, bytes and both recovery IDs under
+`data.protection`. The `retired_at` and `eligible_at` timestamps are Unix
+seconds. Positive grace starts no earlier than the verified publication
+rounded up to a whole second. With the writer still closed, use the exact 64-character
+lowercase hex `approval` from that review.
+
+```sh
+vamp db protection original-collect protection-state app.hcx 8 12 APPROVAL --json
+```
+
+Collection removes only the reviewed local payload. After a `collected`
+receipt, finish any other approved collections against that closed journal.
+Reopen the owner's session and call `hc_objects.release_retired(12)`
+to release the quota charge. Keep the retained backup and keys for recovery.
+Retry an interrupted collection with the same approval and private state.
+Use a fresh recorder and schedule when restarting the application.
+
+#### Collect an original protected by several schedules
+
+For a store registered to multiple schedules, use a trusted operator
+whose `protection --original-group-version` prints
+`hemocortex 0.0.1 protection_original_group=1`. The single-state
+`original-plan` and `original-collect` commands refuse a shared store.
+Every schedule must protect the same journal and original directory.
+Keep each retirement window and its verified successor through review,
+including any required replica. Supply the destination, key, original
+store and replica receipt aliases for every schedule.
+
+Create an owner-only `group.json` listing all 2 to 16 distinct state
+directories by absolute path. The first state holds the collection
+receipt. Keep this order for review, collection and retries.
+
+```json
+{"version":1,"states":["/private/daily/state","/private/hourly/state"]}
+```
+
+After grace expires, close the writer and pause timer invocations while
+leaving the policies active. Run the plan before collecting any bytes.
+
+```sh
+vamp db protection original-group-plan group.json app.hcx 8 12 --json
+vamp db protection original-group-collect group.json app.hcx 8 12 APPROVAL --json
+```
+
+Review the upload, object version, bytes and eligibility time under
+`data.protection`. Match each entry in `schedules` to the file order and
+verify its destination alias, protected copy, replacement and replica
+status. Schedules may share a destination alias. Every copy ID must be
+distinct. Replace `APPROVAL` with the exact group approval. If interrupted,
+retry with the same group, journal and approval. Only release the owner's
+quota after receiving `collected`, as above. Preserve the backups and keys.
+
+#### Retire a cancelled schedule from a shared store
+
+Cancelling stops exports but keeps the schedule registered. To remove it
+from future collection reviews, use a trusted operator whose
+`protection --schedule-version` prints
+`hemocortex 0.0.1 protection_schedule=1`. Retirement is permanent. Each
+store supports up to 256 completed retirements.
+
+Use the same owner-only `group.json` as above. Include **every** registered
+state, including the one to retire. The first other entry is the successor.
+In this example `/private/daily/state` retires and `/private/hourly/state`
+takes over. Supply the destination, key, originals and any required replica
+receipt aliases for all schedules.
+
+Release any branch holds on the departing schedule once branch use ends
+or you verify an independent copy. Then cancel the schedule.
+
+```sh
+vamp db protection cancel /private/daily/state
+```
+
+Close the writer. Verify fresh replacement exports for the closed
+journal and pause timer invocations. The successor must cover all
+retained exports of the departing schedule and provide a verified
+replica if the departing policy requires one. Review the proposed
+handoff with the complete group and the cancelled state path.
+
+```sh
+vamp db protection schedule-plan group.json app.hcx /private/daily/state --json
+```
+
+Under `data.protection`, check the distinct `retiring` and `successor`
+state fingerprints. Their destination aliases may match. Confirm the
+successor's recoverable interval from `oldest_ns` through `through_ns`,
+its `sequence` and `replicated` status, and the number of `remaining`
+schedules. The departing schedule's `copies` stay available for recovery.
+`receipts` counts completed single and group collections recorded there,
+up to 4,096. Keep the guard file in the private media directory. It
+preserves those collection IDs even when the retired state is offline.
+
+Replace `APPROVAL` with the exact private `approval` from that review.
+
+```sh
+vamp db protection schedule-retire group.json app.hcx /private/daily/state APPROVAL --json
+vamp db protection status /private/daily/state --json
+```
+
+If interrupted, retry with the same approval, unchanged group file and
+original paths. Once confirmed, `status`, `tick` and `cancel` report
+`retired`. The state cannot be reactivated. Keep the state, backups,
+receipts and keys for recovery indefinitely. For future collections,
+use a new group file listing the remaining schedules, or use
+`original-plan` with the sole remaining state.
+
+#### Preview original collection in Studio
+
+With the writer closed, choose the command for your store. These commands
+repeat the live recovery checks without removing the original or returning
+a collection approval. Use a trusted operator whose
+`protection --original-preview-version` prints
+`hemocortex 0.0.1 protection_original_preview=1`.
+
+```sh
+# One protecting schedule
+vamp db protection original-preview protection-state app.hcx 8 12
+
+# All schedules protecting a shared store
+vamp db protection original-group-preview group.json app.hcx 8 12
+```
+
+Paste only the preview JSON into the owner's Studio page at
+`/local/backup/original`. With `--json`, copy only `data.protection`.
+Keep the private plan, group file, paths, keys and approval on the operator
+host. Check the upload, object version, bytes and eligibility time. For
+each schedule, compare the destination, both copy IDs and replica status.
+
+Before collecting, rerun the preview with the same inputs and compare
+`review_id` with Studio. The operator computes this ID as the lowercase
+hex SHA-256 digest of `hc-original-review-1/` followed by the private plan
+approval. The ID cannot authorize collection. If the report changes, stop
+and review the new evidence. Only the corresponding `original-plan` or
+`original-group-plan` supplies the approval for collection.
+
+#### Measure allocated storage before removal
+
+Use a trusted operator whose `protection --space-version` prints
+`hemocortex 0.0.1 protection_space=1`. Each command runs the corresponding
+preview checks and measures the files on the local filesystem. The commands
+leave the files in place and issue no approval.
+
+```sh
+# With the writer closed, choose the original command for your store
+vamp db protection original-space protection-state app.hcx 8 12 --json
+vamp db protection original-group-space group.json app.hcx 8 12 --json
+
+# For an older managed replica generation
+vamp db protection replica-space protection-state managed "$receipts" GENERATION --json
+```
+
+Read `data.protection` with `--json` or the plain report without it.
+For an original, compare `allocated_bytes` with the logical length in
+`original.bytes`. A group measures the same local payload once, so
+`shared_allocated_bytes` is zero. For a replica, `allocated_bytes` covers
+files selected for removal and `shared_allocated_bytes` covers files still
+needed by other generations. Compare these with `replica.bytes` and
+`replica.shared_bytes`.
+
+The filesystem reports allocation in 512-byte units. Sparse files can
+occupy zero blocks. Snapshots and shared storage can retain blocks after
+deletion, so the report cannot predict how much free space will increase.
+
+### Review v2 content offline
+
+Set `VAMP_HC_MAINTAIN` to an absolute path to a trusted development
+operator whose `content --version` prints `hemocortex 0.0.1 content=1`.
+These commands read local files without opening an application, importing
+records or applying schema changes. Vamp passes the operator an empty
+environment. Keep the input files private.
+
+Save this example as `content.json`.
+
+```json
+{
+  "format": "hemocortex-schema",
+  "version": 2,
+  "tables": [{
+    "name": "stories",
+    "kind": "rich_text",
+    "blocks": ["paragraph", "image"],
+    "marks": ["bold", "row"],
+    "columns": [
+      {"name":"cover","kind":"image","alt":"required"},
+      {"name":"gallery","kind":"image","many":true,"max":4},
+      {"name":"download","kind":"file","accept":["application/pdf"]}
+    ]
+  }]
+}
+```
+
+Save one field value in `gallery.json`. Each use has a stable key and
+references an exact asset version in project 8.
+
+```json
+[
+  {"key":"left","asset":{"project":8,"id":3,"version":1},"alt":"A lantern"},
+  {"key":"right","asset":{"project":8,"id":3,"version":1},"decorative":true}
+]
+```
+
+```sh
+vamp db content review content.json --json
+vamp db content validate content.json stories gallery 8 gallery.json --json
+```
+
+Review returns the version, table and column counts and content capabilities.
+Validation returns the table, field, kind, project and counts of placements
+and row links. For a rich text document, use `body` as the field and pass
+the document's JSON file. The project must be a positive decimal integer.
+
+The default output is the operator's JSON receipt. With `--json`, read
+`data.content`. Exit 2 indicates invalid input. Exit 1 indicates an
+operator or report failure. Offline validation cannot confirm referenced
+rows or files exist, authorize access or deploy the schema.
+
+### Recover access on an offline journal backup
+
+Set `VAMP_HC_MAINTAIN` to the absolute path of a trusted development
+operator whose `recovery --version` prints `hemocortex 0.0.1 recovery_access=1`.
+Use a private journal backup and an absent destination under a private,
+writable parent with room for a full temporary restore.
+
+```sh
+vamp db recovery plan journal-backup recovered access.json
+vamp db recovery apply journal-backup recovered access.json APPROVAL
+vamp db recovery plan studio-backup clean-studio studio
+vamp db recovery apply studio-backup clean-studio studio APPROVAL
+```
+
+For embedded access, use an owner-only version 1 JSON file with `epoch`,
+`members` and `shares` covering **every project**. The epoch must exceed
+every previously issued epoch. Omitted memberships and shares are removed.
+If the backup uses external originals, append the private originals
+directory to both commands, after the approval on apply. For Studio, the
+literal `studio` invalidates old clients, sessions, requests and file links
+and pauses automation. Studio takes no originals argument.
+
+Plan rehearses the restore in a disposable copy. Review its counts and
+checks, then replace `APPROVAL` with that plan's exact approval and keep
+the same inputs. Apply prepares a new directory and leaves it offline.
+Keep any incomplete directory isolated. Plain output is the operator's
+JSON receipt. With `--json`, read `data.recovery`. Exit 2 indicates invalid
+usage and exit 1 indicates an operator or report failure.
+
+#### Save a counts-only preview for standalone Studio
+
+Use a trusted operator whose `recovery --preview-version` prints
+`hemocortex 0.0.1 recovery_access_preview=1`. Keep the approval-bearing plan
+on the operator host. In a private directory, use fresh filenames and save
+plain command output for both steps.
+
+```sh
+umask 077
+vamp db recovery plan journal-backup recovered access.json > private-plan.json
+vamp db recovery preview private-plan.json > access-preview.json
+```
+
+If you already ran plan with `--json`, save only the `.data.recovery`
+object to the owner-only plan file, preserving field order and exact
+integers. A prepared receipt cannot be used as a plan.
+
+Paste **only `access-preview.json`** into standalone Studio at
+`/local/backup/access`. Compare the displayed review ID and counts with
+the preview generated on the trusted host. The preview omits the approval,
+private paths, grants and input digests. It describes the saved rehearsal.
+Apply still checks the original inputs and requires the private approval.
+
+#### Recover a deleted SQL child while preserving its current parent
+
+Select a trusted `VAMP_HC_MAINTAIN` whose `recovery --related-version`
+prints `hemocortex 0.0.1 recovery_related=1`. Use two private embedded
+journal backups and an absent destination under a private writable
+parent. The earlier journal must be a strict prefix of the current one.
+This workflow handles one deleted child with one required parent
+reference. It excludes Studio and databases with external originals.
+
+Keep both JSON inputs owner-only, separate and outside both archives.
+`access.json` supplies the complete, newer access authority for every
+project, including the selected owner's role. Prepare `selection.json`
+from trusted host configuration. This example recovers comment 41 as
+73 when its only payload fields are `parent_id` and `note`.
+
+```json
+{
+  "version": 1, "project": 8, "owner": 12, "role": 1, "row": 41, "replacement": 73,
+  "child": {
+    "role": 1, "table": "comments", "create": true,
+    "visible": ["id", "revision", "parent_id", "note"],
+    "editable": ["parent_id", "note"]
+  },
+  "parent": {"role": 1, "table": "stories", "visible": ["id", "revision"]}
+}
+```
+
+Use distinct tables keyed by `(project, owner, id)`. The child grant
+must allow creation and expose and permit edits to every payload field.
+Both grants must expose `id` and `revision`. Reserve a fresh replacement
+ID. Keep the selection within 16 KiB. See the [Hemocortex recovery
+requirements](https://github.com/VampiricHQ/hemocortex/blob/main/docs/operations.md#recover-a-related-sql-row).
+
+```sh
+umask 077
+vamp db recovery related-plan before current recovered access.json selection.json > private-related.json
+vamp db recovery related-preview private-related.json > related-preview.json
+vamp db recovery related-apply before current recovered access.json selection.json APPROVAL
+```
+
+Review the project, table names, IDs, source revision, payload count,
+parent revisions, access counts and checks in the private plan. A newer
+parent remains at its current revision. The child starts at revision 1.
+Replace `APPROVAL` with the plan's exact approval and keep all inputs
+unchanged. Apply leaves the prepared directory offline. After a lost reply,
+an identical retry returns `replayed` only for a matching published copy.
+Keep any incomplete copy isolated.
+
+For Studio, run `related-preview` on the private plan. If you used
+`--json` for planning, save only the `.data.recovery` object, preserving
+exact integers and field order. Paste **only `related-preview.json`**
+into standalone Studio at `/local/backup/access`. The version 3 preview
+shows numeric IDs, revisions, access counts and checks. It omits table
+names, owner identity, row contents, archive digests and approval.
+Compare its review ID with the trusted operator's output. Apply still
+requires the original private approval.
+
+#### Find deleted Studio rows
+
+Use a trusted `VAMP_HC_MAINTAIN` whose `recovery --list-version` prints
+`hemocortex 0.0.1 recovery_row_list=1`. Compare two private standalone
+Studio journal backups, with the earlier journal a strict prefix of the
+current one. Allow space for a temporary restore in the current backup's
+private, writable parent. Select a project by ID and a table by ID or its
+name in the earlier backup. Names start with a lowercase ASCII letter
+and use at most 48 lowercase ASCII letters, digits and underscores.
+
+```sh
+umask 077
+vamp db recovery row-list before current 8 stories > comparison.json
+vamp db recovery row-list before current 8 4 title.txt > filtered.json
+```
+
+For an exact title match, prepare an owner-only regular file outside both
+backups. Store the nonblank UTF-8 title in up to 160 bytes, with no trailing
+newline. Pass only the file path. Filtering narrows
+the deleted entries while keeping the counts for the whole table. Output
+uses numeric IDs and omits titles, field values, names and paths. The
+table can have up to 100 rows in each backup.
+
+Inspect the returned table ID and sorted deleted row IDs. A `candidate`
+still needs a full rehearsal. Other entries explain why the row cannot
+currently be selected, with `schema_changed` taking precedence over
+`already_recovered`, `owner_changed` and `table_full`.
+
+To bind a rehearsal to the reviewed backups and table, use the numeric
+table and row IDs and append the report's `comparison_id` to `row-plan`.
+Both commands use the same list-capable operator.
+
+```sh
+vamp db recovery row-plan before current recovered 8 4 17 COMPARISON_ID > private-row-plan.json
+```
+
+Vamp checks the comparison against both returned journal digests, the
+project and the table. A new backup requires a fresh comparison. The
+comparison ID grants no permission to apply. Continue with `row-preview`
+and `row-apply` below using the private plan and its approval.
+
+#### Recover one deleted Studio row
+
+For a plan without a comparison ID, a preview or an apply, choose a trusted
+`VAMP_HC_MAINTAIN` whose `recovery --row-version` prints
+`hemocortex 0.0.1 recovery_row=1`. Use two private standalone Studio journal
+backups. The earlier journal must be a strict prefix of the current one.
+In this example project 8, table 4 and row 17 identify the deleted row.
+Use a fresh destination and private filenames under a writable private parent.
+
+```sh
+umask 077
+vamp db recovery row-plan before current recovered 8 4 17 > private-row-plan.json
+vamp db recovery row-preview private-row-plan.json > row-preview.json
+vamp db recovery row-apply before current recovered 8 4 17 APPROVAL
+```
+
+The operator rehearses a new copy of **current** with Studio access reset
+and automation paused. It requires the row to be absent and checks the
+table definition, policy and owner against the earlier backup. The row
+and cells receive a fresh row ID. Review the selected IDs, source version,
+new ID, visibility policy, exposed cell count and feed notification before
+applying. The preview contains these details and counts without field
+values, owner identities or the approval. Paste only `row-preview.json`
+into standalone Studio at `/local/backup/access`.
+
+Keep the plan private. Replace `APPROVAL` with its exact approval, never
+the preview's review ID. As with access recovery, save only `.data.recovery`
+if using `--json`. Apply leaves the prepared directory offline. After a
+lost reply, repeat the identical command to verify the published copy.
+`replayed` confirms the same result. Keep a partial or changed directory
+isolated and review again before using a new destination.
+
+### Inspect worker activity on a journal backup
+
+Use a private journal backup created with `hc_maintain backup` and a
+trusted development operator whose `worker --version` prints
+`hemocortex 0.0.1 worker_activity=1`. The backup's parent directory must
+be private, writable and have room for a temporary restore. The operator
+inspects the restored copy and removes it afterward. It does not run
+handlers, replay jobs or change the source backup. Vamp passes no
+credentials or application environment.
+
+```sh
+export VAMP_HC_MAINTAIN=/opt/hemocortex/hc_maintain
+hc_example --job-activity example-jobs
+vamp db worker activity example-jobs/backup 8 publish 1
+vamp db worker activity example-jobs/backup 8 publish 1 --json
+```
+
+Supply a positive project ID, a handler of 1–64 lowercase ASCII letters,
+digits, underscores or hyphens and an event version from 1 to 65535.
+The default output is a JSON report. With `--json`, read `data.worker`.
+The report groups up to 4,096 jobs by phase and includes the 16 newest
+sequence numbers, ages and retry timing. It omits event IDs and payloads.
+Treat the remaining scope and timing information as private.
+
+Times are Unix seconds. Leases and schedules reflect the saved journal
+evaluated at `sampled_at`. Later live changes are outside the report.
+Zero generation and timeout indicate the generic worker. Exit 2 indicates
+incorrect usage. Exit 1 covers backup, operator and report failures.
+
+### Inspect a query on a journal backup
+
+Use a trusted development build of `hc_maintain` whose `explain --version`
+prints `hemocortex 0.0.1 explain=1`. Use a private, verified journal backup
+directory on a machine authorized to read its full contents. Keep the
+SQL file and diagnostics private. The
+[Hemocortex invoice example](https://github.com/VampiricHQ/hemocortex/blob/main/docs/query-diagnostics.md)
+creates the snapshot used here.
+
+```sh
+umask 077
+export VAMP_HC_MAINTAIN=/opt/hemocortex/hc_maintain
+printf '%s\n' 'SELECT public_id FROM invoices WHERE amount_minor = 9007199254740993' > read.sql
+vamp db explain plan invoice-snapshot read.sql
+vamp db explain analyze invoice-snapshot read.sql --json
+```
+
+Both commands verify and replay the backup. `plan` estimates the access path
+for one unordered, single-table read without executing the query. `analyze`
+executes one bounded read. On the two-invoice fixture the indexed predicate
+visits one row. Replacing it with `due_day = 21243` visits two rows in a scan.
+
+Supply one UTF-8 `SELECT` file up to 16 KiB, without placeholders or compound
+reads. Analysis allows up to eight sources and 4,096 rows. The reported
+duration excludes replay. Vamp passes no backup credentials or application
+environment. Reports include a query fingerprint and access statistics.
+They omit SQL, identifiers and result values. Fingerprints can still
+reveal usage patterns.
+
+The default output is the operator's redacted JSON. With `--json`, inspect
+`data.explain.estimate` for plans or `data.explain.measured` for analysis.
+Exit 2 covers invalid arguments and unreadable or oversized input files.
+Exit 1 covers unsupported reads, invalid backups and operator failures.
+
+#### Try a proposed index
+
+Use an operator whose `explain --trial-version` prints
+`hemocortex 0.0.1 explain_trial=1`. To test the invoice due date lookup,
+save the read and the proposed index in separate files.
+
+```sh
+printf '%s\n' 'SELECT public_id FROM invoices WHERE due_day = 21243' > due.sql
+printf '%s\n' 'CREATE INDEX invoices_by_due ON invoices(due_day)' > index.sql
+vamp db explain trial invoice-snapshot due.sql index.sql --json
+```
+
+The operator runs the same read twice on one verified backup, building
+the proposed index in memory between reads. It rejects changes to the
+result rows or their order. The backup and the live database stay
+unchanged. Vamp passes no credentials and reports no SQL or row values.
+
+Use two regular UTF-8 files of at most 16 KiB each. Supply a single-table
+`SELECT` and one plain `CREATE INDEX` on that table. Use 1–64 columns
+and a table with at most 4,096 rows. The trial rejects unique, conditional,
+partial and duplicate indexes. Exit 2 covers input files and command usage.
+Exit 1 covers rejected trials and operator failures.
+
+With `--json`, compare `data.explain.before.measured` and
+`data.explain.after.measured`. On the two-invoice example the scan visits
+two rows and the new index prefix visits one. Both return one row.
+`same_rows` must be true. `build_ns` measures the build in nanoseconds.
+`order_bytes` counts eight bytes per entry for the logical order buffer,
+16 bytes here. It excludes keys, the catalog, build scratch space and
+allocator overhead. A single trial cannot establish production speed or
+write cost.
+
+### Review PostgreSQL compatibility
+
+Use a trusted development build of `hc_maintain` with PostgreSQL preflight
+version 1. Set the same absolute executable path used by `vamp db backup`.
+Provide a UTF-8 file of declarations and representative reads in dependency
+order. The helper checks the text locally without opening a database or
+executing SQL. No app or Cloud login is needed.
+
+```sh
+export VAMP_HC_MAINTAIN=/opt/hemocortex/hc_maintain
+vamp db pg capabilities
+vamp db pg preflight schema.sql > review.json
+vamp db pg verify schema.sql review.json
+```
+
+Keep the original stdout document for CI. A change to the input, even
+whitespace, the capability pins or the report requires a new review.
+Protect reports because they contain object identifiers and digests.
+For the Vamp envelope, add `--json` and read `data.pg`. Save the plain
+command's output for `verify`.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The capability request succeeded or every finding is direct. |
+| 1 | A blocked review is on stdout. If no report is present, check the tool diagnostic. |
+| 2 | Check the arguments, input or stale review. |
+| 3 | Review the required translations on stdout. |
+
+The initial scope covers a subset of `CREATE TABLE`, `CREATE INDEX` and
+`SELECT` with integer bindings. Check `capabilities` for the exact limits.
+Read the [Hemocortex guide](https://github.com/VampiricHQ/hemocortex/blob/main/docs/postgresql-preflight.md)
+for the current scope and example inputs.
 
 ### Reset the SQLite test database
 
@@ -1150,6 +2486,11 @@ location in each file. Repeat the query with `--cursor VALUE` while
 The default Post answer fits in 12 lines and its JSON fits in 2 KiB on the
 two-resource fixture. Missing files or a failed build mark the map incomplete
 and suggest a full check. The CLI reads files afresh and omits source text.
+With a local Web recording, [follow a request](docs/context-trace.md) with
+`vamp context --route 'GET /api/v1/posts/42' --trace 57 --json`. The
+development build links the route, database spans, job attempts and
+delivery outcome to a focused test.
+
 From the framework root, use `vamp context --command 'generate scaffold'`
 to locate the command registration, planner, templates and tests without
 starting an app.
@@ -1293,9 +2634,11 @@ runs the boot tests before publishing. Track package.lock and generator receipts
 This full-stack example creates the database at `vamp db prepare`.
 
 Use a new destination. Preview never invokes Blood or creates the directory.
-For template maintenance, edit `templates/app/*.in` or its subdirectories and
-run `blood run tools/templates/main.blood` from the repository root. Add
-`-- --check` to detect a stale bundle. The packer takes both stylesheets
+For template maintenance, edit files under `templates/app/`, refresh the
+[source build workspace](#build-from-source) and run
+`blood run tools/templates/main.blood` from its root. Add `-- --check` to
+detect a stale bundle. Copy the updated `framework/vamp/templates/packed.blood`
+back to `templates/` in this repository. The packer takes both stylesheets
 from the journal so generated applications work without an asset build.
 
 ## Moving an existing project to 0.0.8
@@ -1721,10 +3064,19 @@ run `vamp jobs work --once` to
 try one delivery. Use `vamp jobs work` in a separate process to poll.
 Stop that process with Ctrl-C or SIGTERM. Inspect the latest 50 jobs
 using `vamp jobs list --json`. Select a non-default queue with
-`--queue NAME` on work and list. After correcting the cause, return a
-parked job to the queue with `vamp jobs retry ID`. See
+`--queue NAME` on work and list. After correcting the cause, an authorized
+operator can return a parked job to the queue with `vamp jobs retry ID`. See
 [leases and replay](https://github.com/VampiricHQ/web/blob/main/framework/web/JOBS.md#run-work-separately-from-http)
 for the transaction boundary and duplicate delivery precautions.
+
+With the paired development builds, `vamp jobs status --queue exports --json`
+shows depth, running leases, blocked count and oldest known wait.
+Use `vamp jobs pause --queue exports` to stop new claims and
+`vamp jobs resume --queue exports` to continue. `vamp jobs cancel ID`
+requests cancellation at a safe boundary. Configure the generated
+`AppQueueOperator` in `config/jobs.blood` before using pause, resume,
+retry or cancel. The app denies these operations by default and audits
+successful changes. See the [queue migration and scheduling rules](https://github.com/VampiricHQ/web/blob/main/framework/web/JOBS.md#queue-control).
 
 Run `vamp generate schedule PublishPost` for a registered job, then
 `vamp db migrate`. Review `app/jobs/publish_post_schedule.blood` and
@@ -1770,16 +3122,45 @@ API routes and engine mounts in registration order. Computed mounts or routes
 that do not follow those declarations require a manual route review.
 `vamp routes` and `vamp context` still use the application inspector.
 
+### Verify a Hemocortex app registration
+
+Start a matching development Studio with `vamp db studio --backend --port 45217`. Register the exact loopback browser origin under **API clients**. Run the command from **Connect an app** in any project. A typical local invocation is
+
+```sh
+vamp db connect --origin http://127.0.0.1:45217 --project 2 --client 1 --app-origin http://localhost:3000
+```
+
+After Studio confirms the project, client and origin, copy `HEMOCORTEX_URL`, `HEMOCORTEX_CLIENT_ID` and `HEMOCORTEX_APP_ORIGIN` into your JavaScript, Next.js or Rails server environment. The default command prints settings and writes no files. With `--json`, check the exit status before using `data.connection` or the settings in `data.summary`. Private records still require a user session.
+
+To create a new Next.js settings file, append `--output .env.local`. Keep this file out of Git. For generated types append `--types typescript --output database.ts` or `--types ruby --output app/models/hemocortex_schema.rb`. Use a relative path in an existing directory. Vamp stages the verified result and links it into place without replacing an existing file. With `--output PATH --json`, read the path in `data.files`. The response omits file contents. Choose a fresh path if you get `VAMP_CONNECT_OUTPUT`. Use `--check` separately for drift detection.
+
+For a Cloud HTTPS listener you can register a deployed browser origin such as `https://notes.example.test`. With a local TLS rehearsal, append `--ca tmp/https/ca.pem` to `vamp db connect`, `vamp db schema push` or `vamp db schema pull`. The public PEM bundle replaces system roots only for that command. Use a regular file up to 64 KiB. Keep the server private key on the server.
+
+### Generate live app types
+
+After exporting all three settings, the development CLI can reuse your app’s registration. Run the verification and the check for your language in CI.
+
+```sh
+vamp db connect --from-env --json
+vamp db connect --from-env --types typescript --check database.ts
+vamp db connect --from-env --types ruby --check app/models/hemocortex_schema.rb
+```
+
+Vamp reads the process environment. Load any dotenv files with your usual tooling first. Use the endpoint printed by Studio, including its project ID and no trailing slash. Environment mode accepts `--ca PATH` and rejects explicit registration flags. It ignores user tokens. Without `--from-env`, Vamp still requires all four registration flags.
+
+Append `--types typescript` or `--types ruby` to the registration command above. Vamp prints only the generated code for owner and public tables and their exposed columns. Use the same command in CI with `--check database.ts --json` or `--check hemocortex_schema.rb --json`. A mismatch returns exit 1 and `VAMP_TYPES_DRIFT` without printing either file. This compares type shape, so changing an owner table to public alone does not trigger drift.
+
 ### Check a Hemocortex backend schema
 
-Run `vamp db studio --backend` from any app. Save **Schema → Download schema** as hemocortex.json. From the same directory run
+Run `vamp db studio --backend` from any app. Save **Schema → Download app schema** as hemocortex.json. From the same directory run
 
 ```sh
 vamp db schema check
 vamp db schema types > database.ts
+vamp db schema types --lang ruby > hemocortex_schema.rb
 ```
 
-Both commands accept `--file PATH` and work outside a Blood project. Use the generated Database type with @vampiric/hemocortex. Schema exports include hidden column names. Keep them private. Review the file under **Schema** on the destination Cloud backend to apply additions. Neither command connects to a server or modifies the database.
+Both commands accept `--file PATH` and work outside a Blood project. TypeScript is the default. Use the generated Database type with @vampiric/hemocortex. For the hemocortex-rails 0.9.0 preview, put the Ruby file in `app/models/hemocortex_schema.rb` and pass `schema: HemocortexSchema` to the client. Offline generation includes every definition in its input. Keep full deployment exports private because they contain hidden names. Neither command connects to a server or modifies the database.
 
 ### Push a reviewed backend schema
 
@@ -1792,15 +3173,53 @@ Use the CLI development build with a backend that supports schema deployment. Su
 
 With matching development builds, use the temporary local schema key or choose **Create schema reader** in the Cloud source project's Settings. Supply it as `VAMP_SCHEMA_KEY`. Cloud reader keys and deployment keys have separate permissions.
 
-Use a new private output path. Shell redirection truncates an existing file even if the request fails.
+Use a new relative output path in an existing private directory. Vamp checks the project and schema before creating an owner-only file. An existing destination returns `VAMP_SCHEMA_OUTPUT` and stays untouched. Use `--check` and `--output` separately.
 
 ```sh
-vamp db schema pull --origin http://127.0.0.1:4181 --project 2 > source.json
+vamp db schema pull --origin http://127.0.0.1:4181 --project 2 --output source.json
 vamp db schema check --file source.json
 vamp db schema pull --origin http://127.0.0.1:4181 --project 2 --check source.json --json
 ```
 
-The first command prints schema v1, including closed tables and hidden fields. With `--json` this document is a string in `data.summary`. The check compares ordered table and column names and types, ignoring whitespace and object key order. It omits definitions from output and fails with `VAMP_SCHEMA_DRIFT` on a mismatch. Rows, permissions, exposure and data migrations are outside the comparison.
+The first command saves schema v1, including closed tables and hidden fields. With `--output source.json --json` the receipt lists the file in `data.files` and omits definitions. Without either `--output` or `--check`, a pull prints the complete document, including in `data.summary` for JSON output. The check compares ordered table and column names and types, ignoring whitespace and object key order. It omits definitions from output and fails with `VAMP_SCHEMA_DRIFT` on a mismatch. Rows, permissions, exposure and data migrations are outside the comparison.
+
+### Check a deployment from an existing app
+
+With the development CLI, export the trusted destination as `HEMOCORTEX_URL` ending in `/api/v1/PROJECT_ID`. Run schema commands with `--from-env` in place of both `--origin` and `--project`. Use the exact URL printed by Studio. No browser client registration is required. Vamp sends `VAMP_SCHEMA_KEY` to this URL, so set it in a trusted deployment job and keep unreviewed app settings out of that job.
+
+With the destination deployment key, run
+
+```sh
+vamp db schema push --from-env --file hemocortex.json --check --json
+```
+
+This requests a review and returns success if no additions are needed. Extra destination tables and fields are allowed. Missing definitions return exit 1 with `VAMP_SCHEMA_PENDING`, and conflicts return exit 1 with `VAMP_SCHEMA_CONFLICT`. The check omits names, definitions and approval codes. Use a separate Cloud reader key and `vamp db schema pull --from-env --check hemocortex.json` to test exact ordered equality.
+
+Run `vamp db schema push --from-env` privately to review additions. After confirming the destination and file, repeat with `--apply CODE`. Combining `--check` with `--apply` fails before sending the request.
+
+### Compare two exports offline
+
+The development CLI can explain drift without connecting to either project. Put the intended schema in `source.json` and export the current destination to `target.json`. Keep both files and the detailed report private because they include hidden definitions.
+
+```sh
+vamp db schema diff --source source.json --target target.json
+vamp db schema diff --source source.json --target target.json --json
+vamp db schema diff --source source.json --target target.json --check --json
+```
+
+The first two commands return success when both documents are valid, including when an import would be blocked. Inspect `data.schema_diff` in JSON output.
+
+| Field | Meaning |
+| --- | --- |
+| `additions` | Tables and fields missing from the target |
+| `retained` | Extra target tables with their contents, or extra fields on matching tables |
+| `conflicts` | Type mismatches, with the source and target kinds |
+| `limits` | Capacity violations if all additions were applied |
+| `ordering` | Source order and projected order after appending missing definitions, excluding target-only names |
+
+An empty `column` identifies a table. In an ordering entry an empty `table` means table order. A table conflict or capacity error blocks the whole import. Extra definitions or ordering differences can leave a successful import out of sync with the source.
+
+Use `--check` in CI to omit names and fail on any difference with exit 1 and `VAMP_SCHEMA_DRIFT`. Invalid or unreadable documents fail with `VAMP_BACKEND_SCHEMA`. Always review the current destination with `push` before applying changes.
 
 ### Review and apply
 

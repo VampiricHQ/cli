@@ -1,0 +1,198 @@
+namespace vamp
+
+// Web 0.0.19 emits Completion. Read the optional newer service records as
+// wire data so an app using the released runtime can still inspect requests.
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct ServiceLink { request_id: u64, job_id: i64 = 0, attempt: i64 = 0 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ServiceRecord {
+    trace: ServiceLink
+    operation: str
+    result: Option<str> = .None
+    elapsed_ns: Option<u64> = .None
+    severity: Option<str> = .None
+    handled: Option<bool> = .None
+    source: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+priv struct TraceStep {
+    operation: str
+    @std.Json(omit_empty) result: str = ""
+    @std.Json(omit_empty) elapsed_ns: Option<u64> = .None
+    @std.Json(omit_empty) job_id: Option<i64> = .None
+    @std.Json(omit_empty) attempt: Option<i64> = .None
+    @std.Json(omit_empty) handled: Option<bool> = .None
+}
+
+@derive(std.Json, Eq)
+priv struct RequestTrace {
+    request_id: u64
+    method: str
+    route: str
+    handler: str
+    @std.Json(omit_empty) controller: str = ""
+    status: u16 = 0
+    elapsed_ns: u64 = 0
+    steps: Vec<TraceStep> = []
+    reports: u64 = 0
+    omitted: u64 = 0
+}
+
+priv fn trace_path(path: str) -> bool {
+    path.starts_with("tmp/") && path.ends_with(".jsonl") && safe_relative(path)
+}
+
+priv fn trace_file(root: str, path: str) -> str needs { std.sys.Fs } fails { Diagnostic } {
+    let bad = Diagnostic { code: "VAMP_TRACE_FILE", message: "Cannot read a local Web recording.",
+        hint: .Some("Use --events tmp/FILE.jsonl with a regular UTF-8 file of at most 1 MiB.") }
+    if !trace_path(path) { fail bad }
+    let full = std.path.join(root, path)
+    if (std.sys.Fs.resolve(full) ?? "") != full { fail bad }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(full, 1_048_576) ?? fail bad
+    bytes.to_str() ?? fail bad
+}
+
+// A stale or aliased declaration should not hide a usable fallback. Generated
+// engines keep their request tests alongside the controller.
+priv fn trace_test_path(root: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let engine = path.starts_with("app/engines/") && path.ends_with("/engine_tests.blood") && path.split("/").len() == 4
+    if !engine && !(path.starts_with("test/") && path.ends_with("_tests.blood")) { return .None }
+    if context_source(root, path) is .None { return .None }
+    .Some(path.clone())
+}
+
+// Failure sources are hints only. Never emit a recorder's source or run it.
+// Prefer the generator's focused test only if both canonical files exist.
+priv fn service_test(root: str, record: ServiceRecord) -> Option<str> needs { std.sys.Fs } {
+    let source = record.source ?? return .None
+    let kind = match record.operation {
+        "Mail" => "mailer",
+        "Perform" => "job",
+        _ => return .None,
+    }
+    let file = source.strip_prefix("app/${kind}s/") ?? return .None
+    let name = file.strip_suffix(".blood") ?? return .None
+    if !valid_identifier(name) || context_source(root, source) is .None { return .None }
+    trace_test_path(root, "test/${name}_${kind}_tests.blood")
+}
+
+priv fn service_step(record: ServiceRecord) -> Option<TraceStep> {
+    let ops: Vec<str> = ["Query", "Cache", "Enqueue", "Perform", "Mail", "Storage"]
+    let link = record.trace
+    if !ops.contains(record.operation) || link.job_id < 0 || link.attempt < 0 || (link.job_id == 0 && link.attempt != 0) {
+        return .None
+    }
+    let step = TraceStep { operation: record.operation.clone(), handled: record.handled, elapsed_ns: record.elapsed_ns }
+    if link.job_id != 0 { step.job_id = .Some(link.job_id) }
+    if link.attempt != 0 { step.attempt = .Some(link.attempt) }
+    if record.result is .Some(result) {
+        let outcomes: Vec<str> = ["Hit", "Miss", "Succeeded", "Suppressed", "Failed"]
+        if !outcomes.contains(result) || record.elapsed_ns is .None || record.severity is .Some ||
+            record.handled is .Some || record.source is .Some { return .None }
+        step.result = result.clone()
+    } else if record.severity is .Some(severity) {
+        if (severity != "Warning" && severity != "Error" && severity != "Fatal") || record.handled is .None ||
+            record.elapsed_ns is .Some || record.source is .None { return .None }
+        step.result = severity.clone()
+    } else { return .None }
+    .Some(step)
+}
+
+priv fn trace_step(mut trace: RequestTrace, limit: u64, move step: TraceStep) {
+    if trace.steps.len() < limit && trace.steps.len() < 10 { trace.steps.push(step) }
+    else { trace.omitted += 1 }
+}
+
+priv fn read_trace(root: str, text: str, limit: u64, mut trace: RequestTrace) -> Option<str>
+    needs { std.sys.Fs } fails { Diagnostic } {
+    let bad = Diagnostic { code: "VAMP_TRACE_EVENT", message: "Invalid Web event in this recording.",
+        hint: .Some("Use one Completion, ServiceEvent or ServiceFailure per line from one run.") }
+    let records: Vec<ServiceRecord> = []
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        if line.len() > 16_384 { fail bad }
+        if (try std.json.decode<vamp_web.Completion>(line)) is .Ok(row) {
+            if row.request_id != trace.request_id { continue }
+            if trace.status != 0 {
+                fail Diagnostic { code: "VAMP_TRACE_AMBIGUOUS", message: "Duplicate request ID. Use a recording from one run." }
+            }
+            if row.method != trace.method || row.route != trace.route {
+                fail Diagnostic { code: "VAMP_TRACE_ROUTE", message: "Recorded request does not match the selected method and route." }
+            }
+            if row.status < 100 || row.status > 599 { fail bad }
+            trace.status = row.status
+            trace.elapsed_ns = row.elapsed_ns
+            for span in row.spans {
+                if span.parent_id != trace.request_id || (span.operation != "database_wait" &&
+                    span.operation != "database" && span.operation != "worker_wait") { fail bad }
+                trace_step(mut trace, limit, TraceStep { operation: span.operation.clone(), elapsed_ns: .Some(span.elapsed_ns) })
+            }
+        } else {
+            let record = std.json.decode<ServiceRecord>(line) ?? fail bad
+            if record.trace.request_id == trace.request_id { records.push(record) }
+        }
+    }
+    if trace.status == 0 {
+        fail Diagnostic { code: "VAMP_TRACE_MISSING", message: "No completion for that request ID in this recording." }
+    }
+    let test_path: Option<str> = .None
+    for record in records {
+        let step = service_step(record) ?? fail bad
+        if record.handled is .Some {
+            trace.reports += 1
+            if test_path is .None { test_path = service_test(root, record) }
+        }
+        trace_step(mut trace, limit, step)
+    }
+    test_path
+}
+
+priv fn trace_reply(app: Project, req: InspectRequest, index: vamp_web.Metadata, id: u64) -> Reply
+    needs { std.sys.Fs } fails { Diagnostic } {
+    if index.routes.len() != 1 { return inspect_reply(req, index) }
+    let route = index.routes[0]
+    let target = req.route ?? ""
+    let method = if target.starts_with("HEAD ") { "HEAD" } else { route.method }
+    let trace = RequestTrace { request_id: id, method: method.clone(), route: route.pattern.clone(), handler: route.handler.clone() }
+    let text = trace_file(app.root, req.events ?? "tmp/requests.jsonl")?
+    let test_path = read_trace(app.root, text, req.limit, mut trace)?
+    if test_path is .None { test_path = trace_test_path(app.root, route.request_test) }
+    for resource in index.resources {
+        if resource.name != route.resource { continue }
+        if test_path is .None { test_path = trace_test_path(app.root, resource.request_test) }
+        if context_source(app.root, resource.controller) is .Some { trace.controller = resource.controller.clone() }
+        break
+    }
+    let reply = success("context", Data {})
+    if test_path is .Some(path) { reply.body.next = ["vamp test $path"] }
+    loop {
+        reply.body.data.trace = .Some(trace.clone())
+        if std.json.encode(reply.body).len() + 1 <= 2048 { return reply }
+        if trace.steps.is_empty() { fail Diagnostic { code: "VAMP_TRACE_SIZE", message: "Route declaration exceeds the context budget." } }
+        trace.steps = trace.steps.slice(0, trace.steps.len() - 1)
+        trace.omitted += 1
+    }
+}
+
+priv fn render_request_trace(trace: RequestTrace, next: [str]) -> str {
+    let out = "#${trace.request_id}  ${trace.method} ${trace.route}  ${trace.status}  ${trace.elapsed_ns} ns  ${trace.handler}"
+    if !trace.controller.is_empty() { out.push("  ${trace.controller}") }
+    if trace.reports > 0 { out.push("  Failure reports ${trace.reports}") }
+    if trace.omitted > 0 { out.push("  Steps omitted ${trace.omitted}") }
+    out.push("\n")
+    for step in trace.steps {
+        out.push("  ${step.operation}")
+        if step.job_id is .Some(id) { out.push("  job $id") }
+        if step.attempt is .Some(n) { out.push("  attempt $n") }
+        if !step.result.is_empty() { out.push("  ${step.result}") }
+        if step.handled is .Some(handled) { out.push(if handled { "  handled" } else { "  unhandled" }) }
+        if step.elapsed_ns is .Some(ns) { out.push("  $ns ns") }
+        out.push("\n")
+    }
+    if !next.is_empty() { out.push("${next[0]}\n") }
+    out
+}

@@ -1,0 +1,44 @@
+namespace vamp
+
+priv layer ToolRunner.ReplayMember: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if !cmd.args.contains("--list") { fail Diagnostic { code: "UNEXPECTED_TOOL", message: "Unexpected test run." } }
+        ChildReport { status: 0, stdout: r#"{"ok":true,"listing":true,"picked":0,"choices":[]}"# }
+    }
+}
+
+test "seed and replay are explicit run options and do not mix with other selections" {
+    let token = "bt1_34_seeded.page size matches row count_0_1"
+    let .Tool(seeded) = dispatch(["test", "--seed", "0", "-k", "page size"]).action else { fail std.NotFound {} }
+    let .Tool(replayed) = dispatch(["test", "--replay", token.clone(), "--json"]).action else { fail std.NotFound {} }
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.ReplayMember } {
+        let app = Project { root: "/app", workspace: "/app", member: ".", name: "seeded", entry: "", pin: "0.0.24", plain: true }
+        assert test_arguments(app, seeded.options)? == ["test", "-k", "page size", "--seed", "0"]
+        assert test_arguments(app, replayed.options)? == ["test", "--replay", token.clone()]
+        app.member = "other"
+        assert (try replay_arguments(app, token)) is .Err(_)
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["--seed", "3", "--watch"], ["--seed", "0", "--replay", token.clone()],
+        ["--replay", token.clone(), "--list"], ["--replay", token.clone(), "src"],
+        ["--replay", token.clone(), "--changed"], ["--replay", "bt1_5_abc_0"],
+        ["--replay", "bt1_6_bad.'x_1"], ["--replay", "not-a-witness"], ["--seed", "-1"],
+    ]
+    for args in invalid {
+        let words: Vec<str> = ["test"]
+        for word in args { words.push(word.clone()) }
+        assert immediate(words).status is .Usage
+    }
+}
+
+test "failed property reports keep seed zero and only a witness for the matching name" {
+    let app = context_app()
+    let raw = r#"{"ok":false,"picked":1,"choices":[{"name":"app.a b","tape":true,"observation":{"stop":"Failed","seed":0,"rerun":"untrusted child output","original":"bt1_7_app.a b_0_99","reduced":"bt1_7_app.a b_0_1"}}]}"#
+    let result = adapt_report(app, "test", ChildReport { status: 1, stdout: raw.clone() })
+    assert result.body.errors[0].seed == .Some(0)
+    assert result.body.errors[0].replay == "bt1_7_app.a b_0_1"
+    assert result.body.next == ["vamp test --replay 'bt1_7_app.a b_0_1'"]
+    assert !std.json.encode(result.body).contains("untrusted child output")
+    let wrong = adapt_report(app, "test", ChildReport { status: 1, stdout: raw.replace("bt1_7_app.a", "bt1_7_app.x") })
+    assert wrong.body.errors[0].replay.is_empty() && wrong.body.next == ["vamp test --failed"]
+}

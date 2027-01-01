@@ -1,0 +1,111 @@
+namespace vamp
+
+test "CI review accepts explicit budgets and browser runs without permitting partial test selection" {
+    let .CiReview(options) = dispatch(["ci", "--review", "--base", "origin/main", "--asset-budget", "4096",
+        "--parallel", "3", "--system", "--json"]).action else { fail std.NotFound {} }
+    assert options.asset_budget == .Some(4096) && options.base == .Some("origin/main")
+    assert options.parallel == .Some(3) && options.system
+    let .Tool(ordinary) = dispatch(["ci", "--system", "--parallel", "2"]).action else { fail std.NotFound {} }
+    assert ordinary.name == "ci" && ordinary.system && ordinary.options.parallel == .Some(2)
+    let invalid: Vec<Vec<str>> = [
+        ["ci", "--base", "main"], ["ci", "--asset-budget", "20"], ["ci", "--review", "--base", "-x"],
+        ["ci", "--review", "--asset-budget", "0"], ["ci", "--review", "--changed"],
+        ["ci", "--review", "--parallel", "9"], ["ci", "--review", "--base", "main;echo"],
+    ]
+    for args in invalid { assert immediate(args).status is .Usage }
+    let plain = CiReport { blood: "0.0.24", framework: "0.0.19", workers: 2 }
+    assert !std.json.encode(plain).contains("review")
+}
+
+priv layer ToolRunner.CiChanges: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.program != "git" || cmd.cwd != "/app" { fail ci_diff_error() }
+        let output = if cmd.args == ["rev-parse", "--verify", "--end-of-options", "main^{commit}"] {
+            "abc123\n"
+        } else if cmd.args == ["diff", "--relative", "--no-ext-diff", "--no-textconv", "--no-renames",
+            "--name-status", "-z", "abc123", "--", "."] {
+            "D\0database/changes/001_old.blood\0M\0config/routes.blood\0A\0shared/posts.blood\0M\0.env\0"
+        } else if cmd.args == ["ls-files", "--others", "--exclude-standard", "-z", "--", "."] {
+            "app/actions/posts.blood\0database/changes/002_new.blood\0config/routes/posts.blood\0app/pages/posts.blood\0"
+        } else { fail ci_diff_error() }
+        ChildReport { status: 0, stdout: output }
+    }
+}
+
+test "CI distinguishes deleted migration files, API inputs and untracked additions" {
+    provide { std.sys.Env.Test, ToolRunner.CiChanges } {
+        let review = ci_changes(context_app(), "main")?
+        assert review.revision == "abc123" && review.migrations.len() == 2 && review.api.len() == 4
+        assert review.migrations[0].change == "deleted" && review.migrations[1].change == "added"
+        assert review.api[0].path == "app/actions/posts.blood" && review.api[1].change == "modified"
+        assert review.api[2].path == "config/routes/posts.blood" && review.api[3].path == "shared/posts.blood"
+        assert !ci_summary(review).contains(".env") && !ci_summary(review).contains("app/pages")
+        assert (try ci_changed_file(mut review, "app/data/invalid\nname.blood", "added")) is .Err(_)
+    }
+}
+
+test "CI counts shipped files once, excludes HTML and uses the exact byte limit" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/dist/assets")?
+        std.sys.write_text("/app/dist/index.html", "<html>hello</html>")?
+        std.sys.write_text("/app/dist/assets/app.css", "abc")?
+        std.sys.write_text("/app/dist/assets/app.js", "defgh")?
+        let assets = ci_assets(context_app(), ci_public_directory(""), .Some(8))?
+        assert assets.bytes == 8 && assets.files == 2 && assets.largest == "assets/app.js" && assets.largest_bytes == 5
+        let review = CiReview { base: "HEAD", revision: "abc", assets: .Some(assets.clone()) }
+        let result = success("ci", Data {})
+        ci_assess(mut result, review)
+        assert result.body.ok && result.body.next.is_empty()
+        assets.budget = .Some(7)
+        review.assets = .Some(assets)
+        ci_assess(mut result, review)
+        assert !result.body.ok && result.status is .Failed && result.body.errors[0].code == "VAMP_ASSET_BUDGET"
+        assert result.body.errors[0].path == .Some("dist/assets/app.js")
+        assert result.body.next == ["vamp ci --review --base HEAD --asset-budget 7 --json"]
+        assert ci_assets(context_app(), ci_public_directory("tmp/bin/garden"), .None)?.files == 0
+        let mixed = ci_public_directory("$MIXED_OUTPUT/bin/server")
+        assert mixed == "$MIXED_OUTPUT/public"
+        std.sys.Fs.make_dir_all("/app/$mixed")?
+        std.sys.write_text("/app/$mixed/app.js", "let x")?
+        assert ci_assets(context_app(), mixed, .None)?.bytes == 5
+    }
+}
+
+test "CI filters metadata-only findings but fails inaccessible or unrendered pages with a focused rerun" {
+    let good = r#"<html lang=en><head><meta name=viewport content='width=device-width'></head><main><h1>Private headline</h1></main></html>"#
+    let documents: Vec<SeoDocument> = [
+        .{ path: "/", markup: good.clone() },
+        .{ path: "/about", markup: good.replace("</main>", "<img src='poster.png'></main>") },
+        .{ path: "/posts/{id}", issue: "No concrete URL found." },
+    ]
+    let report = seo_report(move documents)
+    let audit = ci_accessibility(report.body.data.audit ?? fail std.NotFound {})
+    assert audit.checked == 2 && audit.unchecked == 1 && audit.findings == 2
+    assert audit.pages.len() == 2 && audit.pages[0].findings[0].code == "a11y.img-alt"
+    assert audit.pages[1].findings[0].code == "route.unchecked"
+    let review = CiReview { base: "HEAD", revision: "abc", accessibility: .Some(audit) }
+    let result = success("ci", Data {})
+    ci_assess(mut result, review)
+    assert !result.body.ok && result.body.errors[0].code == "VAMP_ACCESSIBILITY"
+    assert result.body.next == ["vamp seo audit --json"]
+    assert ci_summary(review).contains("a11y.img-alt") && !ci_summary(review).contains("Private headline")
+}
+
+priv layer ToolRunner.CiSystemBuild: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.program != "blood" || cmd.args != ["--json", "build", "garden.main", "--slot", "vamp-system", "--frozen", "-o", "/tmp/test-app"] {
+            fail Diagnostic { code: "VAMP_SYSTEM_BUILD", message: "Unexpected browser build." }
+        }
+        ChildReport { status: 0, stdout: "" }
+    }
+}
+
+test "CI review runs the exact native binary and builds a frozen server for static or mixed output" {
+    provide { std.sys.Env.Test, ToolRunner.CiSystemBuild } {
+        let app = context_app()
+        assert system_executable(app, "/tmp/unused", "tmp/bin/garden")? == "/app/tmp/bin/garden"
+        for output in ["", "$MIXED_OUTPUT/bin/server", "tmp/bin/garden-inspect"] {
+            assert system_executable(app, "/tmp/test-app", output)? == "/tmp/test-app"
+        }
+    }
+}

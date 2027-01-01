@@ -39,6 +39,9 @@ test "authentication has a single no-argument plan, one receipt and test-only pr
         let declarations = std.sys.Fs.read_text("/project/config/routes/sessions.blood")?
         assert identity.contains("priv struct Identity {")
         assert identity.contains("fn active_identity(") && identity.contains("query_one<Identity>")
+        assert identity.contains("fn pending_identity(") && identity.contains("fn sync_identity(")
+        assert identity.contains("vamp_web.Identities.active(actor)") && identity.contains("ON CONFLICT (id) DO NOTHING")
+        assert std.sys.Fs.read_text("/project/test/sessions_tests.blood")?.contains("assert !sync_identity(2)?")
         assert declarations.contains("name: \"Identity\", reader: \"active_identity\"")
         assert declarations.count("handler: \"session_response\"") == 5
         assert std.sys.Fs.read_text("/project/app/actions/sessions.blood")?.contains("fn session_response(")

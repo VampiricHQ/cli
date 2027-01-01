@@ -1,0 +1,247 @@
+namespace vamp
+
+test "related recovery probes its own isolated operator and accepts two private input files only" {
+    let token = std.text.repeat("a", 64)
+    for verb in ["related-plan", "related-apply"] {
+        let apply = verb == "related-apply"
+        let words: Vec<str> = ["db", "recovery", verb.clone(), "earlier", "current", "private output",
+            "fixture-private access", "fixture-private selection"]
+        if apply { words.push(token.clone()) }
+        let expected = words[1..words.len()].to_vec()
+        words.push("--json")
+        let request = dispatch(words)
+        let .DbRecovery(name, args) = request.action else { fail std.NotFound {} }
+        assert request.json && name == "db recovery $verb" && args == expected
+        let (probe, capability) = recovery_probe(args)
+        assert probe == "--related-version" && capability == "recovery_related=1"
+        assert maintenance_invocation("/operator", ["recovery", probe]).env == .Some([])
+        assert maintenance_invocation("/operator", args).env == .Some([])
+        words.push("--help")
+        let help = immediate(words)
+        let info = help.body.data.commands[0]
+        assert help.body.ok && info.mutating == apply && !info.requires_app && info.description.contains(capability)
+        assert info.usage.contains("EARLIER CURRENT NEW_DIRECTORY ACCESS_FILE SELECTION_FILE")
+        assert !render(help).contains("fixture-private") && !render(help).contains(token)
+    }
+    let bad: Vec<Vec<str>> = [
+        ["related-plan", "a", "b", "new", "access"],
+        ["related-plan", "a", "b", "new", "studio", "fixture-private"],
+        ["related-plan", "a", "b", "new", "", "fixture-private"],
+        ["related-plan", "a", "b", "new", "access", "selection", "originals"],
+        ["related-apply", "a", "b", "new", "access", "selection"],
+        ["related-apply", "a", "b", "new", "access", "selection", "fixture-private"],
+        ["related-apply", "a", "b", "new", "access", "selection", std.text.repeat("G", 64)],
+        ["related-apply", "a", "b", "new", "access", "selection", token.clone(), "originals"]
+    ]
+    for tail in bad {
+        let words: Vec<str> = ["db", "recovery"]
+        for word in tail { words.push(word.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !render(reply).contains("fixture-private") && !render(reply).contains(token)
+    }
+}
+
+priv fn related_fixture(created: bool) -> RecoveryRelatedReceipt fails { std.NotFound } {
+    let base = recovery_fixture(false, false)
+    let earlier = base.archive.clone()
+    earlier.sequence -= 2
+    earlier.journal_bytes -= 400
+    let output = base.archive.clone()
+    output.sequence += 2
+    output.journal_bytes += 500
+    if created { output.tables += 1 }
+    // Remove three members and one share, insert two members, one share,
+    // the replacement row and the durable recovery receipt.
+    let access = base.access ?? fail std.NotFound {}
+    access.shares = 1
+    output.records += 1
+    let change = RecoveryRelatedChange {
+        project: 1, child: "story_notes2", row: 9_007_199_254_740_993, source_revision: 4, replacement: 12,
+        fields: 2, parent: "stories", parent_id: 11, earlier_parent_revision: 3,
+        parent_revision: if created { 7i64 } else { 3i64 }, receipt_table_created: created
+    }
+    for check in ["journal_ancestor", "related_row", "output_backup"] { base.checks.push(check.clone()) }
+    RecoveryRelatedReceipt { version: 1, status: "review", earlier, current: base.archive, output,
+        binding: base.binding, access, change, checks: base.checks }
+}
+
+priv fn issued_related(report: RecoveryRelatedReceipt) -> RecoveryRelatedReceipt {
+    let signed = report.clone()
+    signed.approval = std.enc.hex_32(std.crypto.sha256("hc-related-recovery-1/${std.json.encode(report)}"))
+    move signed
+}
+
+test "related preview uses the related operator with a single private plan path and a 4 KiB limit" {
+    let path = "fixture-private plan.json"
+    let request = dispatch(["db", "recovery", "related-preview", path.clone(), "--json"])
+    let .DbRecovery(name, args) = request.action else { fail std.NotFound {} }
+    assert request.json && name == "db recovery related-preview" && args == ["recovery", "related-preview", path.clone()]
+    let (probe, capability) = recovery_probe(args)
+    assert probe == "--related-version" && capability == "recovery_related=1"
+    assert maintenance_invocation("/operator", args).env == .Some([]) && recovery_limit(args) == 4097
+    let help = immediate(["db", "recovery", "related-preview", path.clone(), "--help", "--json"])
+    let info = help.body.data.commands[0]
+    assert info.usage == "vamp db recovery related-preview PRIVATE_PLAN_FILE" && !info.requires_app && !info.mutating
+    assert info.description.contains(capability) && !render(help).contains("fixture-private")
+    let bad: Vec<Vec<str>> = [[], [" "], ["-fixture-private"], [path.clone(), "extra"]]
+    for tail in bad {
+        let words: Vec<str> = ["db", "recovery", "related-preview"]
+        for word in tail { words.push(word.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !render(reply).contains("fixture-private")
+    }
+    let failed = recovery_stdout(path)
+    failed.status = .Code(2)
+    let error = recovery_output(name, args, failed)
+    assert error.status is .Usage && render(error).contains("related-plan") && !render(error).contains("fixture-private")
+}
+
+test "related previews retain exact IDs, require a current parent and reject private fields and other report types" {
+    let name = "db recovery related-preview"
+    let args = ["recovery", "related-preview", "fixture-private"]
+    let r = issued_related(related_fixture(true)?)
+    let p = RecoveryRelatedPreview {
+        version: 3, review_id: std.text.repeat("a", 64), sequence: r.current.sequence,
+        prepared_sequence: r.output.sequence, records: r.current.records,
+        access: recovery_access_counts(r.access) ?? fail std.NotFound {}, cancelled_uploads: 0,
+        checks: r.checks.clone(), earlier_sequence: r.earlier.sequence, related: recovery_related_selection(r.change)
+    }
+    let raw = std.json.encode(p)
+    let reply = recovery_output(name, args, recovery_stdout(raw))
+    assert reply.body.ok && render(reply) == "$raw\n" && raw.contains("9007199254740993")
+    reply.json = true
+    assert render(reply).contains("\"recovery\":$raw") && !render(reply).contains(r.change.child)
+    assert !render(reply).contains(r.change.parent) && !render(reply).contains(r.approval)
+    assert !recovery_output("db recovery preview", ["recovery", "preview", "file"], recovery_stdout(raw)).body.ok
+    assert !recovery_output("db recovery row-preview", ["recovery", "row-preview", "file"], recovery_stdout(raw)).body.ok
+    for bad in [
+        std.json.encode(r), std.json.encode(recovery_preview_fixture(false, false)),
+        raw.replace("\"version\":3", "\"version\":2"), raw.replace(p.review_id, std.text.repeat("A", 64)),
+        raw.replace("\"related\":", "\"approval\":\"fixture-private\",\"related\":"),
+        raw.replace("\"access\":", "\"binding\":\"fixture-private\",\"access\":"),
+        raw.replace("\"current_members\":", "\"authority_digest\":\"fixture-private\",\"current_members\":"),
+        raw.replace("\"project\":", "\"child\":\"fixture-private\",\"project\":"),
+        raw.replace("\"row\":", "\"parent\":\"fixture-private\",\"row\":"),
+        raw.replace("\"fields\":", "\"owner\":22,\"fields\":"),
+        raw.replace("\"checks\":", "\"originals\":0,\"checks\":"),
+        raw.replace("\"cancelled_uploads\":0", "\"cancelled_uploads\":1"),
+        raw.replace("\"earlier_sequence\":16", "\"earlier_sequence\":18"),
+        raw.replace("\"prepared_sequence\":20", "\"prepared_sequence\":19"),
+        raw.replace("\"prepared_sequence\":20", "\"prepared_sequence\":0"),
+        raw.replace("\"records\":132", "\"records\":4"),
+        raw.replace("\"members\":2,\"shares\":1", "\"members\":0,\"shares\":0"),
+        raw.replace("\"parent_revision\":7", "\"parent_revision\":2"),
+        raw.replace("\"fields\":2", "\"fields\":63"), raw.replace("\"replacement\":12", "\"replacement\":9007199254740993"),
+        raw.replace("related_row", "studio_row"), raw.replace("journal_ancestor", "fixture-private"),
+        "$raw\n$raw", std.text.repeat("!", 4097)
+    ] {
+        let rejected = recovery_output(name, args, recovery_stdout(bad))
+        assert !rejected.body.ok && !render(rejected).contains("fixture-private") && !render(rejected).contains(r.approval)
+    }
+    // Only one retained non-access record is necessary, even if authority changes.
+    p.records = 5
+    p.related.parent_revision = p.related.earlier_parent_revision
+    p.related.receipt_table_created = false
+    assert recovery_output(name, args, recovery_stdout(std.json.encode(p))).body.ok
+}
+
+test "related approvals bind the retained parent, new access and output through publication and exact retry" {
+    let plan: Vec<str> = ["recovery", "related-plan", "earlier", "current", "new", "access", "selection"]
+    for created in [true, false] {
+        let report = related_fixture(created)?
+        if !created {
+            report.change.fields = 62
+            report.change.child = std.text.repeat("a", 63)
+            report.change.parent = "b"
+        }
+        let review = issued_related(report)
+        let raw = std.json.encode(review)
+        let plan_reply = recovery_output("db recovery related-plan", plan, recovery_stdout(raw))
+        assert plan_reply.body.ok && render(plan_reply) == "$raw\n" && raw.contains("9007199254740993")
+        let apply = plan.clone()
+        apply[1] = "related-apply"
+        apply.push(review.approval.clone())
+        let name = "db recovery related-apply"
+        assert !recovery_output(name, apply, recovery_stdout(raw)).body.ok
+        for status in ["prepared", "replayed"] {
+            let receipt = report.clone()
+            receipt.status = status.clone()
+            let response = recovery_stdout(std.json.encode(receipt))
+            let reply = recovery_output(name, apply, response)
+            assert reply.body.ok && render(reply).contains(status)
+            reply.json = true
+            assert render(reply).contains("\"recovery\":") && !render(reply).contains(review.approval)
+            assert !render(reply).contains("fixture-private") && !recovery_output("db recovery related-plan", plan, response).body.ok
+            for i in 0u64..3 {
+                let other = receipt.clone()
+                match i {
+                    0 => other.change.parent_revision += 1,
+                    1 => other.access.authority_digest = std.text.repeat("b", 64),
+                    _ => other.output.journal_sha256 = std.text.repeat("b", 64),
+                }
+                assert !recovery_output(name, apply, recovery_stdout(std.json.encode(other))).body.ok
+            }
+        }
+    }
+}
+
+test "related recovery rejects invalid names, linkage, authority and count deltas even on a rehashed plan" {
+    let name = "db recovery related-plan"
+    let args = ["recovery", "related-plan", "a", "b", "new", "access", "fixture-private"]
+    let report = related_fixture(true)?
+    for i in 0u64..30 {
+        let bad = report.clone()
+        match i {
+            0 => bad.change.child = "hc_hidden",
+            1 => bad.change.parent = "3stories",
+            2 => bad.change.parent = std.text.repeat("a", 64),
+            3 => bad.change.parent = "Stories",
+            4 => bad.change.child = "fixture-private",
+            5 => bad.change.child = bad.change.parent.clone(),
+            6 => bad.change.fields = 0,
+            7 => bad.change.fields = 63,
+            8 => bad.change.parent_revision = 2,
+            9 => bad.change.earlier_parent_revision = 0,
+            10 => bad.change.project = 0,
+            11 => bad.change.replacement = bad.change.row,
+            12 => bad.change.row = 0,
+            13 => bad.change.source_revision = 0,
+            14 => bad.change.parent_id = 0,
+            15 => bad.change.replacement = -1,
+            16 => bad.access.epoch = bad.access.current_epoch,
+            17 => bad.access.current_digest = "fixture-private",
+            18 => { bad.access.members = 0; bad.access.shares = 0; bad.output.records -= 3 },
+            19 => bad.output.tables -= 1,
+            20 => bad.output.records -= 1,
+            21 => bad.output.sequence -= 1,
+            22 => bad.earlier.sequence = bad.current.sequence,
+            23 => bad.current.records = std.u64.MAX,
+            24 => bad.output.records = 0,
+            25 => bad.output.sequence = 0,
+            26 => bad.checks[5] = "studio_row",
+            27 => bad.checks[2] = "external_originals",
+            28 => bad.output.journal = 1,
+            _ => bad.output.tables = 0,
+        }
+        let response = recovery_stdout(std.json.encode(issued_related(bad)))
+        let rejected = recovery_output(name, args, response)
+        assert !rejected.body.ok && !render(rejected).contains("fixture-private")
+    }
+    let reviewed = issued_related(report)
+    let raw = std.json.encode(reviewed)
+    for bad in [
+        raw.replace("\"change\":", "\"originals\":0,\"change\":"),
+        raw.replace("\"row\":", "\"owner\":14,\"row\":"),
+        raw.replace("\"fields\":", "\"body\":\"fixture-private\",\"fields\":"),
+        raw.replace("\"version\":1", "\"version\":1,\"version\":1"), "$raw\n$raw", std.text.repeat("!", 8193)
+    ] {
+        let rejected = recovery_output(name, args, recovery_stdout(bad))
+        assert !rejected.body.ok && !render(rejected).contains("fixture-private") && !render(rejected).contains(reviewed.approval)
+    }
+    for code in [1u8, 2] {
+        let failed = recovery_stdout(raw)
+        failed.status = .Code(code)
+        let reply = recovery_output(name, args, failed)
+        assert exit_code(reply.status) == code && !render(reply).contains("fixture-private") && !render(reply).contains(reviewed.approval)
+    }
+}

@@ -1,0 +1,45 @@
+namespace vamp_test
+
+@timeout(ms: 1_500_000)
+test "the installed CLI follows a Web recording through the compiled API route without exposing private values" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        stage_cli(bin)?
+        let root = temp.join("garden")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "garden", "--api", "--local", web])?
+        let _ = scaffold_ok(bin, root, ["generate", "model", "Post", "title:str"])?
+        let _ = scaffold_ok(bin, root, ["generate", "controller", "Post", "--output", "json"])?
+        let logs = std.sync.Channel.new<vamp_web.Completion>(1)
+        defer logs.release()
+        let catalog: Vec<vamp_web.TraceRoute> = [.{ id: 3, pattern: "/api/v1/posts/{id}",
+            operation: "private-operation", source: "private-source" }]
+        provide { vamp_web.Instrumentation.Recording(logs, catalog) } {
+            let key = vamp_web.RequestKey { id: 57, slot: 1 }
+            vamp_web.Instrumentation.begin(key, 3, "GET", .None, 100)
+            vamp_web.Instrumentation.database(key, 7, 34)
+            vamp_web.Instrumentation.sent(key, 503, 181, false)
+        }
+        let .Ok(row) = logs.try_recv() else { fail std.NotFound {} }
+        assert row.operation == "private-operation" && row.source == "private-source"
+        // Additional ServiceEvents records arrive independently of Completion.
+        let enqueue = r#"{"trace":{"request_id":57,"job_id":8,"attempt":0},"operation":"Enqueue","result":"Succeeded","elapsed_ns":2}"#
+        let delivery = r#"{"trace":{"request_id":57,"job_id":8,"attempt":1},"operation":"Mail","result":"Failed","elapsed_ns":6}"#
+        let recording = "$enqueue\n${std.json.encode(row)}\n$delivery\n"
+        std.sys.Fs.make_dir_all("$root/tmp")?
+        let file = "$root/tmp/capture.jsonl"
+        std.sys.write_text(file, recording)?
+        let target = "GET /api/v1/posts/81231?key=private"
+        let json = scaffold_ok(bin, root, ["context", "--route", target, "--trace", "57", "--events", "tmp/capture.jsonl", "--json"])?
+        let reply = std.json.decode<CliResponse>(json)?
+        assert reply.ok && reply.command == "context" && reply.next == ["vamp test test/posts_api_tests.blood"]
+        assert json.contains("posts_json") && json.contains("/api/v1/posts/{id}") && json.contains("\"status\":503")
+        assert json.contains("database") && json.contains("Enqueue") && json.contains("Mail") && json.contains("Failed")
+        assert !json.contains("private") && !json.contains("81231") && !json.contains("local-100") && json.len() <= 2048
+        let wrong = app_invoke(bin, root, ["context", "--route", "GET /up", "--trace", "57", "--events", "tmp/capture.jsonl", "--json"])?
+        assert wrong.status == .Code(1) && wrong.stdout.contains("VAMP_TRACE_ROUTE") && !wrong.stdout.contains("private")
+        assert std.sys.Fs.read_text(file)? == recording
+    }
+}

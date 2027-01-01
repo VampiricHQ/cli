@@ -7,6 +7,7 @@ priv struct PinManifest {
     path: str
     source: str
     members: Vec<str> = []
+    dependency_lists: Vec<str> = []
     package_name: str = ""
     entry: str = ""
     web: bool = false
@@ -78,7 +79,7 @@ priv fn pin_members(text: str) -> Option<Vec<str>> {
 
 // Read the same bounded file for discovery and edits. Libraries need no
 // application entry point, and an unpinned project is a valid starting point.
-priv fn pin_manifest(path: str, workspace: bool) -> PinManifest
+priv fn pin_manifest(path: str, workspace: bool, graph: bool = false) -> PinManifest
     needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
     let kind = if workspace { "Workspace" } else { "Package" }
     let invalid = pin_conflict(path, "Expected one $kind with literal fields and at most one exact toolchain version.")
@@ -129,6 +130,10 @@ priv fn pin_manifest(path: str, workspace: bool) -> PinManifest
         } else if name == "deps" && !workspace {
             doc.web = doc.web || value.contains("\"vamp_web\"") || value.contains("\"vamp_server\"")
         }
+        // Dependency syntax affects graph completeness, never compiler selection.
+        if graph && !workspace && (name == "deps" || name == "test_deps") {
+            doc.dependency_lists.push(value.clone())
+        }
         if text.byte(i) == ',' { i += 1 }
         pin_space(text, mut i)
     }
@@ -170,11 +175,24 @@ priv fn check_member_pin(doc: PinManifest) fails { Diagnostic } {
     }
 }
 
+priv fn check_workspace_pins(doc: PinManifest) needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let _ = scan_workspace(doc, "", false)?
+}
+
+priv struct WorkspaceScan {
+    packages: Vec<PinManifest> = []
+    complete: bool = true
+    manifest_hashes: Vec<str> = []
+}
+
 // A member pin invalidates the entire workspace, including a pin operation
 // started at the workspace root. Never follow a member outside the checkout.
-priv fn check_workspace_pins(doc: PinManifest) needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+priv fn scan_workspace(doc: PinManifest, stage: str, graph: bool, fingerprint: bool = false) -> WorkspaceScan
+    needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
     let root = std.path.parent(doc.path) ?? fail invalid_manifest(doc.path, "workspace directory")
     let remaining = 4096u64
+    let scan = WorkspaceScan {}
+    let seen: std.Set<str> = std.Set.new()
     for member in doc.members {
         if !local_pin_member(member) { fail pin_conflict(doc.path, "Workspace members must stay inside the checkout.") }
         let recursive = member == "**" || member.ends_with("/**")
@@ -184,7 +202,10 @@ priv fn check_workspace_pins(doc: PinManifest) needs { std.sys.Fs } fails { std.
         if base.contains("*") || std.sys.Fs.resolve(path)? != path {
             fail pin_conflict(doc.path, "Use direct workspace paths or trailing /* and /** member patterns.")
         }
-        if !std.sys.Fs.exists(path)? { continue }
+        if !std.sys.Fs.exists(path)? {
+            scan.complete = false
+            continue
+        }
         let pending: Vec<str> = [path.clone()]
         while !pending.is_empty() {
             if remaining == 0 { fail pin_conflict(doc.path, "Cannot verify more than 4096 workspace member directories.") }
@@ -192,7 +213,24 @@ priv fn check_workspace_pins(doc: PinManifest) needs { std.sys.Fs } fails { std.
             let dir = pending.pop() ?? break
             if !wildcard || dir != path {
                 let file = std.path.join(dir, "package.blood")
-                if pin_file(file)? { check_member_pin(pin_manifest(file, false)?)? }
+                if pin_file(file)? {
+                    let package = pin_manifest(file, false, graph)?
+                    check_member_pin(package)?
+                    if fingerprint {
+                        let hash = std.enc.hex_str(std.crypto.sha256(package.source))
+                        scan.manifest_hashes.push("${std.path.relative(root, file)}:$hash")
+                    }
+                    // Setup mirrors just the verified manifests in a private directory.
+                    if !stage.is_empty() {
+                        let into = std.path.join(stage, std.path.relative(root, dir))
+                        std.sys.Fs.make_dir_all(into)?
+                        std.sys.write_text("$into/package.blood", package.source)?
+                    }
+                    if graph && seen.insert(file.clone()) {
+                        package.source = ""
+                        scan.packages.push(package)
+                    }
+                } else if !wildcard { scan.complete = false }
             }
             if recursive || (wildcard && dir == path) {
                 for entry in std.sys.Fs.list(dir)? {
@@ -203,6 +241,7 @@ priv fn check_workspace_pins(doc: PinManifest) needs { std.sys.Fs } fails { std.
             }
         }
     }
+    scan
 }
 
 priv fn pin_target(root: str) -> Option<PinManifest> needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {

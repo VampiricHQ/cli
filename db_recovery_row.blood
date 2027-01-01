@@ -1,0 +1,110 @@
+namespace vamp
+
+// Forward the original, canonical decimal IDs. Bind the response to this
+// exact selection, including IDs outside the JavaScript safe integer range.
+priv fn recovery_row_id(text: str, minimum: i64 = 1) -> bool {
+    let value = std.num.parse_i64(text) ?? return false
+    value >= minimum && "$value" == text
+}
+
+priv fn recovery_row_arguments(args: [str], apply: bool) -> bool {
+    if args.len() != 7 && (apply || args.len() != 6) { return false }
+    recovery_row_id(args[3], 2) && recovery_row_id(args[4]) && recovery_row_id(args[5]) &&
+        (args.len() == 6 || protection_digest(args[6]))
+}
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryRowPick { project: i64, table: i64, row: i64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryRowChange {
+    pick: RecoveryRowPick
+    source_version: i64
+    new_id: i64
+    policy: str
+    app_owned: bool
+    columns: u64
+    cells: u64
+    exposed_cells: u64
+    notified: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryRowReceipt {
+    version: i64
+    status: str
+    earlier: HistoryRecovery
+    current: HistoryRecovery
+    output: HistoryRecovery
+    binding: str
+    studio: RecoveryStudio
+    change: RecoveryRowChange
+    checks: Vec<str>
+    @std.Json(omit_empty) approval: str = ""
+}
+
+// A version 2 preview is always for Studio. Exclude embedded grants,
+// external originals, private approval material and archive digests.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryRowPreview {
+    version: i64
+    review_id: str
+    sequence: u64
+    prepared_sequence: u64
+    records: u64
+    studio: RecoveryStudio
+    cancelled_uploads: u64
+    checks: Vec<str>
+    earlier_sequence: u64
+    change: RecoveryRowChange
+}
+
+priv fn recovery_row_summary(earlier: u64, current: u64, prepared: u64, records: u64,
+    studio: RecoveryStudio, change: RecoveryRowChange, checks: Vec<str>) -> bool {
+    let pick = change.pick
+    if earlier >= current || prepared <= current || !recovery_sequence(current, prepared) ||
+        pick.project < 2 || pick.table <= 0 || pick.row <= 0 || change.source_version <= 0 ||
+        change.new_id <= pick.row || (change.app_owned && studio.users == 0) ||
+        change.columns > 12 || change.cells > change.columns || change.exposed_cells > change.cells ||
+        (change.policy != "public" && change.policy != "owner" && change.policy != "closed") ||
+        change.notified != (change.policy == "public" || (change.policy == "owner" && change.app_owned)) {
+        return false
+    }
+    recovery_counts(records, .Some(studio.clone()), .None, .None, 0, checks, true)
+}
+
+priv fn recovery_row_result(args: [str], value: std.json.Value) -> bool {
+    let raw = std.json.encode(value)
+    if args[1] == "row-list" { return recovery_list_result(args, raw) }
+    if args[1] == "row-preview" {
+        let p = std.json.decode<RecoveryRowPreview>(raw) ?? return false
+        return args.len() == 3 && std.json.encode(p) == raw && p.version == 2 && protection_digest(p.review_id) &&
+            p.cancelled_uploads == 0 && recovery_row_summary(p.earlier_sequence, p.sequence, p.prepared_sequence,
+                p.records, p.studio, p.change, p.checks)
+    }
+    let apply = args[1] == "row-apply"
+    if (!apply && args[1] != "row-plan") || !recovery_row_arguments(args[2..args.len()], apply) { return false }
+    let r = std.json.decode<RecoveryRowReceipt>(raw) ?? return false
+    let pick = r.change.pick
+    if std.json.encode(r) != raw || r.version != 1 || !protection_digest(r.binding) ||
+        !recovery_archives(r.earlier, r.current, r.output) ||
+        r.output.tables != r.current.tables || "${pick.project}" != args[5] ||
+        "${pick.table}" != args[6] || "${pick.row}" != args[7] ||
+        !recovery_row_summary(r.earlier.sequence, r.current.sequence, r.output.sequence,
+            r.current.records, r.studio, r.change, r.checks) { return false }
+
+    if !apply && args.len() == 9 && recovery_comparison_id(r) != args[8] { return false }
+
+    // The operator replays a lost success only after verifying the published
+    // directory. Both apply responses must reproduce the private approval.
+    let token = if apply { args[8].clone() } else { r.approval.clone() }
+    if !protection_digest(token) || (!apply && r.status != "review") ||
+        (apply && (!r.approval.is_empty() || (r.status != "prepared" && r.status != "replayed"))) { return false }
+    r.status = "review"
+    r.approval = ""
+    std.enc.hex_32(std.crypto.sha256("hc-row-recovery-1/${std.json.encode(r)}")) == token
+}

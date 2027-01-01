@@ -1,0 +1,108 @@
+namespace vamp
+
+test "plain Blood new selects one template silently even with Web installed and rejects mixed profiles" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("2\n")
+        std.sys.Env.Test.set("VAMP_WEB", "/private/web")
+        for kind in ["bin", "lib", "workspace"] {
+            let before = startup(["--json", "new", "orchard", "--blood", kind.clone(), "--dry-run"])
+            let after = startup(["new", "orchard", "--blood=$kind", "--dry-run", "--json"])
+            for invocation in [before, after] {
+                assert invocation.json && invocation.action is .New(project) &&
+                    project.blood == .Some(kind.clone()) && project.local.is_empty() && project.dry_run
+            }
+        }
+        let invalid: Vec<Vec<str>> = [["--api"], ["--local", "/private"], ["--style", "tailwind"], ["--yes"],
+            ["--full-stack"], ["--static"], ["--no-seo"], ["--wasm"], ["--no-wasm"], ["--hemocortex"], ["--islands"],
+            ["--preact"], ["--example", "coven", "--database", "hemocortex"], ["--blood", "bin"]]
+        for flags in invalid {
+            let args: Vec<str> = ["new", "orchard", "--blood", "lib"]
+            for word in flags { args.push(word.clone()) }
+            let .Print(reply) = startup(args).action else { fail std.NotFound {} }
+            assert reply.status is .Usage && !std.json.encode(reply.body).contains("private")
+        }
+        for name in ["../private", "Bad Name", "fn", "private/name"] {
+            let error = immediate(["new", name.clone(), "--blood", "bin"])
+            assert error.status is .Usage && !render(error).contains("private")
+        }
+        assert immediate(["new", "orchard", "--blood", "other"]).status is .Usage
+        assert immediate(["new", "orchard", "--blood"]).status is .Usage
+        assert immediate(["new", "--blood", "lib"]).status is .Usage
+        assert std.sys.Stdio.Capture.stdin_left() == 2 && std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+priv layer ToolRunner.NewBloodProbe: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let env = cmd.env ?? []
+        if cmd.program != "blood" || !env.contains("BLOOD_TOOLCHAIN=0.0.28") ||
+           !env.contains("BLOOD_TOOLCHAIN_AUTO=0") || !env.contains("BLOOD_OFFLINE=1") {
+            fail blood_issue("Unexpected compiler selection")
+        }
+        if cmd.args == ["--json", "--version"] {
+            return ChildReport { status: 0, stdout: r#"{"ok":true,"version":"0.0.28"}"# }
+        }
+        if cmd.args.len() >= 3 && cmd.args[1] == "new" {
+            return ChildReport { status: 1, stdout: "private template output" }
+        }
+        fail blood_issue("Unexpected compiler step")
+    }
+}
+
+test "a plain preview needs only the selected compiler version and cleans up failed template staging" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.NewBloodProbe } {
+        std.sys.Fs.create_dir("/work")?
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.28")
+        std.sys.Env.Test.set("BLOOD_OFFLINE", "1")
+        for kind in ["bin", "lib", "workspace"] {
+            let preview = create_plain_project("/work", "orchard", kind, true)
+            std.r#test.assert_eq(render(preview), preview.body.ok, true)
+            assert preview.body == create_plain_project("/work", "orchard", kind, true).body
+            assert preview.body.data.changes.len() == if kind == "workspace" { 15 } else { 6 }
+            let data = std.json.encode(preview.body)
+            assert data.contains("orchard/package.lock") && data.contains("0.0.28") && !data.contains("vamp_web")
+            assert std.sys.Fs.list("/work")?.is_empty()
+            let failed = create_plain_project("/work", "orchard", kind, false)
+            assert !failed.body.ok && failed.body.errors[0].code == "VAMP_BLOOD_TEMPLATE"
+            assert !std.json.encode(failed.body).contains("private") && std.sys.Fs.list("/work")?.is_empty()
+        }
+    }
+}
+
+test "a package preview inherits a standalone parent pin and refuses conflicting or malformed selections" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.NewBloodProbe } {
+        std.sys.Fs.create_dir("/work")?
+        let source = "Package { name: \"first\", toolchain: \"0.0.28\" }"
+        std.sys.write_text("/work/package.blood", source)?
+        std.sys.Env.Test.set("BLOOD_OFFLINE", "1")
+        let preview = create_plain_project("/work", "second", "lib", true)
+        assert preview.body.ok && preview.body.data.summary.contains("0.0.28")
+        assert create_plain_project("/work", "workshop", "workspace", false).status is .Conflict
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.24")
+        assert create_plain_project("/work", "second", "lib", false).status is .Conflict
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "private-invalid")
+        let invalid = create_plain_project("/work", "second", "bin", false)
+        assert !invalid.body.ok && !render(invalid).contains("private")
+        assert std.sys.Fs.list("/work")?.len() == 1 && std.sys.Fs.read_text("/work/package.blood")? == source
+    }
+}
+
+test "plain creation refuses occupied names, staging aliases and enclosing workspaces before probing Blood" {
+    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+        std.sys.Fs.make_dir_all("/work/Existing")?
+        std.sys.write_text("/work/Existing/keep", "app owned")?
+        std.sys.Fs.symlink("Existing", "/work/alias")?
+        std.sys.Fs.create_dir("/work/.vamp-new-staged")?
+        for name in ["existing", "alias", "staged"] {
+            for dry_run in [true, false] {
+                let reply = create_plain_project("/work", name, "lib", dry_run)
+                assert reply.status is .Conflict
+            }
+        }
+        std.sys.write_text("/work/workspace.blood", "Workspace {\n members: []\n}")?
+        assert create_plain_project("/work", "project", "bin", false).status is .Conflict
+        assert !std.sys.Fs.exists("/work/project")?
+        assert std.sys.Fs.read_text("/work/Existing/keep")? == "app owned"
+    }
+}

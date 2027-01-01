@@ -1,0 +1,282 @@
+namespace vamp
+
+priv struct CloudRequest {
+    name: str
+    origin: str = ""
+    project: u64 = 0
+    replace: bool = false
+    operation: str = ""
+    target: u64 = 0
+    apply: str = ""
+}
+
+priv fn cloud_commands() -> Vec<Command> {
+    let commands: Vec<Command> = []
+    for (verb, description) in [
+        ("login", "Exchange a five-minute VAMP_CLOUD_CODE from Account for a local Cloud editor session."),
+        ("whoami", "Check your session with the local Cloud editor."),
+        ("logout", "Revoke this local Cloud editor session and remove it from this computer."),
+        ("link", "Check ownership and bind this app and its lockfile to a local Cloud hosting project."),
+        ("status", "Check the linked project and its selected and pending local releases."),
+        ("logs", "Read the last 12 release checks for the linked local Cloud project."),
+    ] {
+        let name = "cloud $verb"
+        let args: Vec<str> = []
+        let example = "vamp $name"
+        if verb == "login" {
+            args.push("--origin URL")
+            example.push(" --origin http://127.0.0.1:4181")
+        } else if verb == "link" {
+            args.push("--project ID")
+            args.push("[--replace]")
+            example.push(" --project 3")
+        }
+        let usage = if args.is_empty() { example.clone() } else { "vamp $name ${std.text.join(args, " ")}" }
+        commands.push(.{ handler: .Cloud, info: .{ path: name, description: description.clone(), usage, arguments: args,
+            mutating: verb == "login" || verb == "logout" || verb == "link",
+            requires_app: verb == "link" || verb == "status" || verb == "logs", examples: [example] } })
+    }
+    commands
+}
+
+priv fn local_cloud_origin(origin: str) -> bool {
+    let value = origin.strip_prefix("http://127.0.0.1:") ?? return false
+    let port = std.num.parse_u16(value) ?? return false
+    port != 0 && value == "$port"
+}
+
+priv fn cloud_options_error(name: str) -> Action {
+    .Print(usage_error(name, code: "VAMP_CLOUD_OPTIONS", next: "vamp help $name",
+        message: "Check the command options. Use the local editor origin and never pass credentials as arguments."))
+}
+
+priv fn parse_cloud(name: str, args: Vec<str>) -> Action {
+    let request = CloudRequest { name: name.clone() }
+    if name == "cloud login" {
+        if args.len() != 2 || args[0] != "--origin" || !local_cloud_origin(args[1]) { return cloud_options_error(name) }
+        request.origin = args[1].clone()
+    } else if name == "cloud link" {
+        let words: Vec<str> = []
+        for arg in args {
+            if arg == "--replace" && !request.replace { request.replace = true } else { words.push(arg.clone()) }
+        }
+        if words.len() != 2 || words[0] != "--project" { return cloud_options_error(name) }
+        request.project = std.num.parse_u64(words[1]) ?? return cloud_options_error(name)
+        if request.project == 0 || words[1] != "${request.project}" { return cloud_options_error(name) }
+    } else if !args.is_empty() { return cloud_options_error(name) }
+    .Cloud(request)
+}
+
+@derive(std.Json, Eq)
+priv struct CloudRelease {
+    id: u64
+    operation: str
+    edition: u64
+    state: str
+    attempts: u64
+    previous: u64
+}
+
+// No secret fields. Decode the sign-in token separately from printable data.
+@derive(std.Json, Eq)
+priv struct CloudReport {
+    actor: u64
+    @std.Json(omit_empty) email: str = ""
+    expires: u64 = 0
+    project: u64 = 0
+    @std.Json(omit_empty) name: str = ""
+    @std.Json(omit_empty) role: str = ""
+    @std.Json(omit_empty) state: str = ""
+    selected: u64 = 0
+    pending: u64 = 0
+    @std.Json(omit_empty) history: Vec<CloudRelease> = []
+    @std.Json(omit_empty) approval: str = ""
+    @std.Json(omit_empty) binary_sha256: str = ""
+    @std.Json(omit_empty) client_sha256: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CloudSession { origin: str, actor: u64, token: str }
+
+@derive(std.Json)
+priv struct CloudGrant { token: str }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct CloudLink { origin: str, actor: u64, project: u64, app: str, lock_sha256: str }
+
+priv fn cloud_problem(code: str, message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_CLOUD_$code", message: message.clone() }
+}
+
+priv fn cloud_storage() -> Diagnostic {
+    cloud_problem("STORAGE", "Check the private Vamp configuration directory, file permissions and other running Cloud commands.")
+}
+
+priv fn cloud_signed_out() -> Diagnostic {
+    cloud_problem("LOGIN", "Sign in with vamp cloud login first.")
+}
+
+priv fn cloud_save(path: str, raw: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 384)?
+    if (try file.write_all(raw)) is .Err(error) {
+        file.abort()
+        fail error
+    }
+    file.commit()?
+}
+
+priv fn cloud_session(file: str) -> CloudSession needs { std.sys.Fs } fails { Diagnostic } {
+    let info = std.sys.Fs.lstat(file) ?? fail cloud_signed_out()
+    if info.kind != .File || info.nlink != 1 || (info.mode & 63) != 0 { fail cloud_storage() }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 4096) ?? fail cloud_storage()
+    let session = std.json.decode_bytes<CloudSession>(bytes) ?? fail cloud_storage()
+    if !local_cloud_origin(session.origin) || !schema_hex(session.token) || session.actor == 0 { fail cloud_storage() }
+    session
+}
+
+priv fn cloud_call(origin: str, credential: str, method: http.Method, route: str, body: str = "") -> str
+    needs { http.Client } fails { Diagnostic } {
+    let url = "$origin/cli/v1/$route"
+    let req = if method == .Get { http.ClientRequest.get(url) } else { http.ClientRequest.post(url) }
+    if !body.is_empty() { req = req.with_json_body(body) }
+    req = req.with_max_response_bytes(32768).with_timeout(.{ total_ms: 10000 })
+    req.headers.append("Authorization", "Bearer $credential") ?? fail cloud_storage()
+    let response = http.Client.execute(req) ?? fail cloud_problem("CONNECT", "The local Cloud editor did not respond. Check the editor address.")
+    if response.status == 403 { fail cloud_problem("DENIED", "The code or session expired or was revoked. Create a new code in Account.") }
+    if response.status == 404 { fail cloud_problem("PROJECT", "The hosting project is unavailable. Check the project ID and ownership.") }
+    if response.status == 409 { fail cloud_problem("CONFLICT", "The local release or review changed. Check status and review again.") }
+    if response.status != 200 { fail cloud_problem("SERVICE", "The local Cloud editor returned HTTP ${response.status}.") }
+    let text = response.text() ?? fail cloud_invalid()
+    if text.contains(credential) { fail cloud_invalid() }
+    text
+}
+
+priv fn cloud_invalid() -> Diagnostic {
+    cloud_problem("RESPONSE", "The editor returned an invalid or mismatched response.")
+}
+
+priv fn cloud_account(name: str, raw: str, session: CloudSession) -> Reply fails { Diagnostic } {
+    let who = std.json.decode<CloudReport>(raw) ?? fail cloud_invalid()
+    if who.actor != session.actor || who.email.is_empty() || who.expires == 0 || who.project != 0 ||
+        std.json.encode(who).contains(session.token) { fail cloud_invalid() }
+    let account = CloudReport { actor: who.actor, email: who.email.clone(), expires: who.expires }
+    success(name, Data { summary: "Local Cloud account ${std.json.encode(who.email)} · ${session.origin}", cloud: .Some(account) })
+}
+
+priv fn cloud_login(request: CloudRequest, file: str) -> Reply
+    needs { std.sys.Fs, std.sys.Env, http.Client } fails { Diagnostic } {
+    if (try std.sys.Fs.lstat(file)) is .Ok(_) {
+        fail cloud_problem("SIGNED_IN", "Check vamp cloud whoami or sign out with vamp cloud logout before switching accounts.")
+    }
+    let code = std.sys.Env.var("VAMP_CLOUD_CODE") ?? ""
+    if !schema_hex(code) { fail cloud_problem("CODE", "Create a one-use code in the local editor’s Account page and set VAMP_CLOUD_CODE.") }
+    let raw = cloud_call(request.origin, code, .Post, "login")?
+    let grant = std.json.decode<CloudGrant>(raw) ?? fail cloud_invalid()
+    let token = grant.token
+    let who = std.json.decode<CloudReport>(raw) ?? fail cloud_invalid()
+    if !schema_hex(token) || who.actor == 0 || std.json.encode(who).contains(code) { fail cloud_invalid() }
+    let session = CloudSession { origin: request.origin.clone(), actor: who.actor, token: token.clone() }
+    let reply = cloud_account(request.name, raw, session)?
+    if (try cloud_save(file, std.json.encode(session))) is .Err(_) {
+        if (try cloud_call(session.origin, token, .Post, "logout")) is .Err(_) {
+            fail cloud_problem("STORAGE", "Could not save the session or confirm logout. Revoke CLI access from Account.")
+        }
+        fail cloud_storage()
+    }
+    reply
+}
+
+priv fn cloud_stale() -> Diagnostic {
+    cloud_problem("STALE", "The account, project, app or lockfile changed. Review the destination before linking again with --replace.")
+}
+
+priv fn cloud_link(app: Project, session: CloudSession, request: CloudRequest) -> CloudLink
+    needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let link = CloudLink { actor: session.actor, origin: session.origin.clone(), app: app.name.clone(),
+        project: request.project, lock_sha256: deploy_lock(app.workspace)? }
+    let path = "tmp/vamp/cloud-link.json"
+    if inspect_path(app.root, path, false)? {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("${app.root}/$path", 4096)?
+        let saved = std.json.decode_bytes<CloudLink>(bytes) ?? fail cloud_stale()
+        if request.project == 0 { link.project = saved.project }
+        if link.project == 0 || (link != saved && !request.replace) { fail cloud_stale() }
+    } else if request.project == 0 {
+        fail cloud_problem("UNLINKED", "Run vamp cloud link --project ID in this app first.")
+    }
+    link
+}
+
+priv fn cloud_project(request: CloudRequest, session: CloudSession) -> Reply
+    needs { std.sys.Fs, http.Client } fails { Diagnostic, std.sys.IoError } {
+    let app = compatible_project(std.sys.Fs.resolve(".")?)?
+    let link = cloud_link(app, session, request)?
+    let path = "apps/${link.project}"
+    let raw = if request.operation.is_empty() { cloud_call(session.origin, session.token, .Get, path)? } else {
+        let change = CloudChange { operation: request.operation.clone(), target: request.target,
+            lock_sha256: link.lock_sha256.clone(), approval: request.apply.clone() }
+        cloud_call(session.origin, session.token, .Post, "$path/releases", std.json.encode(change))?
+    }
+    let report = std.json.decode<CloudReport>(raw) ?? fail cloud_invalid()
+    if report.actor != link.actor || report.project != link.project || report.role != "owner" ||
+        report.name.is_empty() || report.history.len() > 12 || std.json.encode(report).contains(session.token) { fail cloud_invalid() }
+    let summary = "Local Cloud · ${std.json.encode(report.name)} (#${report.project}) · ${report.role}"
+    if !request.operation.is_empty() {
+        return rehearsal_report(request, link, report, summary)?
+    } else if request.name == "cloud link" {
+        for dir in ["tmp", "tmp/vamp"] {
+            if !inspect_path(app.root, dir, true)? { std.sys.Fs.create_dir_mode("${app.root}/$dir", 448)? }
+        }
+        if deploy_lock(app.workspace)? != link.lock_sha256 { fail cloud_stale() }
+        cloud_save("${app.root}/tmp/vamp/cloud-link.json", std.json.encode(link))?
+        summary.push("\nLinked ${app.name} at lock ${link.lock_sha256}.")
+    } else {
+        summary.push("\n${report.state} · selected ${report.selected} · pending ${report.pending}")
+        for row in report.history {
+            summary.push("\n#${row.id} ${row.operation} edition ${row.edition} · ${row.state} · attempts ${row.attempts}")
+            if request.name == "cloud status" { break }
+        }
+    }
+    success(request.name, Data { summary, cloud: .Some(report) })
+}
+
+priv fn cloud_execute(request: CloudRequest) -> Reply
+    needs { std.sys.Fs, std.sys.Env, http.Client } fails { Diagnostic, std.sys.IoError } {
+    let name = request.name
+    let dir = settings_directory() ?? fail cloud_storage()
+    if name == "cloud login" { std.sys.Fs.make_dir_all(dir)? }
+    else if !std.sys.Fs.exists(dir)? { fail cloud_signed_out() }
+    if std.sys.Fs.resolve(dir)? != dir || std.sys.Fs.lstat(dir)?.kind != .Dir { fail cloud_storage() }
+    let guard = std.sys.Fs.try_lock_path("$dir/cloud.lock")? ?? fail cloud_storage()
+    defer guard.release()
+    let file = "$dir/cloud.json"
+    if name == "cloud login" { return cloud_login(request, file)? }
+    let session = cloud_session(file)?
+    try {
+        if name == "cloud whoami" {
+            let raw = cloud_call(session.origin, session.token, .Get, "account")?
+            return cloud_account(name, raw, session)?
+        }
+        if name == "cloud logout" {
+            let _ = cloud_call(session.origin, session.token, .Post, "logout")?
+            std.sys.Fs.remove(file)?
+            return success(name, Data { summary: "Signed out of the local Cloud editor." })
+        }
+        cloud_project(request, session)?
+    } catch {
+        Diagnostic { code: "VAMP_CLOUD_DENIED", .. } => {
+            std.sys.Fs.remove(file)?
+            if name == "cloud logout" { return success(name, Data { summary: "Removed the inactive local session." }) }
+            fail cloud_problem("DENIED", "The session expired or was revoked. Create a new code in Account.")
+        },
+        _ => ?,
+    }
+}
+
+priv fn run_cloud(request: CloudRequest) -> Reply needs { std.sys.Fs, std.sys.Env, http.Client } {
+    try { cloud_execute(request)? } catch {
+        std.sys.IoError { .. } => failure(request.name, cloud_storage()),
+        issue => failure(request.name, issue),
+    }
+}

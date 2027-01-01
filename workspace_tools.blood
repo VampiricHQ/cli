@@ -1,0 +1,217 @@
+namespace vamp
+
+// Keep the workspace selector distinct from path, route and watch selection.
+// A project can still use all existing flags when run from its own directory.
+@derive(cli.Command)
+priv struct WorkspaceTool {
+    workspace: bool = false
+    member: Option<str> = .None
+    changed: bool = false
+    base: Option<str> = .None
+    list: bool = false
+    parallel: Option<u64> = .None
+    fail_fast: bool = false
+    lint: bool = false
+    wasm_member: Option<str> = .None
+    reuse: bool = false
+    dry_run: bool = false
+    limit: Option<u64> = .None
+    verbose: bool = false
+}
+
+priv fn workspace_tool_flags(args: [str]) -> bool {
+    for arg in args {
+        if arg == "--workspace" || arg == "--member" || arg.starts_with("--member=") ||
+            arg == "--wasm-member" || arg.starts_with("--wasm-member=") { return true }
+    }
+    false
+}
+
+priv fn parse_workspace_tool(name: str, opts: WorkspaceTool) -> Action {
+    if opts.workspace == (opts.member is .Some) || (opts.changed && !opts.workspace) ||
+        (opts.member is .Some(member) && !workspace_name(member)) ||
+        (opts.base is .Some(base) && (!opts.changed || !valid_base(base))) ||
+        (opts.limit is .Some(n) && (n == 0 || n > 100)) ||
+        (opts.parallel is .Some(n) && (n == 0 || n > 8)) ||
+        (name != "test" && (opts.list || opts.parallel is .Some || opts.fail_fast)) || (opts.list && opts.fail_fast) ||
+        (name != "check" && opts.lint) ||
+        (opts.reuse && name != "build") || (opts.dry_run && !opts.reuse) ||
+        (opts.wasm_member is .Some(wasm) && (name != "build" || !workspace_name(wasm))) {
+        return .Print(usage_error(name, code: "VAMP_WORKSPACE_OPTIONS",
+            message: "Choose --member NAME or --workspace [--changed [--base REV]] with compatible options.", next: "vamp help $name"))
+    }
+    .Tool(ToolRequest { name: name.clone(), options: .{}, selection: .Some(opts.clone()) })
+}
+
+// The graph command explains consumers of a named member. A tool's --member
+// is deliberately narrower. Only --workspace --changed expands consumers.
+priv fn workspace_tool_plan(start: str, opts: WorkspaceTool) -> WorkspaceReport
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let report = workspace_inventory(start)?
+    if opts.member is .Some(name) {
+        for i in 0..report.members.len() {
+            if report.members[i].name == name {
+                report.members[i].reason = "requested member"
+                report.selected.push(name.clone())
+            } else {
+                report.members[i].skip_reason = "only $name requested"
+            }
+        }
+        if report.selected.is_empty() {
+            fail Diagnostic { code: "VAMP_WORKSPACE_MEMBER", message: "No workspace package has that name.", hint: .Some("Run vamp workspace.") }
+        }
+    } else {
+        let changes: Option<str> = if opts.changed { .Some(opts.base.clone() ?? "HEAD") } else { .None }
+        workspace_select(mut report, .{ changed: changes })?
+    }
+    if opts.wasm_member is .Some(wasm) {
+        let found = false
+        for member in report.members {
+            if member.name == wasm && !member.entry.is_empty() { found = true }
+        }
+        if !found || (opts.member is .Some(name) && name != wasm) {
+            fail Diagnostic { code: "VAMP_WORKSPACE_WASM", message: "Select a workspace entry for --wasm-member." }
+        }
+    }
+    report
+}
+
+priv fn workspace_targets(verb: str, report: WorkspaceReport) -> Vec<str> {
+    let args: Vec<str> = [verb.clone()]
+    if report.selected.len() < report.members.len() {
+        for name in report.selected { args.push(name.clone()) }
+    }
+    args
+}
+
+priv fn workspace_tests(app: Project, report: WorkspaceReport, opts: WorkspaceTool, options: ReportOptions) -> Reply
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let args = workspace_targets("test", report)
+    // Blood includes tests that reach a target transitively. Ask Blood which
+    // tests belong directly to this member, then pass their exact names.
+    if opts.member is .Some && args.len() > 1 {
+        let list = args.clone()
+        list.push("--list")
+        let child = ToolRunner.run(test_command(app, list, 0, true))?
+        let preview = adapt_report(app, "test", child, options)
+        if !preview.body.ok { return preview }
+        let listing = std.json.decode<Report>(child.stdout) ?? fail Diagnostic { code: "VAMP_TOOL_OUTPUT", message: "Expected a Blood test listing." }
+        args.push("--exact")
+        for choice in listing.choices {
+            if choice.reason == "Direct" {
+                args.push("-k")
+                args.push(choice.name.clone())
+            }
+        }
+        if !args.contains("-k") { fail Diagnostic { code: "VAMP_NO_TESTS", message: "No direct tests for that workspace member." } }
+    }
+    if opts.list { args.push("--list") }
+    if opts.fail_fast { args.push("--fail-fast") }
+    let child = ToolRunner.run(test_command(app, args, opts.parallel ?? 0, true))?
+    adapt_report(app, "test", child, options)
+}
+
+priv fn workspace_wasm(app: Project, options: ReportOptions) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let dir = std.path.join(app.root, "tmp/bin")
+    if std.sys.Fs.resolve(dir)? != dir {
+        fail Diagnostic { code: "VAMP_BUILD_PATH", message: "Expected a local tmp/bin directory." }
+    }
+    std.sys.Fs.make_dir_all(dir)?
+    let stage = std.r#test.TempDir.new_in(dir, "wasm")?
+    defer stage.close_quiet()
+    let leaf = "${app.name}.wasm"
+    let path = stage.join(leaf)?
+    let args = build_arguments(app, path, true, false)
+    for arg in ["--release", "--target", "wasm32-unknown-unknown", "--emit", "cdylib"] { args.push(arg.clone()) }
+    let result = adapt_report(app, "build", run_blood(app, args)?, options)
+    if result.body.ok {
+        std.sys.Fs.rename(path, std.path.join(dir, leaf))?
+        result.body.data.binary = "tmp/bin/$leaf"
+    }
+    result
+}
+
+priv fn workspace_run(app: Project, name: str, report: WorkspaceReport, opts: WorkspaceTool) -> Reply
+    needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if report.selected.is_empty() { return success(name, Data { summary: "No changed workspace members." }) }
+    let options = ReportOptions { limit: opts.limit, verbose: opts.verbose }
+    let selected: Vec<Project> = []
+    for item in report.members {
+        if item.reason.is_empty() { continue }
+        let root = std.path.normalize(std.path.join(report.root, item.path))
+        let manifest = pin_manifest(std.path.join(root, "package.blood"), false)?
+        if manifest.package_name != item.name || manifest.entry != item.entry || web_package(root, manifest)? {
+            fail Diagnostic { code: "VAMP_WORKSPACE_PROJECT", message: "Use plain Blood members with stable manifests. Run Web commands from the app directory." }
+        }
+        selected.push(Project { root, workspace: report.root.clone(), member: item.path.clone(), plain: true,
+            name: item.name.clone(), entry: item.entry.clone(), pin: app.pin.clone() })
+    }
+    if name == "test" { return workspace_tests(app, report, opts, options)? }
+    if opts.dry_run {
+        let preview = success(name, Data { summary: "Workspace build preview" })
+        for member in selected {
+            if !member.entry.is_empty() {
+                let (decision, _) = workspace_reuse(member, opts.wasm_member == .Some(member.name.clone()), false)
+                show_reuse(mut preview, decision)
+            }
+        }
+        return preview
+    }
+    let args = workspace_targets("check", report)
+    args.push("--frozen")
+    let checked = adapt_report(app, "check", run_blood(app, args)?, options)
+    checked.body.command = name.clone()
+    if !checked.body.ok { return checked }
+    if opts.lint {
+        let lint = workspace_targets("lint", report)
+        lint.push("--frozen")
+        let result = adapt_report(app, "lint", run_blood(app, lint)?, options)
+        if !result.body.ok { result.body.command = name.clone(); return result }
+        checked.body.data.lint_findings = result.body.data.count
+        checked.body.data.summary.push("\n${result.body.data.summary}")
+    }
+    if name == "build" {
+        for member in selected {
+            if member.entry.is_empty() { continue }
+            if opts.reuse {
+                let (decision, cache) = workspace_reuse(member, opts.wasm_member == .Some(member.name.clone()), true)
+                if cache is .Some(slot) {
+                    let result = workspace_cached_build(member, slot, options, mut decision)?
+                    if !result.body.ok { return result }
+                    show_reuse(mut checked, decision)
+                    checked.body.data.files.push(decision.output.clone())
+                    continue
+                }
+                show_reuse(mut checked, decision)
+            }
+            let result = if opts.wasm_member == .Some(member.name.clone()) { workspace_wasm(member, options)? }
+                else { build_app(member, options, true)? }
+            if !result.body.ok { return result }
+            let binary = std.path.normalize(std.path.join(member.member, result.body.data.binary))
+            checked.body.data.files.push(binary)
+        }
+        if checked.body.data.files.len() == 1 { checked.body.data.binary = checked.body.data.files[0].clone() }
+    }
+    checked
+}
+
+priv fn execute_workspace_tool(start: str, name: str, opts: WorkspaceTool) -> Reply
+    needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let report = workspace_tool_plan(start, opts)?
+    let app = tool_project(report.root)?
+    report.toolchain = app.pin.clone()
+    let result = try { workspace_run(app, name, report, opts)? } catch {
+        std.sys.IoError { .. } => failure(name, Diagnostic { code: "VAMP_IO", message: "Cannot read or build a workspace member." }),
+        issue => failure(name, issue),
+    }
+    if result.body.ok {
+        for item in report.members {
+            if !item.reason.is_empty() || opts.changed {
+                result.body.data.summary.push("\n${item.name}  ${workspace_reason(item)}")
+            }
+        }
+    }
+    result.body.data.workspace = .Some(report)
+    result
+}

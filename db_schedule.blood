@@ -1,0 +1,39 @@
+namespace vamp
+
+priv const SCHEDULE_REPORT_BYTES: u64 = 16_384
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ScheduleRetirement {
+    status: str
+    retiring: str
+    successor: str
+    destination: str
+    replacement_destination: str
+    remaining: u64
+    oldest_ns: i64
+    through_ns: i64
+    sequence: u64
+    copies: u64
+    replicated: bool
+    receipts: u64
+    approval: str
+}
+
+// Distinct state roots may use the same destination. The operator resolves
+// the group file and verifies coverage before issuing the approval.
+priv fn schedule_result(args: [str], raw: str) -> bool {
+    if raw.len() > SCHEDULE_REPORT_BYTES || args.len() < 5 { return false }
+    let report = std.json.decode<ScheduleRetirement>(raw) ?? return false
+    if std.json.encode(report) != raw ||
+        !protection_digest(report.retiring) || !protection_digest(report.successor) ||
+        report.retiring == report.successor || !history_alias(report.destination) ||
+        !history_alias(report.replacement_destination) || report.remaining < 1 || report.remaining > 15 ||
+        report.oldest_ns < 0 || report.through_ns < report.oldest_ns || report.sequence == 0 ||
+        report.copies > 64 || report.receipts > 4096 || !protection_digest(report.approval) { return false }
+    match args[1] {
+        "schedule-plan" => args.len() == 5 && report.status == "review",
+        "schedule-retire" => args.len() == 6 && report.status == "retired" && report.approval == args[5],
+        _ => false,
+    }
+}

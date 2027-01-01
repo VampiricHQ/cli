@@ -127,7 +127,7 @@ test "console route inspection ignores failed child output and remains usable" {
 
 test "app workflows reject an unsupported toolchain before building while standalone Hemocortex stays available" {
     provide { std.sys.MemFs, EngineProject, std.sys.Env.Test, std.sys.Process.Test, std.sys.Signals.Test,
-              std.sys.Stdio.Capture, std.sys.Clock.Fixed, ToolRunner.NoTaskBuild } {
+              std.sys.Stdio.Capture, std.sys.Clock.Fixed, ToolRunner.NoTaskBuild, std.tasks.PoolTasks } {
         component_root()?
         let manifest = "/project/package.blood"
         std.sys.write_text(manifest, std.sys.Fs.read_text(manifest)?.replace(VAMP_BLOOD, "0.0.23"))?

@@ -1,0 +1,117 @@
+namespace vamp
+
+priv fn db_content_commands() -> Vec<Command> {
+    let commands = Vec.new<Command>()
+    let examples = Vec.new<str>()
+    for (verb, fields, sample, description) in [
+        ("review", "SCHEMA_FILE", "content.json", "Review a v2 content schema offline and list its capabilities."),
+        ("validate", "SCHEMA_FILE TABLE FIELD PROJECT VALUE_FILE", "content.json stories body 8 body.json",
+            "Validate one v2 rich text or asset field offline without importing the value."),
+    ] {
+        let name = "db content $verb"
+        let example = "vamp $name $sample"
+        examples.push(example.clone())
+        commands.push(Command { handler: .DbContent, info: CommandInfo {
+            path: name.clone(), usage: "vamp $name $fields", arguments: fields.split(" "),
+            description: description.clone(), examples: [example],
+        } })
+    }
+    commands.push(Command { handler: .DbContent, info: CommandInfo {
+        path: "db content", usage: "vamp db content COMMAND", arguments: ["COMMAND"], examples,
+        description: "Check Hemocortex v2 content offline with a trusted VAMP_HC_MAINTAIN operator.",
+    } })
+    commands
+}
+
+priv fn parse_db_content(info: CommandInfo, args: Vec<str>) -> Action {
+    let valid = info.path != "db content" && args.len() == info.arguments.len()
+    if valid && info.path == "db content validate" {
+        let project = std.num.parse_i64(args[3]) ?? 0
+        valid = hc_schema.identifier(args[1]) && hc_schema.identifier(args[2]) && project > 0 && "$project" == args[3]
+    }
+    if !valid || args.any(|arg: str| arg.trim().is_empty() || arg.starts_with("-")) {
+        return .Print(usage_error(info.path, code: "VAMP_CONTENT_ARGUMENTS",
+            message: "Use ${info.usage}.", next: "vamp help ${info.path}"))
+    }
+    let argv: Vec<str> = ["content", info.path.strip_prefix("db content ") ?? ""]
+    for arg in args { argv.push(arg.clone()) }
+    .DbContent(info.path.clone(), argv)
+}
+
+// Keep the wire response narrow. The operator alone reads the two files
+// and owns schema semantics. No source document or record is echoed.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ContentReview {
+    status: str
+    version: i64
+    tables: u64
+    columns: u64
+    capabilities: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ContentValidation {
+    status: str
+    table: str
+    field: str
+    kind: str
+    project: i64
+    placements: u64
+    row_links: u64
+}
+
+priv fn content_result(args: [str], value: std.json.Value) -> bool {
+    let text = std.json.encode(value)
+    if args[1] == "review" {
+        let report = std.json.decode<ContentReview>(text) ?? return false
+        if report.status != "review" || report.version != 2 || report.tables == 0 || report.tables > 32 ||
+            report.columns > report.tables * 12 || report.capabilities.len() > 6 { return false }
+        let seen = Vec.new<str>()
+        for item in report.capabilities {
+            match item {
+                "rich_text" | "row_links" | "image" | "gallery" | "file" | "file_list" => {},
+                _ => return false,
+            }
+            if seen.contains(item) { return false }
+            seen.push(item.clone())
+        }
+        return true
+    }
+    if args[1] != "validate" || args.len() != 7 { return false }
+    let report = std.json.decode<ContentValidation>(text) ?? return false
+    if report.status != "valid" || report.table != args[3] || report.field != args[4] ||
+        report.project <= 0 || "${report.project}" != args[5] || report.placements > 32 || report.row_links > 32 {
+        return false
+    }
+    match report.kind {
+        "rich_text" => report.field == "body",
+        "image" | "file" => report.field != "body" && report.row_links == 0,
+        _ => false,
+    }
+}
+
+priv fn run_db_content(name: str, args: Vec<str>) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let missing = Diagnostic { code: "VAMP_CONTENT_TOOL",
+        message: "Set VAMP_HC_MAINTAIN to the absolute path of a trusted hc_maintain executable." }
+    let program = hc_maintain_program() ?? return failure(name, missing)
+    if !maintenance_version(program, ["content", "--version"], "hemocortex 0.0.1 content=1\n") {
+        return failure(name, Diagnostic { code: "VAMP_CONTENT_INCOMPATIBLE",
+            message: "Select a compatible hc_maintain build that reports content=1." })
+    }
+    let result = std.sys.run_bytes(maintenance_invocation(program, args), 4096) ?? return failure(name, missing)
+    let bad = Diagnostic { code: "VAMP_CONTENT_REPORT", message: "No complete matching content report." }
+    if result.spawn is .Some || result.truncated || result.timed_out { return failure(name, bad) }
+    if result.status == .Code(2) {
+        return usage_error(name, code: "VAMP_CONTENT_USAGE",
+            message: "Check the v2 schema, field, project and input files.", next: "vamp help $name")
+    }
+    if result.status != .Code(0) {
+        return failure(name, Diagnostic { code: "VAMP_CONTENT_FAILED",
+            message: "Check the operator and read access to the input files." })
+    }
+    let value = maintenance_document(result.stdout) ?? return failure(name, bad)
+    if !content_result(args, value) { return failure(name, bad) }
+    success(name, Data { content: .Some(value) })
+}

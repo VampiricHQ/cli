@@ -1,0 +1,107 @@
+namespace vamp_test
+
+// A separate executable echoes the exact argument boundaries and verifies
+// the environment without opening a database or loading any actual key.
+priv fn build_backup_probe(root: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let program = "$root/maintenance probe"
+    std.sys.write_text("$root/package.blood", r#"Package { name: "probe", entry: "probe.main", caps: [.Env, .Stdio] }"#)?
+    std.sys.write_text("$root/probe.blood", r#"namespace probe
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args == ["--version"] {
+        if !std.sys.Env.vars().is_empty() { return 4 }
+        std.sys.Stdio.write_out("hemocortex 0.0.1 backup=1 policy=1\n")?
+        return 0
+    }
+    if std.sys.Env.var("HC_BACKUP_DEST_DAILY") != .Some("/backup store") ||
+        std.sys.Env.var("HC_BACKUP_KEY_BACKUP_KEY") != .Some("/fixture-private/key") ||
+        std.sys.Env.var("APP_SECRET") is .Some || std.sys.Env.var("VAMP_HC_MAINTAIN") is .Some { return 4 }
+    if args.contains("busy") || args.contains("stale") {
+        let stale = args.contains("stale")
+        let code = if stale { "HC_BACKUP_STALE" } else { "HC_BACKUP_BUSY" }
+        std.sys.Stdio.eprintln("$code fixture-private")
+        std.sys.Stdio.write_out("fixture-private")?
+        return if stale { 2 } else { 1 }
+    }
+    if args.contains("malformed") {
+        std.sys.Stdio.write_out("{}")?
+        return 0
+    }
+    std.sys.Stdio.write_out("{\"status\":\"ok\",\"argv\":${std.json.encode(args)}}\n")?
+    0
+}
+"#)?
+    let cmd = fixture_command("blood")
+    cmd.cwd = root.clone()
+    cmd.args = ["build", "probe.main", "--slot", "backup-probe", "-o", program.clone()]
+    cmd.timeout_ns = 90_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+    program
+}
+
+@timeout(ms: 180_000)
+test "backup commands preserve maintenance arguments, isolated settings, strict reports and exit status" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let probe = build_backup_probe(temp.path())?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = temp.path()
+        cmd.timeout_ns = 10_000_000_000
+        cmd.args = ["db", "backup", "status", "state", "--json"]
+        for env in [Vec.new<str>(), ["VAMP_HC_MAINTAIN=./maintenance probe"]] {
+            cmd.env = .Some(env.clone())
+            let result = std.sys.Process.run_status(cmd)?
+            assert result.status == .Code(1) && result.stderr.is_empty()
+            assert std.json.decode<CliResponse>(result.stdout)?.errors[0].get("code")? == .Str("VAMP_BACKUP_TOOL")
+        }
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$cli"])
+        let incompatible = std.sys.Process.run_status(cmd)?
+        assert incompatible.status == .Code(1) && incompatible.stderr.is_empty()
+        assert std.json.decode<CliResponse>(incompatible.stdout)?.errors[0].get("code")? == .Str("VAMP_BACKUP_INCOMPATIBLE")
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$probe", "HC_BACKUP_DEST_DAILY=/backup store",
+            "HC_BACKUP_KEY_BACKUP_KEY=/fixture-private/key", "APP_SECRET=fixture-private"])
+        let requests: Vec<Vec<str>> = [
+            ["plan", "policy file.json", "local.hcx", "state"],
+            ["apply", "policy file.json", "local.hcx", "state", "approval"],
+            ["plan", "daily.json", "pages", "state", "74"],
+            ["apply", "daily.json", "pages", "state", "approval", "74"],
+            ["run", "state"], ["tick", "state"], ["status", "state"], ["cancel", "state"],
+            ["drill", "state", "id"], ["restore", "state", "id", "restored copy"],
+        ]
+        for fields in requests {
+            cmd.args = ["--json", "db", "backup"]
+            let expected: Vec<str> = ["policy"]
+            for field in fields {
+                cmd.args.push(field.clone())
+                expected.push(field.clone())
+            }
+            let result = std.sys.Process.run_status(cmd)?
+            assert result.status == .Code(0) && result.stderr.is_empty() && result.stdout.lines().len() == 1
+            let reply = std.json.decode<CliResponse>(result.stdout)?
+            assert reply.v == 1 && reply.ok && reply.command == "db backup ${fields[0]}"
+            let backup = reply.data.get("backup")?
+            assert backup.get("status")? == .Str("ok") && std.json.encode(backup.get("argv")?) == std.json.encode(expected)
+        }
+        for (state, status, code) in [("busy", 1u8, "VAMP_BACKUP_BUSY"), ("stale", 2u8, "VAMP_BACKUP_STALE"),
+            ("malformed", 1u8, "VAMP_BACKUP_REPORT")] {
+            cmd.args = ["db", "backup", "run", state.clone(), "--json"]
+            let result = std.sys.Process.run_status(cmd)?
+            assert result.status == .Code(status) && result.stderr.is_empty() && !result.stdout.contains("fixture-private")
+            let reply = std.json.decode<CliResponse>(result.stdout)?
+            assert !reply.ok && reply.errors[0].get("code")? == .Str(code.clone())
+        }
+        cmd.args = ["db", "backup", "status", "state"]
+        let human = std.sys.Process.run_status(cmd)?
+        assert human.status == .Code(0) && human.stdout.contains("status") && human.stdout.contains("ok") && human.stderr.is_empty()
+        cmd.args = ["db", "backup", "run", "busy"]
+        let error = std.sys.Process.run_status(cmd)?
+        assert error.status == .Code(1) && error.stdout.is_empty() && error.stderr.contains("VAMP_BACKUP_BUSY")
+        assert !error.stderr.contains("fixture-private")
+    }
+}

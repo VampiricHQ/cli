@@ -1,0 +1,148 @@
+namespace vamp
+
+priv fn trace_example() -> vamp_web.Completion {
+    vamp_web.Completion { request_id: 57, trace_id: "remote-private", parent_id: "parent-private",
+        method: "GET", route: "/posts/{id}", status: 503, elapsed_ns: 55,
+        error: "token-private", operation: "untrusted-private", source: "path-private",
+        spans: [.{ operation: "database", parent_id: 57, elapsed_ns: 7 }] }
+}
+
+priv fn trace_request() -> InspectRequest {
+    InspectRequest { name: "context", route: .Some("GET /posts/99991?key=private"), trace: .Some(57) }
+}
+
+test "trace selectors require a route, a positive id and a canonical app recording" {
+    let valid = dispatch(["context", "--route", "GET /posts/42", "--trace", "57", "--events", "tmp/run.jsonl"])
+    assert valid.action is .Inspect(req) && req.trace == .Some(57) && req.events == .Some("tmp/run.jsonl")
+    let cases: Vec<Vec<str>> = [
+        ["context", "Post", "--trace", "57"], ["context", "--command", "about", "--trace", "57"],
+        ["context", "--route", "GET /", "--trace", "0"], ["context", "--route", "GET /", "--trace", "7", "--explain"],
+        ["context", "--route", "GET /", "--trace", "7", "--field", "title"],
+        ["context", "--route", "GET /", "--trace", "7", "--cursor", "v1-123"],
+        ["context", "--route", "GET /", "--events", "tmp/run.jsonl"],
+    ]
+    for args in cases { assert exit_code(immediate(args).status) == 2 }
+    for path in ["/tmp/run.jsonl", "tmp/../run.jsonl", "tmp/run.txt", "tmp/a b.jsonl", "storage/items.jsonl"] {
+        assert exit_code(immediate(["context", "--route", "GET /", "--trace", "57", "--events", path.clone()]).status) == 2
+    }
+}
+
+test "trace joins one completion with linked attempts and uses the smallest existing generator test" {
+    provide { std.sys.MemFs } {
+        context_example()?
+        std.sys.Fs.make_dir_all("/app/tmp")?
+        let completion = std.json.encode(trace_example())
+        let unrelated = r#"{"trace":{"request_id":0,"job_id":12,"attempt":1},"operation":"Storage","result":"Failed","elapsed_ns":21}"#
+        let enqueue = r#"{"trace":{"request_id":57,"job_id":12},"operation":"Enqueue","result":"Succeeded","elapsed_ns":8}"#
+        let event = r#"{"trace":{"request_id":57,"job_id":12,"attempt":1},"operation":"Mail","result":"Failed","elapsed_ns":19}"#
+        let report = r#"{"trace":{"request_id":57,"job_id":12,"attempt":1},"operation":"Mail","severity":"Warning","handled":true,"source":"app/mailers/weekly.blood"}"#
+        let retry = r#"{"trace":{"request_id":57,"job_id":12,"attempt":2},"operation":"Mail","result":"Succeeded","elapsed_ns":11}"#
+        std.sys.write_text("/app/tmp/requests.jsonl", "$unrelated\n$enqueue\n$completion\n$event\n$report\n$retry\n")?
+        let req = trace_request()
+        let reply = trace_reply(context_app(), req, sample_index(), 57)?
+        let trace = reply.body.data.trace ?? fail std.NotFound {}
+        assert trace.request_id == 57 && trace.handler == "posts_show" && trace.controller == "app/actions/posts.blood"
+        assert trace.route == "/posts/{id}" && trace.status == 503 && trace.elapsed_ns == 55
+        assert trace.steps.len() == 5 && trace.steps[0].operation == "database" && trace.steps[1].operation == "Enqueue"
+        assert trace.steps[2].result == "Failed" && trace.steps[2].job_id == .Some(12) && trace.steps[2].attempt == .Some(1)
+        assert trace.reports == 1 && trace.steps[3].handled == .Some(true) && trace.steps[4].attempt == .Some(2)
+        assert trace.steps[4].result == "Succeeded" && trace.omitted == 0
+        assert reply.body.next == ["vamp test test/posts_tests.blood"]
+        for text in [render(reply), std.json.encode(reply.body)] {
+            assert text.contains("Mail") && text.contains("Warning") && text.contains("posts_tests.blood")
+            assert !text.contains("private") && !text.contains("99991") && !text.contains("Storage") && !text.contains("weekly")
+        }
+        std.sys.Fs.make_dir_all("/app/app/mailers")?
+        std.sys.write_text("/app/app/mailers/weekly.blood", "private")?
+        std.sys.write_text("/app/test/weekly_mailer_tests.blood", "private")?
+        req.limit = 1
+        let brief = trace_reply(context_app(), req, sample_index(), 57)?
+        assert brief.body.next == ["vamp test test/weekly_mailer_tests.blood"]
+        assert brief.body.data.trace is .Some(t) && t.steps.len() == 1 && t.omitted == 4 && t.reports == 1
+        assert !render(brief).contains("private")
+    }
+}
+
+test "trace prefers an existing route test and falls back to a direct resource or engine test" {
+    provide { std.sys.MemFs } {
+        context_example()?
+        std.sys.Fs.make_dir_all("/app/tmp")?
+        std.sys.write_text("/app/tmp/requests.jsonl", std.json.encode(trace_example()))?
+        std.sys.Fs.symlink("/app/test/posts_tests.blood", "/app/test/alias_tests.blood")?
+        let index = sample_index()
+        for path in ["test/missing_tests.blood", "test/alias_tests.blood", "test/../test/posts_tests.blood", "app/actions/posts.blood"] {
+            index.routes[0].request_test = path.clone()
+            let reply = trace_reply(context_app(), trace_request(), index, 57)?
+            assert reply.body.next == ["vamp test test/posts_tests.blood"]
+        }
+        index.routes[0].request_test = "test/posts_api_tests.blood"
+        std.sys.write_text("/app/test/posts_api_tests.blood", "private")?
+        assert trace_reply(context_app(), trace_request(), index, 57)?.body.next == ["vamp test test/posts_api_tests.blood"]
+        std.sys.Fs.remove("/app/test/posts_api_tests.blood")?
+        index.resources[0].request_test = "app/engines/posts/engine_tests.blood"
+        assert trace_reply(context_app(), trace_request(), index, 57)?.body.next.is_empty()
+        std.sys.Fs.make_dir_all("/app/app/engines/posts")?
+        std.sys.write_text("/app/app/engines/posts/engine_tests.blood", "private")?
+        let engine = trace_reply(context_app(), trace_request(), index, 57)?
+        assert engine.body.next == ["vamp test app/engines/posts/engine_tests.blood"] && !render(engine).contains("private")
+    }
+}
+
+test "trace rejects mixed runs, mismatched requests and unrecognized values without echoing them" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/tmp")?
+        let path = "/app/tmp/requests.jsonl"
+        let req = trace_request()
+        let row = trace_example()
+        let wire = std.json.encode(row)
+        for (text, code) in [
+            ("$wire\n$wire\n", "VAMP_TRACE_AMBIGUOUS"), (wire.replace("/posts/", "/other/"), "VAMP_TRACE_ROUTE"),
+            (wire.replace("GET", "POST"), "VAMP_TRACE_ROUTE"), ("", "VAMP_TRACE_MISSING"),
+            (wire.replace("database", "private"), "VAMP_TRACE_EVENT"), ("$wire\nprivate", "VAMP_TRACE_EVENT"),
+            ("$wire\n{\"trace\":{\"request_id\":57},\"operation\":\"Query\",\"result\":\"private\",\"elapsed_ns\":2}", "VAMP_TRACE_EVENT"),
+            ("$wire\n{\"trace\":{\"request_id\":57},\"operation\":\"private\",\"result\":\"Hit\",\"elapsed_ns\":2}", "VAMP_TRACE_EVENT"),
+        ] {
+            std.sys.write_text(path, text)?
+            let .Err(issue) = try trace_reply(context_app(), req, sample_index(), 57) else { fail std.NotFound {} }
+            assert issue.code == code && !std.json.encode(issue).contains("private")
+        }
+        row.spans[0].parent_id = 10
+        std.sys.write_text(path, std.json.encode(row))?
+        assert (try trace_reply(context_app(), req, sample_index(), 57)) is .Err(issue) && issue.code == "VAMP_TRACE_EVENT"
+        std.sys.write_text(path, wire)?
+        let index = sample_index()
+        index.routes = []
+        assert trace_reply(context_app(), req, index, 57)?.body.errors[0].code == "VAMP_UNKNOWN_ROUTE"
+        req.route = .Some("HEAD /posts/1")
+        assert (try trace_reply(context_app(), req, sample_index(), 57)) is .Err(issue) && issue.code == "VAMP_TRACE_ROUTE"
+        row.method = "HEAD"
+        row.spans = []
+        std.sys.write_text(path, std.json.encode(row))?
+        assert trace_reply(context_app(), req, sample_index(), 57)?.body.data.trace is .Some(t) && t.method == "HEAD"
+    }
+}
+
+test "trace bounds input and output and rejects file aliases" {
+    provide { std.sys.MemFs } {
+        context_example()?
+        std.sys.Fs.make_dir_all("/app/tmp/run")?
+        let path = "/app/tmp/run/events.jsonl"
+        let req = trace_request()
+        assert (try trace_reply(context_app(), req, sample_index(), 57)) is .Err(issue) && issue.code == "VAMP_TRACE_FILE"
+        let wire = std.json.encode(trace_example())
+        for _ in 0..80 { wire.push("\n{\"trace\":{\"request_id\":57},\"operation\":\"Query\",\"result\":\"Succeeded\",\"elapsed_ns\":2}") }
+        std.sys.write_text(path, wire)?
+        std.sys.Fs.symlink(path, "/app/tmp/requests.jsonl")?
+        std.sys.Fs.symlink("/app/tmp/run", "/app/tmp/alias")?
+        assert (try trace_reply(context_app(), req, sample_index(), 57)) is .Err(issue) && issue.code == "VAMP_TRACE_FILE"
+        assert (try trace_file("/app", "tmp/alias/events.jsonl")) is .Err(issue) && issue.code == "VAMP_TRACE_FILE"
+        req.events = .Some("tmp/run/events.jsonl")
+        let reply = trace_reply(context_app(), req, sample_index(), 57)?
+        assert reply.body.data.trace is .Some(t) && t.omitted + t.steps.len() == 81 && t.omitted > 0
+        assert render(reply).lines().len() <= 12 && std.json.encode(reply.body).len() + 1 <= 2048
+        let big = "12345678"
+        for _ in 0..18 { big = "$big$big" }
+        std.sys.write_text(path, big)?
+        assert (try trace_reply(context_app(), req, sample_index(), 57)) is .Err(issue) && issue.code == "VAMP_TRACE_FILE"
+    }
+}

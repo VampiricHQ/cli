@@ -3,18 +3,48 @@ namespace vamp_test
 @derive(std.Json)
 priv struct SchemaResult { state: str, approval: str }
 
-priv fn schema_request(root: str, cli: str, origin: str, key: str, project: str, verb: str, extra: [str], status: u8)
+priv fn offline_schema_review(root: str, cli: str, target: str, check: bool, status: u8)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.args = ["db", "schema", "diff", "--source", "hemocortex.json", "--target", target.clone(), "--json"]
+    if check { cmd.args.push("--check") }
+    cmd.env = .Some([])
+    cmd.timeout_ns = 20_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("offline schema comparison", result.status, .Code(status))
+    assert result.stderr.is_empty() && result.stdout.lines().len() == 1
+    let reply = std.json.decode<CliResponse>(result.stdout)?
+    assert reply.ok == (status == 0)
+    if check {
+        assert !result.stdout.contains("skyline") && !result.stdout.contains("clear")
+        if status != 0 { assert reply.errors[0].get("code")? == .Str("VAMP_SCHEMA_DRIFT") }
+    } else {
+        let report = reply.data.get("schema_diff")?
+        let additions = report.get("additions")?
+        assert additions.at(0)?.get("table")? == .Str("skyline")
+        assert additions.at(1)?.get("column")? == .Str("clear")
+    }
+}
+
+priv fn schema_request(root: str, cli: str, origin: str, key: str, project: str, verb: str, extra: [str], status: u8, from_env: bool = false)
     -> CliResponse needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
     let cmd = std.sys.command(cli)
     cmd.cwd = root.clone()
     cmd.args = ["db", "schema", verb.clone(), "--origin", origin.clone(), "--project", project.clone(), "--json"]
+    if from_env { cmd.args = ["db", "schema", verb.clone(), "--from-env", "--json"] }
     for arg in extra { cmd.args.push(arg.clone()) }
     cmd.env = .Some(["VAMP_SCHEMA_KEY=$key"])
+    if from_env { cmd.env = .Some(["VAMP_SCHEMA_KEY=$key", "HEMOCORTEX_URL=$origin/api/v1/$project"]) }
+    let check_only = verb == "push" && cmd.args.contains("--check")
     cmd.timeout_ns = 20_000_000_000
     let result = std.sys.Process.run_status(cmd)?
     assert result.stderr.is_empty() && result.stdout.lines().len() == 1 && !result.stdout.contains(key)
     if verb == "pull" && (!extra.is_empty() || status != 0) {
         assert !result.stdout.contains("skyline") && !result.stdout.contains("hemocortex-schema")
+    }
+    if check_only {
+        assert !result.stdout.contains("skyline") && !result.stdout.contains("approval")
     }
     let reply = std.json.decode<CliResponse>(result.stdout)?
     std.r#test.assert_eq("schema CLI status for project $project", result.status, .Code(status))
@@ -53,13 +83,19 @@ priv fn schema_notice(mut child: std.sys.IoChild) -> (str, str)
     fail std.NotFound {}
 }
 
-priv fn schema_grant(origin: str, launch: str) -> str needs { http.Client, std.r#test.Asserts }
+priv fn studio_owner_cookie(origin: str, launch: str) -> str needs { http.Client, std.r#test.Asserts }
     fails { http.ClientError, http.InvalidHeader, std.NotFound } {
     let signin = http.ClientRequest.post("$origin/auth").with_text_body("key=$launch")
         .with_header("Origin", origin)?.with_header("Content-Type", "application/x-www-form-urlencoded")?
     let owner = http.Client.execute(signin)?
     std.r#test.assert_eq("Studio owner sign-in", owner.status, 303)
     let cookie = (owner.headers.get("Set-Cookie") ?? fail std.NotFound {}).split(";")[0].clone()
+    cookie
+}
+
+priv fn schema_grant(origin: str, launch: str) -> str needs { http.Client, std.r#test.Asserts }
+    fails { http.ClientError, http.InvalidHeader, std.NotFound } {
+    let cookie = studio_owner_cookie(origin, launch)?
     let settings = http.ClientRequest.get("$origin/local/schema").with_header("Cookie", cookie)?
     let page = http.Client.execute(settings)?
     std.r#test.assert_eq("local schema settings", page.status, 200)
@@ -93,18 +129,33 @@ test "separate CLI processes review and apply changes to a disposable standalone
         let baseline = schema_request(root, cli, origin, key, "2", "pull", [], 0)?
         let .Str(before) = baseline.data.get("summary")? else { fail std.NotFound {} }
         assert !before.contains("skyline")
-        std.sys.write_text("$root/before.json", before)?
+        let _ = schema_request(root, cli, origin, key, "1", "pull", ["--output", "denied.json"], 1)?
+        assert !std.sys.Fs.exists("$root/denied.json")?
+        let _ = schema_request(root, cli, origin, key, "2", "pull", ["--output", "before.json"], 0)?
+        assert std.sys.Fs.read_text("$root/before.json")? == before
+        let info = std.sys.Fs.lstat("$root/before.json")?
+        assert info.nlink == 1 && (info.mode & 63) == 0
+        let _ = schema_request(root, cli, origin, key, "2", "pull", ["--output", "invalid.json", "--check", "before.json"], 2)?
+        assert !std.sys.Fs.exists("$root/invalid.json")?
         let schema = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"skyline","kind":"number","columns":[{"name":"clear","kind":"boolean"}]}]}"#
         let path = "$root/hemocortex.json"
         std.sys.write_text(path, schema)?
+        offline_schema_review(root, cli, "before.json", false, 0)?
+        offline_schema_review(root, cli, "before.json", true, 1)?
         let _ = schema_call(root, cli, origin, launch, "2", "", 1)?
         let _ = schema_call(root, cli, origin, key, "1", "", 1)?
+        let pending = schema_request(root, cli, origin, key, "2", "push", ["--check"], 1, true)?
+        assert pending.errors[0].get("code")? == .Str("VAMP_SCHEMA_PENDING")
         let review = schema_call(root, cli, origin, key, "2", "", 0)?
         assert review.state == "review" && review.approval.len() == 64
+        let _ = schema_request(root, cli, origin, key, "2", "push", ["--check", "--apply", review.approval.clone()], 2, true)?
+        let _ = schema_request(root, cli, origin, key, "2", "pull", ["--check", "before.json"], 0, true)?
         std.sys.write_text(path, "$schema ")?
         let _ = schema_call(root, cli, origin, key, "2", review.approval, 1)?
         std.sys.write_text(path, schema)?
-        assert schema_call(root, cli, origin, key, "2", review.approval, 0)?.state == "applied"
+        let applied = schema_request(root, cli, origin, key, "2", "push", ["--apply", review.approval.clone()], 0, true)?
+        assert applied.data.get("schema_push")?.get("state")? == .Str("applied")
+        let _ = schema_request(root, cli, origin, key, "2", "push", ["--check"], 0, true)?
         assert schema_call(root, cli, origin, key, "2", review.approval, 0)?.state == "replayed"
         assert schema_call(root, cli, origin, key, "2", "", 0)?.state == "current"
         let drift = schema_request(root, cli, origin, key, "2", "pull", ["--check", "before.json"], 1)?
@@ -112,9 +163,16 @@ test "separate CLI processes review and apply changes to a disposable standalone
         let actual = schema_request(root, cli, origin, key, "2", "pull", [], 0)?
         let .Str(after) = actual.data.get("summary")? else { fail std.NotFound {} }
         assert after.contains("skyline") && after.contains("clear")
+        let duplicate = schema_request(root, cli, origin, key, "2", "pull", ["--output", "before.json"], 1)?
+        assert duplicate.errors[0].get("code")? == .Str("VAMP_SCHEMA_OUTPUT")
+        let _ = schema_request(root, cli, origin, key, "2", "pull", ["--output", "current.json"], 0, true)?
+        assert std.sys.Fs.read_text("$root/current.json")? == after
         std.sys.write_text("$root/current.json", " $after\n")?
+        offline_schema_review(root, cli, "current.json", true, 0)?
         let _ = schema_request(root, cli, origin, key, "2", "pull", ["--check", "current.json"], 0)?
         std.sys.write_text(path, schema.replace("number", "text"))?
+        let conflict = schema_request(root, cli, origin, key, "2", "push", ["--check"], 1, true)?
+        assert conflict.errors[0].get("code")? == .Str("VAMP_SCHEMA_CONFLICT")
         let _ = schema_call(root, cli, origin, key, "2", "", 1)?
         stop(mut child)?
         let restarted = studio_launch(cli, root, .None, true)?
@@ -127,5 +185,104 @@ test "separate CLI processes review and apply changes to a disposable standalone
         let _ = schema_request(root, cli, next, fresh, "2", "pull", ["--check", "current.json"], 0)?
         assert std.sys.Fs.read_text("$root/before.json")? == before
         stop(mut restarted)?
+    }
+}
+
+@timeout(ms: 120_000)
+test "db connect verifies explicit and environment registrations without Studio credentials" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_SCHEMA_STUDIO to a Studio build supporting db connect") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cli = stage_studio(root, binary ?? fail std.NotFound {})?
+        std.sys.write_text("$root/package.blood", "Package {}")?
+        let child = studio_launch(cli, root, .None, true)?
+        defer child.abort()
+        let (origin, launch) = schema_notice(mut child)?
+        let cookie = studio_owner_cookie(origin, launch)?
+        let url = "$origin/backends/2/clients"
+        let page = http.ClientRequest.get(url).with_header("Cookie", cookie)?
+        let session = token(http.Client.execute(page)?.text()?)?
+        let add = http.ClientRequest.post(url).with_text_body("token=$session&name=Notes&origin=http%3A%2F%2Flocalhost%3A3000")
+            .with_header("Origin", origin)?.with_header("Cookie", cookie)?
+            .with_header("Content-Type", "application/x-www-form-urlencoded")?
+        assert http.Client.execute(add)?.status == 303
+        let screen = http.ClientRequest.get(url).with_header("Cookie", cookie)?
+        assert http.Client.execute(screen)?.text()?.contains("vamp db connect --origin $origin --project 2 --client 1 --app-origin http://localhost:3000")
+        let table = http.ClientRequest.post("$origin/backends/2/tables/new")
+            .with_text_body("token=$session&name=notebook&kind=text&policy=owner")
+            .with_header("Origin", origin)?.with_header("Cookie", cookie)?
+            .with_header("Content-Type", "application/x-www-form-urlencoded")?
+        assert http.Client.execute(table)?.status == 303
+        let settings: Vec<str> = ["db", "connect", "--origin", origin.clone(), "--project", "2", "--client", "1",
+            "--app-origin", "http://localhost:3000", "--output", ".env.local", "--json"]
+        let created = machine_call(cli, root, settings, 0)?
+        assert !std.json.encode(created.data).contains("HEMOCORTEX_URL")
+        assert std.sys.Fs.read_text("$root/.env.local")? == "HEMOCORTEX_URL=$origin/api/v1/2\nHEMOCORTEX_CLIENT_ID=1\nHEMOCORTEX_APP_ORIGIN=http://localhost:3000\n"
+        std.sys.write_text("$root/.env.local", "preserve")?
+        let refused = machine_call(cli, root, settings, 1)?
+        assert refused.errors[0].get("code")? == .Str("VAMP_CONNECT_OUTPUT")
+        assert std.sys.Fs.read_text("$root/.env.local")? == "preserve"
+        let _ = machine_call(cli, root, ["db", "connect", "--origin", origin.clone(), "--project", "2", "--client", "1",
+            "--app-origin", "http://localhost:3001", "--output", "invalid.env", "--json"], 1)?
+        assert !std.sys.Fs.exists("$root/invalid.env")?
+        std.sys.Fs.make_dir_all("$root/app/models")?
+        for lang in ["typescript", "ruby"] {
+            let args: Vec<str> = ["db", "connect", "--origin", origin.clone(), "--project", "2", "--client", "1",
+                                  "--app-origin", "http://localhost:3000", "--types", lang.clone(), "--json"]
+            let generated = machine_call(cli, root, args, 0)?
+            let .Str(source) = generated.data.get("summary")? else { fail std.NotFound {} }
+            assert source.contains("notebook") && !source.contains("HEMOCORTEX_URL")
+            let save = args.clone()
+            let file = if lang == "ruby" { "app/models/hemocortex_schema.rb" } else { "database.ts" }
+            save.push("--output")
+            save.push(file.clone())
+            let written = machine_call(cli, root, save, 0)?
+            assert !std.json.encode(written.data).contains("notebook")
+            assert std.sys.Fs.read_text("$root/$file")? == "$source\n"
+            save.push("--check")
+            save.push(file.clone())
+            let _ = machine_call(cli, root, save, 2)?
+            args.push("--check")
+            args.push(file.clone())
+            let checked = machine_call(cli, root, args, 0)?
+            assert !std.json.encode(checked.data).contains("notebook")
+            let verify = std.sys.command(cli)
+            verify.cwd = root.clone()
+            verify.env = .Some(["HEMOCORTEX_URL=$origin/api/v1/2", "HEMOCORTEX_CLIENT_ID=1",
+                                "HEMOCORTEX_APP_ORIGIN=http://localhost:3000", "HEMOCORTEX_TOKEN=unused-fixture"])
+            verify.timeout_ns = 20_000_000_000
+            verify.args = ["db", "connect", "--from-env", "--types", lang.clone(), "--check", file.clone(), "--json"]
+            let result = std.sys.Process.run_status(verify)?
+            assert result.status == .Code(0) && result.stderr.is_empty()
+            assert !result.stdout.contains("unused-fixture") && !result.stdout.contains("notebook")
+            assert std.json.decode<CliResponse>(result.stdout)?.ok
+            std.sys.write_text("$root/$file", "stale")?
+            let stale = machine_call(cli, root, args, 1)?
+            assert stale.errors[0].get("code")? == .Str("VAMP_TYPES_DRIFT")
+            assert !std.json.encode(stale.data).contains("notebook")
+        }
+        for port in ["3000", "3001"] {
+            let cmd = std.sys.command(cli)
+            cmd.cwd = root.clone()
+            cmd.env = .Some([])
+            cmd.timeout_ns = 20_000_000_000
+            cmd.args = ["db", "connect", "--origin", origin.clone(), "--project", "2", "--client", "1",
+                        "--app-origin", "http://localhost:$port", "--json"]
+            let result = std.sys.Process.run_status(cmd)?
+            let reply = std.json.decode<CliResponse>(result.stdout)?
+            if port == "3000" {
+                assert reply.ok && result.status == .Code(0)
+                assert reply.data.get("connection")?.get("origin")? == .Str("http://localhost:3000")
+            } else {
+                assert !reply.ok && result.status == .Code(1)
+                assert !result.stdout.contains("HEMOCORTEX_")
+            }
+        }
+        stop(mut child)?
     }
 }

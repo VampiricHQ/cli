@@ -1,0 +1,173 @@
+namespace vamp
+
+test "Studio row comparisons select a compatible isolated operator and keep title filters and names out of help" {
+    let folder = "fixture-private archive"
+    let title = "fixture-private title.txt"
+    for table in ["9007199254740993", "fictional_stories2", std.text.repeat("a", 48)] {
+        let words: Vec<str> = ["db", "recovery", "row-list", folder.clone(), "current", "8", table.clone()]
+        if table != "9007199254740993" { words.push(title.clone()) }
+        let expected = words[1..words.len()].to_vec()
+        words.push("--json")
+        let request = dispatch(words)
+        let .DbRecovery(name, args) = request.action else { fail std.NotFound {} }
+        assert request.json && name == "db recovery row-list" && args == expected && recovery_limit(args) == 16_385
+        let (probe, capability) = recovery_probe(args)
+        assert probe == "--list-version" && capability == "recovery_row_list=1"
+        assert maintenance_invocation("/operator", ["recovery", probe]).env == .Some([])
+        assert maintenance_invocation("/operator", args).env == .Some([])
+        words.push("--help")
+        let help = immediate(words)
+        let info = help.body.data.commands[0]
+        assert help.body.ok && !info.mutating && !info.requires_app && info.description.contains(capability)
+        assert info.usage == "vamp db recovery row-list EARLIER CURRENT PROJECT TABLE [TITLE_FILE]"
+        assert !render(help).contains("fixture-private") && !render(help).contains(table)
+    }
+    for table in ["0", "04", "9223372036854775808", "A", "_a", "2a", "a.b", "a b", "é", std.text.repeat("a", 49)] {
+        let reply = immediate(["db", "recovery", "row-list", folder.clone(), "current", "8", table.clone(), "--json"])
+        assert reply.status is .Usage && !render(reply).contains("fixture-private")
+    }
+    let bad: Vec<Vec<str>> = [
+        ["before", "after", "1", "stories"], ["before", "after", "08", "4"], ["before", "after", "8"],
+        ["before", "after", "8", "4", ""], ["before", "after", "8", "4", "title", "fixture-private"]
+    ]
+    for tail in bad {
+        let words: Vec<str> = ["db", "recovery", "row-list"]
+        for arg in tail { words.push(arg.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !render(reply).contains("fixture-private")
+    }
+}
+
+priv fn row_list_fixture() -> RecoveryRowList {
+    let entries: Vec<RecoveryDeletedRow> = []
+    for (id, status) in [(17i64, "candidate"), (21, "already_recovered"), (9_007_199_254_740_993, "owner_changed")] {
+        entries.push(RecoveryDeletedRow { row: id, source_version: 3, app_owned: id > 21,
+            cells: 4, exposed_cells: 1, status: status.clone() })
+    }
+    RecoveryRowList { version: 1, comparison_id: std.text.repeat("d", 64), earlier_sequence: 11,
+        sequence: 14, project: 8, table: 4, policy: "owner", schema_changed: false, earlier_rows: 5,
+        current_rows: 3, added: 1, changed: 2, deleted: 3, filtered: false, entries }
+}
+
+test "row comparisons bind the project, numeric table and filter flag without disclosing private inputs" {
+    let name = "db recovery row-list"
+    let args: Vec<str> = ["recovery", "row-list", "fixture-private", "now", "8", "4"]
+    let r = row_list_fixture()
+    let raw = std.json.encode(r)
+    let reply = recovery_output(name, args, recovery_stdout(raw))
+    assert reply.body.ok && render(reply) == "$raw\n"
+    reply.json = true
+    assert render(reply).contains("\"recovery\":$raw") && !render(reply).contains("fixture-private")
+    for index in 4u64..6 {
+        let wrong = args.clone()
+        wrong[index] = "11"
+        assert !recovery_output(name, wrong, recovery_stdout(raw)).body.ok
+    }
+    args[5] = "fictional_stories"
+    assert recovery_output(name, args, recovery_stdout(raw)).body.ok
+    args.push("fixture-private title.txt")
+    assert !recovery_output(name, args, recovery_stdout(raw)).body.ok
+    r.filtered = true
+    for length in [3u64, 1, 0] {
+        r.entries.truncate(length)
+        let text = std.json.encode(r)
+        let selected = recovery_output(name, args, recovery_stdout(text))
+        assert selected.body.ok && !render(selected).contains("fictional_stories") && !render(selected).contains("fixture-private")
+        assert !recovery_output(name, args[0..6], recovery_stdout(text)).body.ok
+    }
+    for code in [1u8, 2] {
+        let rejected = recovery_stdout("fixture-private")
+        rejected.status = .Code(code)
+        let error = recovery_output(name, args, rejected)
+        assert exit_code(error.status) == code && !render(error).contains("fixture-private")
+    }
+}
+
+test "deleted row accounting, ordering, schema and policy constrain the entire redacted report" {
+    let name = "db recovery row-list"
+    let args = ["recovery", "row-list", "before", "after", "8", "4"]
+    let r = row_list_fixture()
+    let raw = std.json.encode(r)
+    for bad in [
+        raw.replace("\"policy\":", "\"name\":\"fixture-private\",\"policy\":"),
+        raw.replace("\"row\":17", "\"row\":17,\"title\":\"fixture-private\""),
+        raw.replace("\"row\":17", "\"row\":21"), raw.replace("\"row\":17", "\"row\":22"),
+        raw.replace("\"row\":17", "\"row\":0"), raw.replace("\"source_version\":3", "\"source_version\":0"),
+        raw.replace("\"cells\":4", "\"cells\":13"), raw.replace("\"exposed_cells\":1", "\"exposed_cells\":5"),
+        raw.replace("\"app_owned\":true", "\"app_owned\":false"), raw.replace("owner_changed", "fixture-private"),
+        raw.replace("candidate", "table_full"), raw.replace("candidate", "schema_changed"),
+        raw.replace("\"schema_changed\":false", "\"schema_changed\":true"),
+        raw.replace("\"changed\":2", "\"changed\":3"), raw.replace("\"added\":1", "\"added\":0"),
+        raw.replace("\"deleted\":3", "\"deleted\":6"), raw.replace("\"deleted\":3", "\"deleted\":18446744073709551615"),
+        raw.replace("\"policy\":\"owner\"", "\"policy\":\"fixture-private\""),
+        raw.replace("\"sequence\":14", "\"sequence\":11"), raw.replace(r.comparison_id, std.text.repeat("A", 64)),
+        raw.replace("\"version\":1", "\"version\":1,\"version\":1"), "$raw ", "$raw\n$raw", std.text.repeat("!", 16_385)
+    ] {
+        let reply = recovery_output(name, args, recovery_stdout(bad))
+        assert !reply.body.ok && !render(reply).contains("fixture-private")
+    }
+    r.entries.truncate(1)
+    assert !recovery_output(name, args, recovery_stdout(std.json.encode(r))).body.ok
+    r.filtered = true
+    r.current_rows = 100
+    r.added = 98
+    let filtered = ["recovery", "row-list", "before", "after", "8", "4", "title"]
+    assert !recovery_output(name, filtered, recovery_stdout(std.json.encode(r))).body.ok
+    r.entries[0].status = "table_full"
+    assert recovery_output(name, filtered, recovery_stdout(std.json.encode(r))).body.ok
+    r.schema_changed = true
+    assert !recovery_output(name, filtered, recovery_stdout(std.json.encode(r))).body.ok
+    r.entries[0].status = "schema_changed"
+    assert recovery_output(name, filtered, recovery_stdout(std.json.encode(r))).body.ok
+    r.current_rows += 1
+    r.added += 1
+    assert !recovery_output(name, filtered, recovery_stdout(std.json.encode(r))).body.ok
+}
+
+test "a full table of deletions fits the comparison budget without expanding the private receipt limit" {
+    let r = row_list_fixture()
+    r.earlier_rows = 100
+    r.current_rows = 0
+    r.added = 0
+    r.changed = 0
+    r.deleted = 100
+    r.entries = []
+    for id in 1i64..101 {
+        r.entries.push(RecoveryDeletedRow { row: id, source_version: 1, app_owned: false,
+            cells: 12, exposed_cells: 12, status: "candidate" })
+    }
+    let text = std.json.encode(r)
+    let args = ["recovery", "row-list", "before", "after", "8", "4"]
+    assert text.len() > RECOVERY_REPORT_BYTES && text.len() <= RECOVERY_LIST_BYTES
+    let reply = recovery_output("db recovery row-list", args, recovery_stdout(text))
+    assert reply.body.ok && render(reply) == "$text\n"
+    let partial = recovery_stdout(text)
+    partial.truncated = true
+    assert !recovery_output("db recovery row-list", args, partial).body.ok
+}
+
+test "row-plan optionally binds a comparison to both journal digests and the selected project and table" {
+    let review = row_review_fixture()?
+    let first = std.text.repeat("a", 64)
+    let second = std.text.repeat("b", 64)
+    review.earlier.journal_sha256 = first.clone()
+    review.current.journal_sha256 = second.clone()
+    review.approval = ""
+    review.approval = std.enc.hex_32(std.crypto.sha256("hc-row-recovery-1/${std.json.encode(review)}"))
+    let guard = std.enc.hex_32(std.crypto.sha256("hc-row-comparison-1/$first/$second/8/4"))
+    let request = dispatch(["db", "recovery", "row-plan", "a", "b", "new", "8", "4", "9007199254740993", guard.clone()])
+    let .DbRecovery(name, args) = request.action else { fail std.NotFound {} }
+    let (probe, capability) = recovery_probe(args)
+    assert probe == "--list-version" && capability == "recovery_row_list=1" && args[8] == guard
+    let result = recovery_stdout(std.json.encode(review))
+    assert recovery_output(name, args, result).body.ok
+    for scope in ["$second/$first/8/4", "$first/$first/8/4", "$first/$second/9/4", "$first/$second/8/5"] {
+        args[8] = std.enc.hex_32(std.crypto.sha256("hc-row-comparison-1/$scope"))
+        let bad = recovery_output(name, args, result)
+        assert !bad.body.ok && !render(bad).contains(review.approval) && !render(bad).contains(args[8])
+    }
+    for invalid in ["fixture-private", std.text.repeat("A", 64), std.text.repeat("a", 63)] {
+        let bad = immediate(["db", "recovery", "row-plan", "a", "b", "new", "8", "4", "17", invalid.clone()])
+        assert bad.status is .Usage && !render(bad).contains("fixture-private")
+    }
+}

@@ -1,0 +1,77 @@
+namespace vamp
+
+test "run passes every argument after the separator through verbatim" {
+    let plan = dispatch(["--json", "run", "tools/report.blood", "--", "--json", "--", "two words", "", "--help"])
+    let .Run(request) = plan.action else { fail std.NotFound {} }
+    assert plan.json && request.script == .Some("tools/report.blood")
+    assert request.args == ["--json", "--", "two words", "", "--help"]
+    let terminal = dispatch(["run", "--", "--json", "--json", "--help"])
+    let .Run(entry) = terminal.action else { fail std.NotFound {} }
+    assert !terminal.json && entry.script is .None && entry.args == ["--json", "--json", "--help"]
+    assert dispatch(["run"]).action is .Run(_)
+    assert dispatch(["runner", "CountPosts"]).action is .Runner(_)
+    let invalid: Vec<Vec<str>> = [["run", "entry"], ["run", "--offline"], ["run", "one.blood", "two.blood"]]
+    for args in invalid {
+        let reply = immediate(args)
+        assert exit_code(reply.status) == 2 && reply.body.errors[0].code == "VAMP_RUN_OPTIONS"
+    }
+}
+
+test "run preserves child status without printing a second terminal diagnostic" {
+    let result = run_result(.Code(37), .None)?
+    assert !result.body.ok && render(result).is_empty() && exit_code(result.status) == 37
+    assert program_exit(.Signal(15))? == 143
+    let output = RunOutput { stdout: "result\n", stderr: "detail\n" }
+    let json = run_result(.Code(37), .Some(output.clone()))?
+    assert json.body.data.child_status == .Some(37) && json.body.data.run == .Some(output.clone())
+    assert json.body.errors[0].code == "VAMP_RUN_EXIT" && !std.json.encode(json.body.errors).contains("detail")
+    let success = run_result(.Code(0), .Some(output))?
+    assert success.body.ok && success.body.errors.is_empty() && success.body.data.child_status == .Some(0)
+}
+
+priv layer ToolRunner.RunVersion: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.program != "blood" || cmd.args != ["--json", "--version"] {
+            fail blood_issue("Unexpected compiler call.")
+        }
+        let version = if (cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.24") { "0.0.24" } else { "0.0.28" }
+        ChildReport { status: 0, stdout: std.json.encode(Version { version }) }
+    }
+}
+
+priv fn refused_run(dir: str, request: RunRequest) -> str
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { std.sys.IoError } {
+    try {
+        let _ = program_command(dir, request)?
+        ""
+    } catch {
+        Diagnostic { code, .. } => code,
+        _ => ?,
+    }
+}
+
+test "run uses the selected package or script pin and rejects a conflicting workspace" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.RunVersion } {
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.28")
+        std.sys.Env.Test.set("BLOOD_OFFLINE", "1")
+        std.sys.Fs.make_dir_all("/repo/app/src")?
+        std.sys.Fs.make_dir_all("/repo/lib")?
+        std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"lib\", \"app\"], toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/repo/app/package.blood", "Package { name: \"sample\", entry: \"sample.main\" }")?
+        std.sys.write_text("/repo/lib/package.blood", "Package { name: \"support\" }")?
+        std.sys.write_text("/repo/lib/sample.blood", "namespace sample")?
+        let cmd = program_command("/repo/app/src", RunRequest { args: ["--json"] })?
+        let env = cmd.env ?? []
+        assert cmd.cwd == "/repo/app" && cmd.args == ["run", "--frozen", "sample.main", "--", "--json"]
+        assert cmd.timeout_ns == 0 && env.contains("BLOOD_TOOLCHAIN=0.0.24") && env.contains("BLOOD_OFFLINE=1")
+        let script = RunRequest { script: .Some("repo/lib/sample.blood") }
+        let file = program_command("/", script)?
+        assert file.cwd == "/" && file.args == ["run", "--frozen", "/repo/lib/sample.blood"]
+        assert (file.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.24")
+        assert refused_run("/repo/lib", RunRequest {})? == "VAMP_BLOOD_LIBRARY"
+        assert refused_run("/", RunRequest { script: .Some("missing.blood") })? == "VAMP_RUN_FILE"
+        std.sys.write_text("/repo/lib/package.blood", "Package { name: \"support\", toolchain: \"0.0.28\" }")?
+        assert refused_run("/", script)? == "VAMP_BLOOD_CONFLICT"
+        assert refused_run("/repo/app", RunRequest {})? == "VAMP_BLOOD_CONFLICT"
+    }
+}

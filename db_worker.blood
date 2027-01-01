@@ -1,0 +1,72 @@
+namespace vamp
+
+priv fn db_worker_commands() -> Vec<Command> {
+    let example = "vamp db worker activity journal-backup 8 story_published 1"
+    [
+        Command { handler: .DbWorker, info: CommandInfo {
+            path: "db worker activity", usage: "vamp db worker activity JOURNAL_BACKUP PROJECT HANDLER VERSION",
+            arguments: ["JOURNAL_BACKUP", "PROJECT", "HANDLER", "VERSION"],
+            description: "Inspect one worker's queue and recent attempts on an offline Hemocortex journal backup.",
+            examples: [example.clone()],
+        } },
+        Command { handler: .DbWorker, info: CommandInfo {
+            path: "db worker", usage: "vamp db worker COMMAND", arguments: ["COMMAND"],
+            description: "Read worker reports with a trusted VAMP_HC_MAINTAIN operator.", examples: [example],
+        } },
+    ]
+}
+
+priv fn worker_scope(project: str, handler: str, version: str) -> bool {
+    let id = std.num.parse_i64(project) ?? return false
+    let n = std.num.parse_i64(version) ?? return false
+    if id <= 0 || "$id" != project || n < 1 || n > 65535 || "$n" != version ||
+        handler.is_empty() || handler.len() > 64 { return false }
+    for i in 0..handler.len() {
+        let b = handler.byte(i)
+        if !std.text.is_ascii_lower(b) && !std.text.is_ascii_digit(b) && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+priv fn parse_db_worker(info: CommandInfo, args: Vec<str>) -> Action {
+    if info.path != "db worker activity" || args.len() != 4 || args[0].trim().is_empty() ||
+        args[0].starts_with("-") || !worker_scope(args[1], args[2], args[3]) {
+        return .Print(usage_error(info.path, code: "VAMP_WORKER_ARGUMENTS",
+            message: "Use ${info.usage}.", next: "vamp help ${info.path}"))
+    }
+    .DbWorker(info.path.clone(), ["worker", "activity", args[0].clone(), args[1].clone(), args[2].clone(), args[3].clone()])
+}
+
+priv fn worker_result(args: Vec<str>, value: std.json.Value) -> bool {
+    if args.len() != 6 { return false }
+    let raw = std.json.encode(value)
+    let report = hc_schema.parse_job_report(raw) ?? return false
+    "${report.project}" == args[3] && report.handler == args[4] && "${report.handler_version}" == args[5] &&
+        std.json.encode(report) == raw
+}
+
+priv fn run_db_worker(name: str, args: Vec<str>) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let missing = Diagnostic { code: "VAMP_WORKER_TOOL",
+        message: "Set VAMP_HC_MAINTAIN to the absolute path of a trusted hc_maintain executable." }
+    let program = hc_maintain_program() ?? return failure(name, missing)
+    if !maintenance_version(program, ["worker", "--version"], "hemocortex 0.0.1 worker_activity=1\n") {
+        return failure(name, Diagnostic { code: "VAMP_WORKER_INCOMPATIBLE",
+            message: "Select a compatible hc_maintain build that reports worker_activity=1." })
+    }
+    let cmd = maintenance_invocation(program, args)
+    let result = std.sys.run_bytes(cmd, hc_schema.JOB_REPORT_BYTES + 1) ?? return failure(name, missing)
+    let bad = Diagnostic { code: "VAMP_WORKER_REPORT",
+        message: "The operator did not return a complete worker report for the requested scope." }
+    if result.spawn is .Some || result.truncated || result.timed_out { return failure(name, bad) }
+    if result.status == .Code(2) {
+        return usage_error(name, code: "VAMP_WORKER_USAGE",
+            message: "Check the journal backup, project, handler and version.", next: "vamp help $name")
+    }
+    if result.status != .Code(0) {
+        return failure(name, Diagnostic { code: "VAMP_WORKER_FAILED",
+            message: "Check backup integrity, permissions and available private scratch space." })
+    }
+    let value = maintenance_document(result.stdout) ?? return failure(name, bad)
+    if !worker_result(args, value) { return failure(name, bad) }
+    success(name, Data { worker: .Some(value) })
+}

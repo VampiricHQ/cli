@@ -3,10 +3,10 @@ namespace vamp
 test "schema pull validates the project and limits CI output on drift" {
     let path = "db schema pull"
     let help = immediate(["help", "db", "schema", "pull"])
-    assert help.body.ok && !help.body.data.commands[0].mutating
+    assert help.body.ok && help.body.data.commands[0].mutating
     let args = dispatch(["db", "schema", "pull", "--origin", "https://cloud.test", "--project", "2", "--check", "base.json"])
     let .SchemaPull(options) = args.action else { fail std.NotFound {} }
-    assert options.project == 2 && options.check == .Some("base.json")
+    assert options.project == .Some(2) && options.check == .Some("base.json")
     let raw = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"notes","kind":"text","columns":[]}]}"#
     let file = pulled_schema(2, "2", raw, .None)
     assert file.body.ok && file.body.command == path && file.body.data.summary == raw
@@ -41,18 +41,97 @@ test "schema push requires an explicit destination and a matching review respons
     assert schema_origin("https://cloud.test") is .Some
     let args = dispatch(["db", "schema", "push", "--origin", origin.clone(), "--project", "2"])
     let .SchemaPush(options) = args.action else { fail std.NotFound {} }
-    assert options.apply is .None && options.project == 2
+    assert options.apply is .None && options.project == .Some(2)
+    let target = BackendEndpoint { origin: origin.clone(), project: 2 }
     let approval = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     let report = SchemaPushReport { project: 2, name: "Garden", state: "review",
         additions: ["Create weather"], conflicts: [], approval }
-    let result = schema_push_report(origin, options, report)
+    let result = schema_push_report(target, options, report)
     assert result.body.data.schema_push == .Some(report.clone())
     assert result.body.ok && result.body.data.summary.contains("--apply") && result.body.data.summary.contains("Create weather")
     report.project = 3
-    assert !schema_push_report(origin, options, report).body.ok
+    assert !schema_push_report(target, options, report).body.ok
     report.project = 2
     report.state = "conflict"
-    assert !schema_push_report(origin, options, report).body.ok
+    assert !schema_push_report(target, options, report).body.ok
     report.state = "applied"
-    assert !schema_push_report(origin, options, report).body.ok
+    assert !schema_push_report(target, options, report).body.ok
+}
+
+test "schema destinations use one trusted source without fallback to the other" {
+    provide { std.sys.Env.Test } {
+        assert schema_destination(true, .None, .None) is .None
+        for bad in ["http://cloud.test/api/v1/2", "https://cloud.test/x/api/v1/2", "https://user@cloud.test/api/v1/2",
+                    "https://cloud.test/api/v1/2?foo", "https://cloud.test/api/v1/0", "https://cloud.test/api/v1/02"] {
+            std.sys.Env.Test.set("HEMOCORTEX_URL", bad)
+            assert schema_destination(true, .None, .None) is .None
+        }
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "https://cloud.test/api/v1/7")
+        let target = schema_destination(true, .None, .None) ?? fail std.NotFound {}
+        assert target.origin == "https://cloud.test" && target.project == 7
+        assert schema_destination(true, .Some("https://cloud.test"), .None) is .None
+        assert schema_destination(true, .None, .Some(7)) is .None
+        assert schema_destination(false, .None, .None) is .None
+        assert schema_destination(false, .Some("https://cloud.test"), .None) is .None
+        let other = schema_destination(false, .Some("http://localhost:4100"), .Some(2)) ?? fail std.NotFound {}
+        assert other.project == 2 && other.origin == "http://localhost:4100"
+    }
+}
+
+test "schema push check returns no project name, definitions or approval and rejects inconsistent success" {
+    let plan = dispatch(["db", "schema", "push", "--from-env", "--check"])
+    let .SchemaPush(options) = plan.action else { fail std.NotFound {} }
+    assert options.check && options.from_env
+    let target = BackendEndpoint { origin: "https://cloud.test", project: 2 }
+    let code = std.text.repeat("a", 64)
+    let report = SchemaPushReport { project: 2, name: "Garden", state: "review",
+        additions: ["Create weather"], conflicts: [], approval: code.clone() }
+    for pair in [("review", "VAMP_SCHEMA_PENDING"), ("conflict", "VAMP_SCHEMA_CONFLICT")] {
+        report.state = pair.0.clone()
+        let result = schema_push_report(target, options, report)
+        let text = std.json.encode(result.body)
+        assert !result.body.ok && text.contains(pair.1)
+        assert !text.contains("Garden") && !text.contains("weather") && !text.contains(code)
+    }
+    report.state = "current"
+    assert !schema_push_report(target, options, report).body.ok
+    report.additions = []
+    report.approval = ""
+    let result = schema_push_report(target, options, report)
+    assert result.body.ok && result.body.data.schema_push is .None
+    report.project = 3
+    assert !schema_push_report(target, options, report).body.ok
+}
+
+test "offline schema diff exposes a private report and keeps check output free of definitions" {
+    let help = immediate(["help", "db", "schema", "diff"])
+    assert help.body.ok && !help.body.data.commands[0].mutating
+    let args = dispatch(["db", "schema", "diff", "--source", "input.json", "--target", "cloud.json", "--check"])
+    let .SchemaDiff(options) = args.action else { fail std.NotFound {} }
+    assert options.check && options.source == "input.json" && options.target == "cloud.json"
+    let changes = hc_schema.Comparison {}
+    assert diff_result(changes, true).body.ok
+    changes.retained.push(hc_schema.Definition { table: "confidential", target: "number" })
+    let review = diff_result(changes, false)
+    assert review.body.ok && review.body.data.schema_diff == .Some(changes.clone())
+    assert render(review).contains("Keep target table confidential")
+    let gate = diff_result(changes, true)
+    assert !gate.body.ok && !std.json.encode(gate.body).contains("confidential")
+    assert std.json.encode(gate.body).contains("VAMP_SCHEMA_DRIFT")
+}
+
+test "schema types emits Rails definitions and rejects unsupported targets" {
+    let file = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"class","kind":"number","columns":[{"name":"done","kind":"boolean"}]}]}"#
+    let result = backend_schema_result("db schema types", file, "ruby")?
+    assert result.contains("HemocortexSchema = Hemocortex::Schema.new(")
+    assert result.contains("\"class\" => {body: :number, fields: { \"done\" => :boolean,}}")
+    assert (try backend_schema_result("db schema types", file.replace("done", "bad;code"), "ruby")) is .Err
+    let plan = dispatch(["db", "schema", "types", "--lang", "ruby"])
+    let .BackendSchema(name, options) = plan.action else { fail std.NotFound {} }
+    assert options.lang == .Some("ruby") && options.file == "hemocortex.json"
+    provide { std.sys.MemFs } {
+        assert !run_backend_schema("db schema check", options).body.ok
+        let bad = run_backend_schema(name, BackendSchemaOptions { file: "hemocortex.json", lang: .Some("unknown") })
+        assert !bad.body.ok && bad.body.data.summary.is_empty()
+    }
 }

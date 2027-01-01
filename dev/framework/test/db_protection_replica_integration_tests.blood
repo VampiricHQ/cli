@@ -1,0 +1,181 @@
+namespace vamp_test
+
+@timeout(ms: 180_000)
+test "a verified protection replica survives losing the primary and restores historical files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_OBJECT_EXAMPLE")
+        if selected is .None || client is .None {
+            std.r#test.skip("Select the replica operator and object story example")
+        }
+        let helper = selected ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let fixture = std.sys.command(example)
+        fixture.cwd = root.clone()
+        fixture.env = .Some([])
+        fixture.timeout_ns = 30_000_000_000
+        fixture.args = ["--object-story", "fixture-private-story"]
+        assert std.sys.Process.run_status(fixture)?.status == .Code(0)
+        let source = "$root/fixture-private-story"
+        let morning = std.json.Value.parse(std.sys.Fs.read_text("$source/morning.json")?)?.get("receipt")?
+        let at = std.json.encode(morning.get("utc_ns")?)
+        let state = "fixture-private state"
+        let receipts = "fixture-private receipts"
+        let vault = "$root/fixture-private-vault"
+        let reserve = "$root/fixture-private-secondary"
+        for path in ["$root/$state", "$root/$receipts", vault.clone(), reserve.clone()] {
+            std.sys.Fs.create_dir_mode(path, 448)?
+        }
+        std.sys.Fs.write("$root/fixture-private-key", std.sys.Random.bytes(32)?)?
+        let policy = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":3600,
+            "retainCopies":2,"originals":"media"}"#
+        std.sys.write_text("$root/protection.json", policy)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 30_000_000_000
+        let operator = "VAMP_HC_MAINTAIN=$helper"
+        let destination = "HC_BACKUP_DEST_OFFSITE=$vault"
+        let secondary = "HC_BACKUP_DEST_STANDBY_2=$reserve"
+        let key = "HC_BACKUP_KEY_BACKUP_KEY=$root/fixture-private-key"
+        cmd.env = .Some([operator.clone(), destination.clone(), key.clone(), "HC_BACKUP_ORIGINALS_MEDIA=$source/objects"])
+        let plan = protection_call(cmd, ["plan", "protection.json", "$source/history", "$source/status.json", state.clone()])?
+        let approval = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        let _ = protection_call(cmd, ["apply", "protection.json", "$source/history", "$source/status.json",
+            state.clone(), approval.clone()])?
+        let tick = protection_call(cmd, ["tick", state.clone()])?
+        let id = tick.get("id")?.as_str() ?? fail std.NotFound {}
+
+        // Neither the original store nor the database is available to the copy operation.
+        std.sys.Fs.remove_tree(source)?
+        cmd.env = .Some([operator.clone(), destination, secondary.clone(), key.clone(), "DATABASE_URL=fixture-private"])
+        let primary = protection_call(cmd, ["timeline", state.clone(), "latest"])?
+        let args = ["replicate", state.clone(), "standby-2", receipts.clone()]
+        let copy = protection_call(cmd, args)?
+        assert copy.get("status")? == .Str("verified") && copy.get("destination")? == .Str("standby-2")
+        assert copy.get("timeline")? == primary && copy.get("uploaded_bytes")? == primary.get("bytes")?
+        assert copy.get("uploaded")?.as_u64() == .Some(2) && copy.get("reused")?.as_u64() == .Some(0)
+        let generation = copy.get("generation")?.as_str() ?? fail std.NotFound {}
+        assert generation.len() == 64 && std.enc.is_lower_hex(generation)
+        let set = "$receipts/$generation"
+        let receipt = "$root/$set/hc-recovery.json"
+        let saved = std.sys.Fs.read_text(receipt)?
+        assert std.sys.Fs.list("$root/$set")?.len() == 1 && !saved.contains("fixture-private")
+
+        let repeated = protection_call(cmd, args)?
+        assert repeated.get("generation")? == copy.get("generation")? && repeated.get("timeline")? == primary
+        assert repeated.get("uploaded")?.as_u64() == .Some(0) && repeated.get("uploaded_bytes")?.as_u64() == .Some(0)
+        assert repeated.get("reused")?.as_u64() == .Some(2) && std.sys.Fs.read_text(receipt)? == saved
+        cmd.args = ["db", "protection", "replicate", state.clone(), "standby-2", receipts.clone()]
+        let human = std.sys.Process.run_status(cmd)?
+        assert human.status == .Code(0) && human.stderr.is_empty() && human.stdout == "${std.json.encode(repeated)}\n"
+        assert protection_call(cmd, ["timeline", state.clone(), "latest"])? == primary
+
+        // Use only the independent receipts, destination and retained key.
+        std.sys.Fs.remove_tree(vault)?
+        std.sys.Fs.remove_tree("$root/$state")?
+        cmd.env = .Some([operator, secondary, key])
+        assert protection_call(cmd, ["timeline", set.clone(), "latest"])? == primary
+        let drill = protection_call(cmd, ["drill", set.clone(), "3600", "600"])?
+        assert drill.get("recorded_lag")? == .Str("unmeasured") && drill.get("id")? == .Str(id.clone())
+        assert std.json.encode(drill.get("checks")?).contains("external_originals")
+        let inspect = sealed_call(cmd, ["inspect", set.clone(), id.clone()])?
+        assert std.json.encode(inspect.get("choices")?).contains(at)
+        let _ = sealed_call(cmd, ["recover", set.clone(), id.clone(), at, "recovered"])?
+        history_example(example, root, ["--read-object-story", "recovered"],
+            "story=3 cover_version=1 inline_version=1 attachment_version=1 bytes=1114112")?
+        assert std.sys.Fs.read_text(receipt)? == saved && !std.sys.Fs.exists(source)? && !std.sys.Fs.exists(vault)?
+        std.sys.write_text(receipt, "fixture-private corrupted receipt")?
+        assert protection_call(cmd, ["timeline", set.clone(), "latest"], 1)?.get("code")? == .Str("VAMP_PROTECTION_FAILED")
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$cli"])
+        assert protection_call(cmd, args, 1)?.get("code")? == .Str("VAMP_PROTECTION_INCOMPATIBLE")
+    }
+}
+
+@timeout(ms: 180_000)
+test "replica policy keeps the old primary through a failed transfer and resumes cleanup after cancellation" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let binary = std.sys.Env.var("VAMP_TEST_HC_HISTORY_SERVER")
+        let client = std.sys.Env.var("VAMP_TEST_HC_HISTORY_EXAMPLE")
+        if selected is .None || binary is .None || client is .None {
+            std.r#test.skip("Select the scheduled replica operator, loopback server and history client")
+        }
+        let helper = selected ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let before = history_fixture(binary ?? fail std.NotFound {}, example, root)?
+        let after = std.sys.Fs.read_text("$root/receipts/status.json")?
+        let vault = "$root/fixture-private-vault"
+        let reserve = "$root/fixture-private-standby"
+        let receipts = "$root/fixture-private-recovery"
+        let wrong = "$root/fixture-private-wrong"
+        for path in ["$root/state", vault.clone(), reserve.clone(), receipts.clone(), wrong.clone()] {
+            std.sys.Fs.create_dir_mode(path, 448)?
+        }
+        let policy = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","intervalSeconds":3600,
+            "retainCopies":1,"replicaDestination":"standby-2","replicaReceipts":"recovery"}"#
+        std.sys.write_text("$root/protection.json", policy)?
+        std.sys.Fs.write("$root/fixture-private-key", std.sys.Random.bytes(32)?)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 30_000_000_000
+        let operator = "VAMP_HC_MAINTAIN=$helper"
+        let primary = "HC_BACKUP_DEST_OFFSITE=$vault"
+        let secondary = "HC_BACKUP_DEST_STANDBY_2=$reserve"
+        let key = "HC_BACKUP_KEY_BACKUP_KEY=$root/fixture-private-key"
+        cmd.env = .Some([operator.clone(), primary.clone(), secondary.clone(), key.clone(), "HC_BACKUP_RECEIPTS_RECOVERY=$receipts"])
+        let stale = cmd.clone()
+        stale.env = .Some([operator, primary, secondary, key, "HC_BACKUP_RECEIPTS_RECOVERY=$wrong"])
+        let old_id = ""
+        let first_set = ""
+        for publication in [before, after] {
+            std.sys.write_text("$root/trusted.json", publication)?
+            let review = protection_call(cmd, ["plan", "protection.json", "archive folder", "trusted.json", "state"])?
+            let approval = review.get("approval")?.as_str() ?? fail std.NotFound {}
+            let apply = ["apply", "protection.json", "archive folder", "trusted.json", "state", approval.clone()]
+            assert protection_call(stale, apply, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+            let applied = protection_call(cmd, apply)?
+            for id in ["replica_vault_id", "replica_receipts_id"] {
+                assert review.get(id)? == applied.get(id)? && (review.get(id)?.as_str() ?? "").len() == 64
+            }
+            if old_id.is_empty() {
+                let tick = protection_call(cmd, ["tick", "state"])?
+                old_id = (tick.get("id")?.as_str() ?? fail std.NotFound {}).clone()
+                let state = protection_call(cmd, ["status", "state"])?
+                first_set = (state.get("last_replica")?.as_str() ?? fail std.NotFound {}).clone()
+                assert std.sys.Fs.exists("$receipts/$first_set/hc-recovery.json")?
+                assert (try state.get("replica_pending")) is .Err
+            } else { assert review.get("expires_after_export")?.at(0)? == .Str(old_id.clone()) }
+        }
+        // The new primary is durable, but the receipt path no longer matches the approval.
+        assert protection_call(stale, ["tick", "state"], 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        let pending = protection_call(cmd, ["status", "state"])?
+        assert pending.get("replica_pending")? == .Bool(true) && pending.get("retiring")?.at(0)? == .Str(old_id.clone())
+        let id = pending.get("copies")?.at(0)?.get("id")?.as_str() ?? fail std.NotFound {}
+        assert id != old_id && std.sys.Fs.exists("$vault/hc-history-$old_id.hcb")? && std.sys.Fs.exists("$vault/hc-history-$id.hcb")?
+        assert std.sys.Fs.list(wrong)?.is_empty()
+        assert protection_call(cmd, ["cancel", "state"])?.get("status")? == .Str("cancelled")
+        let cleanup = ["cleanup", "state", id.clone()]
+        assert protection_call(stale, cleanup, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        assert std.sys.Fs.exists("$vault/hc-history-$old_id.hcb")?
+        assert protection_call(cmd, cleanup)?.get("status")? == .Str("cleanup_complete")
+        let final_state = protection_call(cmd, ["status", "state"])?
+        assert final_state.get("status")? == .Str("cancelled") && (try final_state.get("replica_pending")) is .Err
+        assert std.json.encode(final_state.get("retiring")?) == "[]" && !std.sys.Fs.exists("$vault/hc-history-$old_id.hcb")?
+        let latest = final_state.get("last_replica")?.as_str() ?? fail std.NotFound {}
+        assert latest != first_set && std.sys.Fs.exists("$receipts/$latest/hc-recovery.json")?
+        for (generation, expected) in [(first_set, old_id), (latest.clone(), id.clone())] {
+            let timeline = protection_call(cmd, ["timeline", "$receipts/$generation", "latest"])?
+            assert timeline.get("id")? == .Str(expected.clone()) && timeline.get("originals")? == .Bool(false)
+        }
+    }
+}

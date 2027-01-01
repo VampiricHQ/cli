@@ -1,0 +1,171 @@
+namespace vamp
+
+priv const IMAGE_RECEIPT: str = ".vamp/extensions/image.json"
+
+@derive(cli.Command)
+priv struct ExtensionOptions {
+    @cli.Command(positional: true)
+    name: str
+    dry_run: bool = false
+    offline: bool = false
+}
+
+priv fn extension_command(verb: str) -> Command {
+    let path = "extension $verb"
+    Command { handler: .ExtensionChange, info: .{ path: path.clone(), usage: "vamp $path image [--dry-run] [--offline]",
+        description: "Maintain the reviewed Image starter. Preview file changes before applying them. Preserve app edits, database changes and storage.",
+        arguments: ["image", "[--dry-run]", "[--offline]"], requires_app: true, mutating: true,
+        examples: ["vamp $path image --dry-run --json", "vamp $path image --offline"] } }
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct ImageReceipt {
+    schema: u32
+    blood: str
+    web: str
+    cli: str
+    package: str
+    pin: str
+    grants: str
+    native: Vec<str>
+    setup: str
+    starters: Vec<OutputDigest>
+}
+
+priv fn image_files(app: str) -> Vec<Proposal> {
+    [extension_starter("image", app), image_worker_starter(app), image_actions_starter(app)]
+}
+
+priv fn image_digest(text: str) -> str { std.enc.hex_str(std.crypto.sha256(text)) }
+
+priv fn image_edit(state: Snapshot, path: str, next: Option<str>, reason: str, mut plan: Plan)
+    fails { Diagnostic } {
+    let before = original(state, path)?
+    if before == next { return }
+    let operation = if next is .None { "delete" } else if before is .None { "create" } else { "update" }
+    plan.edits.push(.{ change: .{ path: path.clone(), operation, reason: reason.clone() }, before, after: next.clone() })
+}
+
+priv fn record_image(state: Snapshot, item: Extension, starters: [Proposal], mut plan: Plan) fails { Diagnostic } {
+    let manifest = original(state, "framework/vamp_web/package.blood")? ?? fail plan_problem("framework", "Missing Web package")
+    let script = bundled_setup("image") ?? fail plan_problem(IMAGE_RECEIPT, "Missing reviewed setup")
+    let receipt = ImageReceipt { schema: 1, blood: VAMP_BLOOD, web: runtime_version(manifest, "vamp_web")?,
+        cli: vamp_web.version(), package: "vamp_image", pin: extension_pin(item), grants: item.caps.clone(),
+        native: ["ImageMagick 7", "AVIF requires avifdec and avifenc"], setup: image_digest(script.source), starters: [] }
+    for file in starters {
+        receipt.starters.push(.{ path: file.path.clone(), key: .None, digest: image_digest(file.content) })
+    }
+    image_edit(state, IMAGE_RECEIPT, .Some(std.json.encode(receipt)), "record Image pin, grants, setup and starter digests", mut plan)?
+}
+
+priv fn image_change(app: Project, item: Extension, removing: bool) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
+    if app.member != "." || app.pin != VAMP_BLOOD || item.name != "image" || extension_pin(item) != "v0.0.7" {
+        fail plan_problem("workspace.blood", "Expected the reviewed Image release and Blood $VAMP_BLOOD")
+    }
+    let files = image_files(app.name)
+    let paths: Vec<str> = ["workspace.blood", "package.blood", "package.lock", IMAGE_RECEIPT,
+        "config/api_only.blood", "framework/vamp_web/package.blood"]
+    for file in files {
+        paths.push(file.path.clone())
+        if removing { paths.push(".vamp/retained/image/${file.path}") }
+    }
+    let state = snapshot(app.root, paths)?
+    if original(state, "config/api_only.blood")? is .Some {
+        fail plan_problem("config/api_only.blood", "Image requires an HTML application")
+    }
+    let manifest = original(state, "package.blood")? ?? fail plan_problem("package.blood", "Restore the app package")
+    let lock = original(state, "package.lock")? ?? fail plan_problem("package.lock", "Restore the application lock")
+    let installed = item.clone()
+    let raw = original(state, IMAGE_RECEIPT)?
+    let prior: Option<ImageReceipt> = .None
+    if raw is .Some(text) {
+        let receipt = std.json.decode<ImageReceipt>(text) ?? fail plan_problem(IMAGE_RECEIPT, "Invalid installation receipt")
+        if receipt.schema != 1 || receipt.package != "vamp_image" || receipt.blood != VAMP_BLOOD ||
+           receipt.grants != item.caps || (receipt.pin != "v0.0.6" && receipt.pin != extension_pin(item)) ||
+           receipt.starters.len() != files.len() {
+            fail plan_problem(IMAGE_RECEIPT, "Unrecognized installation or grants")
+        }
+        for i in 0..files.len() {
+            if receipt.starters[i].path != files[i].path { fail plan_problem(IMAGE_RECEIPT, "Unexpected starter path") }
+        }
+        if receipt.pin == "v0.0.6" { installed.version = "0.0.6" }
+        prior = .Some(receipt)
+    } else {
+        if removing { fail plan_problem(IMAGE_RECEIPT, "Manual installations have no owned files to remove") }
+        // The last pre-receipt release can be upgraded explicitly. Never
+        // infer ownership of a manually installed current package.
+        installed.version = "0.0.6"
+    }
+    if !installed_extension(installed, manifest, lock)? {
+        fail plan_problem("package.blood", "Install Image first with vamp add image")
+    }
+    let commit = if installed.version == "0.0.6" { "19a281178be95ea69a4130f81c6987ab7c44a0e2" }
+                 else { "32e47f9978097df45434ccab5a16849ffda48d57" }
+    if !lock.contains("ref: \"refs/tags/${extension_pin(installed)}\"\n      commit: \"$commit\"") {
+        fail plan_problem("package.lock", "Image must resolve to its reviewed commit")
+    }
+    let plan = Plan {}
+    let starters = files.clone()
+    for i in 0..files.len() {
+        let file = files[i]
+        let current = original(state, file.path)?
+        if removing {
+            if current is .Some(text) {
+                if text != file.content {
+                    let dest = ".vamp/retained/image/${file.path}"
+                    if original(state, dest)? is .Some { fail plan_problem(dest, "Move the previous retained copy before removing Image") }
+                    image_edit(state, dest, .Some(text.clone()), "retain edited starter outside the build", mut plan)?
+                }
+                image_edit(state, file.path, .None, "remove Image starter from the build", mut plan)?
+            }
+        } else {
+            if current is .Some(text) && text != file.content {
+                // Preserve edits in place, also on every subsequent upgrade.
+                if prior is .None { fail plan_problem(file.path, "Review the untracked starter before upgrading") }
+                continue
+            }
+            image_edit(state, file.path, .Some(file.content.clone()), "restore reviewed Image starter", mut plan)?
+        }
+    }
+    if removing { image_edit(state, IMAGE_RECEIPT, .None, "retire Image receipt", mut plan)? }
+    else { record_image(state, item, starters, mut plan)? }
+    if removing || installed.version != item.version {
+        for path in ["package.blood", "package.lock"] {
+            let before = original(state, path)?
+            plan.edits.push(.{ change: .{ path: path.clone(), operation: "update",
+                reason: if removing { "remove vamp_image" } else { "upgrade vamp_image to ${extension_pin(item)}" } },
+                before: before.clone(), after: before })
+        }
+    }
+    Prepared { state, plan, receipt: "" }
+}
+
+priv fn change_extension(command: str, options: ExtensionOptions) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
+    if options.name != "image" {
+        return plan_reply(command, Plan { errors: [plan_problem("package.blood", "Only Image has a reviewed upgrade and removal plan")] })
+    }
+    try {
+        let app = compatible_project(std.sys.Fs.resolve(".")?)?
+        let item = find_extension("image") ?? fail plan_problem("package.blood", "Missing Image entry")
+        let removing = command == "extension remove"
+        let work = image_change(app, item, removing)?
+        if !work.plan.edits.is_empty() {
+            stage_add(app, item, mut work, options.offline || options.dry_run, removing)?
+            if !options.dry_run { apply_plan(app.root, work)? }
+        }
+        let reply = plan_reply(command, work.plan)
+        let mode = if options.dry_run { "Preview" } else { "Checked" }
+        reply.body.data.summary = "$mode  $command image"
+        if !removing {
+            reply.body.data.summary.push("\nReview setup separately with vamp add image --setup")
+            reply.body.next = ["vamp add image --setup"]
+            reply.body.data.setup = .Some(.{ status: if options.dry_run { "preview" } else { "skipped" },
+                summary: "Review setup.blood before running it." })
+        }
+        reply
+    } catch {
+        std.sys.IoError { .. } => plan_reply(command, Plan { errors: [plan_problem(".", "Check workspace and staging access")] }),
+        issue => plan_reply(command, Plan { errors: [issue] }),
+    }
+}

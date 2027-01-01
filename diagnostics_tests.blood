@@ -4,6 +4,23 @@ priv fn diagnostics_app() -> Project {
     Project { root: "/repo/journal", workspace: "/repo", member: "journal", name: "journal", entry: "journal.main", pin: "0.0.24" }
 }
 
+test "timeouts retain test names and typed limits without disclosing child output or replay text" {
+    let child = ChildReport { status: 1, stdout: r#"{"ok":false,"picked":2,"passed":1,"choices":[{"name":"journal.slow page","limit_ms":50,"observation":{"stop":"Timeout","detail":"private detail","stdout":"private text","rerun":"private command"}}]}"# }
+    let result = adapt_report(diagnostics_app(), "test", child)
+    assert !result.body.ok && result.body.data.failed == .Some(1)
+    let issue = result.body.errors[0]
+    assert issue.code == "VAMP_TEST_TIMEOUT" && issue.test_name == "journal.slow page"
+    assert issue.message.contains("50 ms") && issue.message.contains("journal.slow page")
+    assert result.body.next == ["vamp test --failed"]
+    assert !render(result).contains("private")
+    result.json = true
+    assert !render(result).contains("private")
+    let no_limit = r#"{"ok":false,"picked":1,"choices":[{"name":"journal.other","observation":{"stop":"Timeout"}}]}"#
+    let other = adapt_report(diagnostics_app(), "test", ChildReport { status: 1, stdout: no_limit })
+    assert other.body.errors[0].code == "VAMP_TEST_TIMEOUT"
+    assert !other.body.errors[0].message.contains("0 ms")
+}
+
 test "a request mismatch points to the originating test and leaves private text out" {
     provide { std.sys.SystemFs } {
         let output = std.sys.Fs.read_text("test/fixtures/diagnostics/hidden.json")?

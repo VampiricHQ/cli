@@ -1,0 +1,72 @@
+namespace vamp_test
+
+@timeout(ms: 900_000)
+test "plain new previews exact independent projects with frozen setup, tests and runnable entries" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let work = temp.join("new project")?
+        std.sys.Fs.create_dir(work)?
+        for kind in ["bin", "lib", "workspace"] {
+            let name = "example_$kind"
+            let root = "$work/$name"
+            let dry = app_invoke(cli, work, ["--json", "new", name.clone(), "--blood", kind.clone(), "--dry-run"])?
+            std.r#test.assert_eq(dry.stdout, dry.status, .Code(0))
+            assert !std.sys.Fs.exists(root)? && !std.sys.Fs.exists("$work/.vamp-new-$name")?
+            let options = ["new", name.clone(), "--blood", kind.clone(), "--json"]
+            let applied = app_invoke(cli, work, options)?
+            std.r#test.assert_eq(applied.stdout, applied.status, .Code(0))
+            let actions = std.json.decode<CliResponse>(applied.stdout)?.data.get("changes")?
+            assert actions == std.json.decode<CliResponse>(dry.stdout)?.data.get("changes")?
+            assert !std.sys.Fs.exists("$root/.vamp")? && !std.sys.Fs.exists("$root/framework")?
+            let manifest = if kind == "workspace" { "$root/workspace.blood" } else { "$root/package.blood" }
+            let original = std.sys.Fs.read_text(manifest)?
+            let lock = std.sys.Fs.read_text("$root/package.lock")?
+            assert original.contains("toolchain:") && !lock.is_empty()
+            let setup = app_invoke(cli, root, ["setup", "--offline", "--json"])?
+            std.r#test.assert_eq(setup.stdout, setup.status, .Code(0))
+            let restored = std.json.decode<CliResponse>(setup.stdout)?.data.get("project_setup")?
+            assert restored.get("offline")? == .Bool(true) && restored.get("restored")? == .Bool(true)
+            assert restored.get("dependencies")?.as_u64() == .Some(0)
+            for command in ["check", "test", "ci"] {
+                let result = app_invoke(cli, root, [command.clone(), "--json"])?
+                std.r#test.assert_eq(result.stdout, result.status, .Code(0))
+                let report = std.json.decode<CliResponse>(result.stdout)?
+                assert report.ok
+                if command == "ci" {
+                    let ci = report.data.get("ci")?
+                    assert ci.get("blood")? == restored.get("pin")?
+                    assert ci.get("passed")?.as_u64() == .Some(if kind == "workspace" { 2 } else { 1 })
+                }
+            }
+            if kind != "lib" {
+                let directory = if kind == "workspace" { "$root/app" } else { root.clone() }
+                assert std.sys.Fs.read_text("$directory/.gitignore")?.contains("/tmp/bin/")
+                let run = app_invoke(cli, directory, ["run", "--json"])?
+                std.r#test.assert_eq(run.stdout, run.status, .Code(0))
+                assert std.json.decode<CliResponse>(run.stdout)?.data.get("run")?.get("stdout")? == .Str("hello from $name\n")
+                if kind == "workspace" {
+                    assert std.sys.Fs.read_text("$root/app/main.blood")?.contains("${name}_lib.greet()")
+                    let one = app_invoke(cli, directory, ["test", "--member", "${name}_lib", "--json"])?
+                    std.r#test.assert_eq(one.stdout, one.status, .Code(0))
+                    let report = std.json.decode<CliResponse>(one.stdout)?
+                    assert report.data.get("count")?.as_u64() == .Some(1)
+                    assert std.json.encode(report.data.get("workspace")?.get("selected")?) == "[\"${name}_lib\"]"
+                    let build = app_invoke(cli, directory, ["build", "--workspace", "--json"])?
+                    std.r#test.assert_eq(build.stdout, build.status, .Code(0))
+                    let outputs = std.json.decode<CliResponse>(build.stdout)?.data.get("files")?
+                    assert std.json.encode(outputs) == "[\"app/tmp/bin/$name\"]"
+                    assert std.sys.Fs.exists("$root/app/tmp/bin/$name")?
+                    let dependency = app_invoke(cli, root, ["pkg", "why", "${name}_lib", "--json"])?
+                    std.r#test.assert_eq(dependency.stdout, dependency.status, .Code(0))
+                    let paths = std.json.decode<CliResponse>(dependency.stdout)?.data.get("pkg_review")?.get("chains")?
+                    assert std.json.encode(paths).contains("[\"$name\",\"${name}_lib\"]")
+                }
+            }
+            assert app_invoke(cli, work, options)?.status != .Code(0)
+            assert std.sys.Fs.read_text(manifest)? == original && std.sys.Fs.read_text("$root/package.lock")? == lock
+        }
+    }
+}

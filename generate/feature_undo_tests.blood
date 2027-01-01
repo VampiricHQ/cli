@@ -1,0 +1,85 @@
+namespace vamp
+
+test "feature undo uses the recorded recipe after the project changes or removes it" {
+    provide { std.sys.MemFs } {
+        feature_root()?
+        assert comment_feature(false).body.ok
+        let path = "/project/config/features/notify.json"
+        let request = DestroyRequest { kind: "feature", record: "Comment" }
+        let next = r#"{"version":1,"generators":["resource"]}"#
+        std.sys.write_text(path, next)?
+        assert !comment_feature(false).body.ok
+        let before = registered_batch("/project", "blog", request)?
+        assert (try inverse_batch("/project", before)) is .Ok(_)
+        assert std.sys.Fs.read_text(path)? == next
+        std.sys.Fs.remove(path)?
+        let saved = registered_batch("/project", "blog", request)?
+        let file = "/project/app/jobs/notify_comment.blood"
+        let original_job = std.sys.Fs.read_text(file)?
+        std.sys.write_text(file, "$original_job// local changes\n")?
+        assert (try inverse_batch("/project", saved)) is .Err(_)
+        assert std.sys.Fs.read_text(file)?.contains("local changes")
+        std.sys.write_text(file, original_job)?
+        apply_plan("/project", inverse_batch("/project", saved)?)?
+        assert !std.sys.Fs.exists(file)? && !std.sys.Fs.exists(path)?
+        assert std.sys.Fs.list("/project/.vamp/generators")?.is_empty()
+    }
+}
+
+test "an older feature suggests a forward migration after the latest registered version" {
+    provide { std.sys.MemFs } {
+        feature_root()?
+        assert comment_feature(false).body.ok
+        assert generate_component("resource", "Post", false).body.ok
+        let batch = registered_batch("/project", "blog", .{ kind: "feature", record: "Comment" })?
+        let .Err(problem) = try inverse_batch("/project", batch) else { fail std.NotFound {} }
+        assert problem.message.contains("004_retire_comments.blood")
+        assert std.sys.Fs.list("/project/database/changes")?.len() == 3
+    }
+}
+
+test "feature model names cannot shadow the queue tables" {
+    provide { std.sys.MemFs } {
+        feature_root()?
+        for table in ["vamp_jobs", "vamp_job_effects"] {
+            let failed = execute_generation("/project", generators(), .{ name: "generate feature",
+                args: ["notify", "Comment", "body:str", "--plural", table.clone()], dry_run: false })
+            assert !failed.body.ok && failed.body.errors[0].message.contains("queue schema")
+        }
+        assert !std.sys.Fs.exists("/project/.vamp")? && !std.sys.Fs.exists("/project/database/changes")?
+    }
+}
+
+priv fn undo_extension(request: DestroyRequest) needs { std.sys.Fs, std.r#test.Asserts } {
+    try {
+        let batch = registered_batch("/project", "blog", request)?
+        apply_plan("/project", inverse_batch("/project", batch)?)?
+    } catch {
+        Diagnostic { message, path, .. } => std.r#test.fail_msg("Undo ${request.kind} at ${path ?? "."} failed. $message")
+    }
+}
+
+test "a feature scaffold supports a stream and editor behavior and blocks undo until both are removed" {
+    provide { std.sys.MemFs } {
+        feature_root()?
+        for item in bundled_app("blog") {
+            if item.path == BEHAVIOR_CONFIG { std.sys.write_text("/project/${item.path}", item.content)? }
+        }
+        let path = "/project/config/routes.blood"
+        let routes = "${std.sys.Fs.read_text(path)?}\n    // vamp:begin streams\n    // vamp:end streams\n"
+        std.sys.write_text(path, routes)?
+        assert comment_feature(false).body.ok
+        let parent = registered_batch("/project", "blog", .{ kind: "feature", record: "Comment" })?
+        assert plan_behavior("CommentHint", "Comment", false).body.ok
+        assert (try inverse_batch("/project", parent)) is .Err(_)
+        assert plan_stream("Comment", false).body.ok
+        undo_extension(.{ kind: "behavior", record: "CommentHint" })
+        assert (try inverse_batch("/project", parent)) is .Err(_)
+        undo_extension(.{ kind: "stream", record: "Comment" })
+        undo_extension(.{ kind: "feature", record: "Comment" })
+        assert std.sys.Fs.read_text(path)? == routes
+        std.sys.write_text("/project/config/features/notify.json", r#"{"version":1,"generators":["resource"]}"#)?
+        assert comment_feature(false).body.ok
+        assert !plan_behavior("CommentHint", "Comment", true).body.ok && !plan_stream("Comment", true).body.ok
+    }
+}

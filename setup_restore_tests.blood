@@ -1,0 +1,185 @@
+namespace vamp
+
+priv fn restore_fixture() -> SetupPlan
+    needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl } fails { Diagnostic, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/tmp")?
+    std.sys.Env.Test.set("TMPDIR", "/tmp")
+    std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.28")
+    std.sys.Env.Test.set("PRIVATE_TOKEN", "secret")
+    std.sys.Fs.make_dir_all("/repo/apps/cli")?
+    std.sys.Fs.make_dir_all("/repo/lib")?
+    std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"lib\", \"apps/*\"], toolchain: \"0.0.24\" }")?
+    std.sys.write_text("/repo/apps/cli/package.blood", "Package { name: \"cli\", entry: \"cli.main\" }")?
+    std.sys.write_text("/repo/apps/cli/main.blood", "private project source")?
+    std.sys.write_text("/repo/lib/package.blood", "Package { name: \"lib\" }")?
+    std.sys.write_text("/repo/package.lock", "Lock { deps: [LockedDep { name: \"html\" }] }")?
+    let plan = setup_plan("/repo/apps/cli", false)?
+    plan.launcher = true
+    plan.compiler = plan.pin.clone()
+    plan
+}
+
+priv layer ToolRunner.Restore(mode: str): ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let invalid = Diagnostic { code: "UNEXPECTED_SETUP_COMMAND", message: "Unexpected setup child." }
+        let env = cmd.env ?? []
+        let dir = cmd.cwd
+        if cmd.program != "blood" || !dir.starts_with("/tmp/") || !env.contains("BLOOD_TOOLCHAIN_AUTO=0") ||
+            env.contains("PRIVATE_TOKEN=secret") || env.contains("BLOOD_TOOLCHAIN=0.0.28") ||
+            (std.sys.Fs.exists("$dir/apps/cli/main.blood") ?? true) { fail invalid }
+        for path in ["workspace.blood", "lib/package.blood", "apps/cli/package.blood", "package.lock"] {
+            if (std.sys.Fs.read_text("$dir/$path") ?? fail invalid) != (std.sys.Fs.read_text("/repo/$path") ?? fail invalid) {
+                fail invalid
+            }
+        }
+        if cmd.args == ["--json", "toolchain", "list"] {
+            let table = if mode == "absent" { "* 0.0.28 (default)\n" } else { BLOOD_TABLE.clone() }
+            return ChildReport { status: 0, stdout: std.json.encode(BloodToolOutput { ok: true, output: table }) }
+        }
+        if !env.contains("BLOOD_TOOLCHAIN=0.0.24") { fail invalid }
+        if cmd.args == ["--json", "--version"] {
+            let version = if mode == "wrong" { "0.0.28" } else { "0.0.24" }
+            return ChildReport { status: 0, stdout: std.json.encode(Version { version }) }
+        }
+        let ready = std.sys.Fs.exists("/fetched") ?? fail invalid
+        if cmd.args == ["--json", "pkg", "fetch", "--offline", "--frozen"] {
+            if mode == "changed" {
+                std.sys.write_text("/repo/lib/package.blood", "Package { name: \"renamed\" }") ?? fail invalid
+                return ChildReport { status: 0, stdout: "{\"command\":\"fetch\",\"ok\":true,\"frozen\":true,\"count\":1}" }
+            }
+            if mode == "broken" {
+                return ChildReport { status: 1, stdout: "{\"command\":\"fetch\",\"ok\":false,\"frozen\":true,\"error\":\"secret\"}" }
+            }
+            if ready || mode == "ready" {
+                return ChildReport { status: 0, stdout: "{\"command\":\"fetch\",\"ok\":true,\"frozen\":true,\"count\":1}" }
+            }
+            return ChildReport { status: 1, stdout: "{\"command\":\"fetch\",\"ok\":false,\"frozen\":true,\"error\":\"missing receipt; run blood pkg fetch\"}" }
+        }
+        if cmd.args != ["--json", "pkg", "fetch"] || ready || mode == "offline" { fail invalid }
+        if mode == "rewrite" { std.sys.write_text("$dir/package.lock", "changed") ?? fail invalid }
+        std.sys.write_text("/fetched", "yes") ?? fail invalid
+        ChildReport { status: 0, stdout: "{\"command\":\"fetch\",\"ok\":true,\"frozen\":false,\"count\":1}" }
+    }
+}
+
+priv fn restore_refusal(plan: SetupPlan, offline: bool) -> str needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try {
+        let _ = setup_restore(plan, offline)?
+        ""
+    } catch {
+        std.sys.IoError { .. } => "io",
+        issue => issue.code.clone(),
+    }
+}
+
+test "setup copies workspace manifests only, rechecks fetch and does no work on repeat" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.Restore("fetch") } {
+        let plan = restore_fixture()?
+        assert setup_reply(plan).body.next == ["vamp setup"]
+        let preview = plan.clone()
+        preview.offline = true
+        assert setup_reply(preview).body.next == ["vamp setup --offline"]
+        preview.launcher = false
+        assert setup_reply(preview).body.next.is_empty()
+        let done = setup_restore(plan, false)?
+        assert !done.dry_run && done.restored && done.downloads.is_empty()
+        assert done.actions == ["Fetched locked packages"] && done.compiler == "0.0.24"
+        assert !setup_summary(done).contains("Already up to date")
+        let repeated = setup_restore(plan, false)?
+        assert repeated.actions.is_empty() && setup_summary(repeated).contains("Already up to date")
+        repeated.missing_tools = ["clang"]
+        assert setup_reply(repeated).body.next == ["vamp doctor"]
+        repeated.missing_tools = []
+        assert setup_reply(repeated).body.next == ["vamp check"]
+        assert setup_restore(plan, true)?.actions.is_empty()
+        assert std.sys.Fs.read_text("/repo/apps/cli/main.blood")? == "private project source"
+        assert std.sys.Fs.list("/tmp")?.is_empty()
+    }
+}
+
+test "setup rejects missing prerequisites, a missing cache and stale lock metadata before downloads" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.Restore("offline") } {
+        let plan = restore_fixture()?
+        let bad = plan.clone()
+        bad.launcher = false
+        assert restore_refusal(bad, false) == "VAMP_SETUP_LAUNCHER"
+        bad = plan.clone()
+        bad.pin = ""
+        assert restore_refusal(bad, false) == "VAMP_SETUP_PIN"
+        bad = plan.clone()
+        bad.lock_sha256 = ""
+        assert restore_refusal(bad, false) == "VAMP_SETUP_LOCK"
+        assert restore_refusal(plan, true) == "VAMP_SETUP_OFFLINE"
+        std.sys.Env.Test.set("BLOOD_OFFLINE", "1")
+        assert restore_refusal(plan, false) == "VAMP_SETUP_OFFLINE"
+        std.sys.write_text("/repo/package.lock", "edited")?
+        assert restore_refusal(plan, false) == "VAMP_SETUP_LOCK"
+        assert !std.sys.Fs.exists("/fetched")?
+    }
+}
+
+test "setup refuses a rejected manifest, an unexpected version and a rewritten private lock" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let plan = restore_fixture()?
+        let before = std.sys.Fs.read_text(plan.lockfile)?
+        provide { ToolRunner.Restore("broken") } { assert restore_refusal(plan, false) == "VAMP_SETUP_LOCK" }
+        provide { ToolRunner.Restore("wrong") } { assert restore_refusal(plan, false) == "VAMP_BLOOD" }
+        provide { ToolRunner.Restore("rewrite") } { assert restore_refusal(plan, false) == "VAMP_SETUP_LOCK" }
+        assert std.sys.Fs.read_text(plan.lockfile)? == before
+        assert std.sys.Fs.list("/tmp")?.is_empty()
+    }
+}
+
+test "offline cache hints select the exact locked dependency and omit unknown report formats" {
+    let lock = "Lock { deps: [\n LockedDep {\n name: \"a\"\n }\n LockedDep {\n name: \"a.b\"\n }\n] }"
+    assert setup_missing_line("package.lock: a.b (blake3:123): missing", lock) == .Some(6)
+    assert setup_missing_line("package.lock: official dependency a is not cached (missing receipt)", lock) == .Some(3)
+    assert setup_missing_line("package.lock: aa (blake3:123): missing", lock) is .None
+    assert setup_missing_line("unknown format", lock) is .None
+}
+
+test "setup verifies managed compiler reuse and refuses an unavailable pin offline" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let plan = restore_fixture()?
+        plan.compiler = ""
+        provide { ToolRunner.Restore("absent") } { assert restore_refusal(plan, true) == "VAMP_BLOOD_MISSING" }
+        provide { ToolRunner.Restore("ready") } {
+            let reused = setup_restore(plan, true)?
+            assert reused.compiler == plan.pin && reused.restored && reused.actions.is_empty()
+        }
+    }
+}
+
+test "setup refuses a stale workspace before staging and after a successful fetch" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.Restore("changed") } {
+        let plan = restore_fixture()?
+        assert plan.manifest_sha256.len() == 64
+        assert setup_plan("/repo", false)?.manifest_sha256 == plan.manifest_sha256
+        assert restore_refusal(plan, true) == "VAMP_SETUP_CHANGED"
+        assert std.sys.Fs.read_text("/repo/lib/package.blood")? == "Package { name: \"renamed\" }"
+        let updated = setup_plan("/repo", false)?
+        assert updated.manifest_sha256 != plan.manifest_sha256 && updated.lock_sha256 == plan.lock_sha256
+        std.sys.Fs.make_dir_all("/repo/apps/new")?
+        std.sys.write_text("/repo/apps/new/package.blood", "Package { name: \"added\" }")?
+        updated.launcher = true
+        assert restore_refusal(updated, false) == "VAMP_SETUP_CHANGED"
+        std.sys.Fs.remove("/repo/lib/package.blood")?
+        assert restore_refusal(plan, true) == "VAMP_SETUP_MEMBER"
+        assert std.sys.Fs.list("/tmp")?.is_empty()
+    }
+}
+
+test "setup checks the selected package cache against the original checkout before staging" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.Restore("ready") } {
+        let plan = restore_fixture()?
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Fs.symlink("/repo/lib", "/alias")?
+        for path in ["/repo", "/repo/cache", "/alias", "relative", "/cache/../repo"] {
+            std.sys.Env.Test.set("BLOOD_PKG_CACHE", path)
+            assert restore_refusal(plan, false) == "VAMP_SETUP_CACHE"
+        }
+        std.sys.Env.Test.set("BLOOD_PKG_CACHE", "/repo-cache")
+        assert setup_restore(plan, true)?.restored
+        assert std.sys.Fs.list("/tmp")?.is_empty()
+    }
+}

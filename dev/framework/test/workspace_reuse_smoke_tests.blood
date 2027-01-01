@@ -1,0 +1,97 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct ReuseSmokeRecord {
+    member: str
+    output: str
+    decision: str
+    changed: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct ReuseSmokeData { reuse: Vec<ReuseSmokeRecord> }
+
+priv fn reuse_smoke_build(home: str, cli: str, preview: bool, decision: str) -> Vec<str>
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    // offline_blood supplies only the private toolchain and the system
+    // compiler paths. Keep all cache files outside the workspace as well.
+    let args: Vec<str> = ["XDG_CACHE_HOME=$home/cache", cli.clone(), "build", "--workspace", "--reuse", "--json"]
+    if preview { args.push("--dry-run") }
+    let out = offline_blood(home, "/usr/bin/env", "$home/work", args)?
+    let reply = std.json.decode<CliResponse>(out)?
+    assert reply.ok && reply.command == "build" && reply.errors.is_empty()
+    let data = std.json.decode<ReuseSmokeData>(std.json.encode(reply.data))?
+    assert data.reuse.len() == 1
+    let record = data.reuse[0]
+    assert record.member == "greet" && record.output == "greet/tmp/bin/greet"
+    std.r#test.assert_eq(out, record.decision, decision)
+    record.changed.clone()
+}
+
+@timeout(ms: 540000)
+test "workspace reuse previews without writing, restores exact bytes and rebuilds after a library edit" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
+        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.24") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let home = temp.path()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let tools = "$home/.blood/toolchains"
+        std.sys.Fs.make_dir_all(tools)?
+        let compiler = std.sys.Fs.resolve("$store/v0.0.24")?
+        let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", compiler, "$tools/v0.0.24"])?
+        std.sys.Fs.make_dir_all("$home/cache")?
+        let root = "$home/work"
+        std.sys.Fs.make_dir_all("$root/words")?
+        std.sys.Fs.make_dir_all("$root/greet")?
+        let workspace = "Workspace { members: [\"words\", \"greet\"], toolchain: \"0.0.24\" }\n"
+        let lock = "Lock {\n  deps: []\n}\n"
+        std.sys.write_text("$root/workspace.blood", workspace)?
+        std.sys.write_text("$root/package.lock", lock)?
+        std.sys.write_text("$root/words/package.blood", "Package { name: \"words\" }\n")?
+        let source = "namespace words\npub fn greeting() -> str { \"alpha\" }\n"
+        std.sys.write_text("$root/words/lib.blood", source)?
+        std.sys.write_text("$root/greet/package.blood", r#"Package {
+    name: "greet"
+    entry: "greet.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "words", caps: [] }]
+}
+"#)?
+        std.sys.write_text("$root/greet/main.blood", r#"namespace greet
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(words.greeting())?
+    0
+}
+"#)?
+        let binary = "$root/greet/tmp/bin/greet"
+        let before = std.sys.Fs.list(root)?
+        let _ = reuse_smoke_build(home, cli, true, "build")?
+        assert std.sys.Fs.list(root)? == before
+        assert std.sys.Fs.list("$root/greet")?.len() == 2 && std.sys.Fs.list("$root/words")?.len() == 2
+        assert !std.sys.Fs.exists(binary)?
+        let _ = reuse_smoke_build(home, cli, false, "build")?
+        let original = std.sys.Fs.read(binary)?
+        assert !original.is_empty() && offline_blood(home, binary, root, [])? == "alpha"
+        std.sys.Fs.remove(binary)?
+        let _ = reuse_smoke_build(home, cli, true, "restore")?
+        assert !std.sys.Fs.exists(binary)?
+        let _ = reuse_smoke_build(home, cli, false, "restore")?
+        assert std.sys.Fs.read(binary)? == original
+        assert offline_blood(home, binary, root, [])? == "alpha"
+
+        // Same length, same file and no edits to the executable package.
+        let updated = source.replace("alpha", "omega")
+        std.sys.write_text("$root/words/lib.blood", updated)?
+        let changed = reuse_smoke_build(home, cli, true, "build")?
+        assert changed.contains("words/lib.blood") && std.sys.Fs.read(binary)? == original
+        let rebuilt = reuse_smoke_build(home, cli, false, "build")?
+        assert rebuilt.contains("words/lib.blood") && std.sys.Fs.read(binary)? != original
+        assert offline_blood(home, binary, root, [])? == "omega"
+        assert std.sys.Fs.read_text("$root/words/lib.blood")? == updated
+        assert std.sys.Fs.read_text("$root/workspace.blood")? == workspace
+        assert std.sys.Fs.read_text("$root/package.lock")? == lock
+    }
+}

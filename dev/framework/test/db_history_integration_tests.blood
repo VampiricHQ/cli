@@ -1,0 +1,188 @@
+namespace vamp_test
+
+priv fn history_example(example: str, root: str, args: Vec<str>, expected: str)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let cmd = std.sys.command(example)
+    cmd.cwd = root.clone()
+    cmd.env = .Some([])
+    cmd.args = args.clone()
+    cmd.timeout_ns = 10_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    assert result.status == .Code(0) && result.stdout.trim() == expected
+}
+
+priv fn history_fixture(binary: str, example: str, root: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let launch = std.sys.command(binary)
+    launch.env = .Some([])
+    launch.cwd = root.clone()
+    launch.args = ["--history", "trial.hcx", "archive folder", "receipts", "16777216", "0"]
+    let server = std.sys.spawn_io(launch, std.sys.SpawnOptions.piped())?
+    defer server.abort()
+    let endpoint = provider_endpoint(mut server)?
+    let port = endpoint.strip_prefix("hc://127.0.0.1:")?
+    history_example(example, root, ["--server", port.clone(), "init"], "likes=1 matches=0")?
+    let before = std.sys.Fs.read_text("$root/receipts/status.json")?
+    history_example(example, root, ["--server", port.clone(), "reply"], "likes=2 matches=1")?
+    move before
+}
+
+@timeout(ms: 120_000)
+test "history lists real publications, plans an exact nanosecond, and restores only into new directories" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let binary = std.sys.Env.var("VAMP_TEST_HC_HISTORY_SERVER")
+        let client = std.sys.Env.var("VAMP_TEST_HC_HISTORY_EXAMPLE")
+        if selected is .None || binary is .None || client is .None {
+            std.r#test.skip("Select the development history operator, loopback server and example client")
+        }
+        let helper = selected ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = std.sys.Fs.resolve(temp.path())?
+        let status = history_fixture(binary ?? fail std.NotFound {}, example, root)?
+        let receipt = std.json.Value.parse(status)?.get("receipt")?
+        let time = std.json.decode<i64>(std.json.encode(receipt.get("utc_ns")?))?
+        let sequence = receipt.get("sequence")?
+        let after = std.sys.Fs.read_text("$root/receipts/status.json")?
+        std.sys.write_text("$root/saved status.json", after)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", "HC_BACKUP_KEY_SAMPLE=fixture-private"])
+        cmd.timeout_ns = 15_000_000_000
+        let operator = std.sys.command(helper)
+        operator.cwd = root.clone()
+        operator.env = .Some([])
+        operator.timeout_ns = 15_000_000_000
+        operator.args = ["history", "list", "archive folder", "saved status.json"]
+        cmd.args = ["db", "history", "list", "archive folder", "saved status.json"]
+        let listed = std.sys.Process.run_status(cmd)?
+        assert listed.status == .Code(0) && listed.stderr.is_empty() && listed.stdout.contains("$time")
+        assert listed.stdout == std.sys.Process.run_status(operator)?.stdout
+        let instant = time + 1
+        operator.args = ["history", "plan", "archive folder", "saved status.json", "$instant"]
+        cmd.args = ["db", "history", "plan", "archive folder", "saved status.json", "$instant", "--json"]
+        let planned = std.sys.Process.run_status(cmd)?
+        assert planned.status == .Code(0) && planned.stderr.is_empty()
+        let result = std.json.decode<CliResponse>(planned.stdout)?.data.get("history")?
+        assert std.json.encode(result) == std.sys.Process.run_status(operator)?.stdout.trim()
+        assert std.json.encode(result.get("target_ns")?) == "$instant"
+        assert std.json.encode(result.get("selected_ns")?) == "$time" && result.get("sequence")? == sequence
+        cmd.args = ["db", "history", "plan", "archive folder", "saved status.json", "latest"]
+        operator.args = ["history", "plan", "archive folder", "saved status.json", "latest"]
+        let latest = std.sys.Process.run_status(cmd)?
+        assert latest.status == .Code(0) && latest.stdout == std.sys.Process.run_status(operator)?.stdout
+        for (target, copy, expected) in [("$instant", "before reply", "likes=1 matches=0"),
+            ("latest", "after reply", "likes=2 matches=1")] {
+            cmd.args = ["db", "history", "restore", "archive folder", "saved status.json", target.clone(), copy.clone()]
+            let restored = std.sys.Process.run_status(cmd)?
+            assert restored.status == .Code(0) && restored.stderr.is_empty()
+            assert std.json.Value.parse(restored.stdout)?.get("journal_sha256")? is .Str(_)
+            history_example(example, root, ["$copy/database.hcx", "read"], expected)?
+            let existing = std.sys.Process.run_status(cmd)?
+            assert existing.status == .Code(2) && existing.stdout.is_empty() && existing.stderr.contains("VAMP_HISTORY_USAGE")
+            history_example(example, root, ["$copy/database.hcx", "read"], expected)?
+        }
+        assert std.sys.Fs.read_text("$root/saved status.json")? == after
+        cmd.args = ["db", "history", "list", "archive folder", "fixture-private.json", "--json"]
+        let failed = std.sys.Process.run_status(cmd)?
+        assert failed.status == .Code(1) && failed.stderr.is_empty() && !failed.stdout.contains("fixture-private")
+        assert std.json.decode<CliResponse>(failed.stdout)?.errors[0].get("code")? == .Str("VAMP_HISTORY_FAILED")
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$cli"])
+        let wrong = std.sys.Process.run_status(cmd)?
+        assert wrong.status == .Code(1) && !wrong.stdout.contains("fixture-private")
+        assert std.json.decode<CliResponse>(wrong.stdout)?.errors[0].get("code")? == .Str("VAMP_HISTORY_INCOMPATIBLE")
+    }
+}
+
+priv fn sealed_call(base: std.sys.Command, args: [str], status: u8 = 0) -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let cmd = base.clone()
+    cmd.args = ["db", "history", "--json"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("history ${args[0]}", result.status, .Code(status))
+    assert result.stderr.is_empty() && result.stdout.lines().len() == 1
+    assert !result.stdout.contains("fixture-private")
+    let reply = std.json.decode<CliResponse>(result.stdout)?
+    assert reply.v == 1 && reply.ok == (status == 0)
+    if status == 0 { reply.data.get("history")? } else { reply.errors[0].clone() }
+}
+
+@timeout(ms: 180_000)
+test "sealed history recovers a relocated window without the source and refuses stale keys and unsafe paths" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let binary = std.sys.Env.var("VAMP_TEST_HC_HISTORY_SERVER")
+        let client = std.sys.Env.var("VAMP_TEST_HC_HISTORY_EXAMPLE")
+        if selected is .None || binary is .None || client is .None {
+            std.r#test.skip("Select the development history operator, loopback server and example client")
+        }
+        let helper = selected ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        std.sys.Fs.create_dir_mode("$root/source", 448)?
+        let before = history_fixture(binary ?? fail std.NotFound {}, example, "$root/source")?
+        let receipt = std.json.Value.parse(before)?.get("receipt")?
+        let time = std.json.decode<i64>(std.json.encode(receipt.get("utc_ns")?))?
+        let instant = time + 1
+        let final_status = std.sys.Fs.read_text("$root/source/receipts/status.json")?
+        for dir in ["state", "fixture-private-vault", "new state", "fixture-private-copy"] {
+            std.sys.Fs.create_dir_mode("$root/$dir", 448)?
+        }
+        std.sys.Fs.write("$root/fixture-private-key", std.sys.Random.bytes(32)?)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 30_000_000_000
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", "HC_BACKUP_DEST_OFFSITE=$root/fixture-private-vault",
+            "HC_BACKUP_KEY_BACKUP_KEY=$root/fixture-private-key", "UNRELATED_TOKEN=fixture-private"])
+        let archive = "source/archive folder"
+        let status = "source/receipts/status.json"
+        let blocked = sealed_call(cmd, ["seal", archive.clone(), status.clone(), "fixture-private-vault", "offsite", "backup-key"], 2)?
+        assert blocked.get("code")? == .Str("VAMP_HISTORY_USAGE") && std.sys.Fs.list("$root/fixture-private-vault")?.is_empty()
+        let sealed = sealed_call(cmd, ["seal", archive, status, "state", "offsite", "backup-key"])?
+        let id = sealed.get("id")?.as_str() ?? fail std.NotFound {}
+        let raw = std.sys.Fs.read_text("$root/state/hc-history-$id.json")?
+        assert raw == "${std.json.encode(sealed)}\n" && std.json.encode(sealed.get("status")?) == final_status.trim()
+        assert std.json.encode(sealed.get("checks")?).contains("sql_reopen")
+
+        // Only the independently trusted receipt, ciphertext and key survive relocation.
+        std.sys.Fs.rename("$root/state/hc-history-$id.json", "$root/new state/hc-history-$id.json")?
+        std.sys.Fs.rename("$root/fixture-private-vault/hc-history-$id.hcb", "$root/fixture-private-copy/hc-history-$id.hcb")?
+        std.sys.Fs.rename("$root/fixture-private-key", "$root/fixture-private-original")?
+        std.sys.Fs.remove_tree("$root/source")?
+        std.sys.Fs.write("$root/fixture-private-stale", std.sys.Random.bytes(32)?)?
+        let inspect = ["inspect", "new state", id.clone()]
+        let recover = ["recover", "new state", id.clone(), "$instant", "restored"]
+        let vault = "HC_BACKUP_DEST_OFFSITE=$root/fixture-private-copy"
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", vault.clone(), "HC_BACKUP_KEY_BACKUP_KEY=$root/fixture-private-stale"])
+        assert sealed_call(cmd, recover, 1)?.get("code")? == .Str("VAMP_HISTORY_FAILED")
+        assert !std.sys.Fs.exists("$root/restored")?
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", vault.clone()])
+        assert sealed_call(cmd, inspect, 1)?.get("code")? == .Str("VAMP_HISTORY_FAILED")
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", vault, "HC_BACKUP_KEY_BACKUP_KEY=$root/fixture-private-original"])
+        let verified = sealed_call(cmd, inspect)?
+        assert std.json.encode(verified.get("choices")?).contains("$time")
+        for path in ["new state/blocked", "fixture-private-copy/blocked"] {
+            let denied = sealed_call(cmd, ["recover", "new state", id.clone(), "latest", path.clone()], 2)?
+            assert denied.get("code")? == .Str("VAMP_HISTORY_USAGE") && !std.sys.Fs.exists("$root/$path")?
+        }
+        let earlier = sealed_call(cmd, recover)?
+        assert earlier.get("sequence")? == receipt.get("sequence")?
+        assert sealed_call(cmd, recover, 2)?.get("code")? == .Str("VAMP_HISTORY_USAGE")
+        history_example(example, root, ["restored/database.hcx", "read"], "likes=1 matches=0")?
+        let _ = sealed_call(cmd, ["recover", "new state", id.clone(), "latest", "last reply"])?
+        history_example(example, root, ["last reply/database.hcx", "read"], "likes=2 matches=1")?
+        std.sys.write_text("$root/new state/hc-history-$id.json", raw.replace(id, "fixture-private"))?
+        assert sealed_call(cmd, inspect, 1)?.get("code")? == .Str("VAMP_HISTORY_FAILED")
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$cli", "HC_BACKUP_KEY_BACKUP_KEY=fixture-private"])
+        assert sealed_call(cmd, inspect, 1)?.get("code")? == .Str("VAMP_HISTORY_INCOMPATIBLE")
+    }
+}

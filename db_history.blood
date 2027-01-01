@@ -1,0 +1,251 @@
+namespace vamp
+
+priv fn db_history_commands() -> Vec<Command> {
+    let commands = Vec.new<Command>()
+    let examples = Vec.new<str>()
+    for (verb, fields, sample, description) in [
+        ("list", "ARCHIVE STATUS_JSON", "history saved-status.json",
+            "List verified recovery times, journal sequences and any recorded coverage gap."),
+        ("plan", "ARCHIVE STATUS_JSON UTC_NS|latest", "history saved-status.json latest",
+            "Review the complete publication selected by a UTC nanosecond time or latest trusted receipt."),
+        ("restore", "ARCHIVE STATUS_JSON UTC_NS|latest NEW_DIRECTORY", "history saved-status.json latest recovered",
+            "Restore the selected journal publication to a new private directory."),
+        ("seal", "ARCHIVE STATUS_JSON STATE DESTINATION_ALIAS KEY_ALIAS", "history saved-status.json state offsite backup-key",
+            "Encrypt the recorded recovery window and rehearse recovery before issuing a trusted receipt."),
+        ("inspect", "STATE ID", "state ID",
+            "Verify an encrypted recovery window and list its recorded UTC nanoseconds."),
+        ("locate", "FIRST_STATE FIRST_ID SECOND_STATE SECOND_ID UTC_NS|latest", "first ID1 second ID2 latest",
+            "Check two encrypted windows across a recorder rotation and choose the copy for a recovery time."),
+        ("retention", "FIRST_STATE FIRST_ID SECOND_STATE SECOND_ID FROM_UTC_NS|latest", "first ID1 second ID2 latest",
+            "Verify two rotated windows and report whether retaining coverage from a time needs both copies."),
+        ("recover", "STATE ID UTC_NS|latest NEW_DIRECTORY", "state ID latest recovered",
+            "Recover one publication from an encrypted window into a new private directory."),
+    ] {
+        let name = "db history $verb"
+        let example = "vamp $name $sample"
+        examples.push(example.clone())
+        commands.push(Command { handler: .DbHistory, info: CommandInfo {
+            path: name.clone(), usage: "vamp $name $fields", arguments: fields.split(" "),
+            description: description.clone(), examples: [example], mutating: verb == "restore" || verb == "seal" || verb == "recover",
+        } })
+    }
+    commands.push(Command { handler: .DbHistory, info: CommandInfo {
+        path: "db history", usage: "vamp db history COMMAND", arguments: ["COMMAND"], examples,
+        description: "Review, seal or recover experimental journal history with a trusted receipt and VAMP_HC_MAINTAIN.",
+    } })
+    commands
+}
+
+// Only alias names belong on the command line. The operator resolves the
+// corresponding destination and key file in its restricted environment.
+priv fn history_alias(name: str) -> bool {
+    if name.is_empty() || name.len() > 48 || !std.text.is_ascii_lower(name.byte(0)) { return false }
+    for i in 1..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '-' { return false }
+    }
+    true
+}
+
+priv fn parse_db_history(info: CommandInfo, args: Vec<str>) -> Action {
+    let verb = info.path.strip_prefix("db history ") ?? ""
+    let pair = verb == "locate" || verb == "retention"
+    let valid = info.path != "db history" && args.len() == info.arguments.len()
+    if valid && verb == "seal" { valid = history_alias(args[3]) && history_alias(args[4]) }
+    if valid && (verb == "inspect" || verb == "recover" || pair) {
+        valid = args[1].len() == 32 && std.enc.is_lower_hex(args[1])
+    }
+    if valid && pair { valid = args[3].len() == 32 && std.enc.is_lower_hex(args[3]) }
+    if valid && (verb == "plan" || verb == "restore" || verb == "recover" || pair) {
+        let value = if pair { args[4] } else { args[2] }
+        if value != "latest" {
+            let ns = std.num.parse_i64(value) ?? -1i64
+            valid = ns >= 0 && "$ns" == value
+        }
+    }
+    if !valid || args.any(|arg: str| arg.trim().is_empty() || arg.starts_with("-")) {
+        let usage = info.usage
+        let name = info.path
+        return .Print(usage_error(name, code: "VAMP_HISTORY_ARGUMENTS", message: "Use $usage.", next: "vamp help $name"))
+    }
+    let argv: Vec<str> = ["history", verb]
+    for arg in args { argv.push(arg.clone()) }
+    .DbHistory(info.path.clone(), argv)
+}
+
+// Never send archive or receipt paths before this independent probe.
+priv fn history_probe(verb: str) -> (str, str, bool) {
+    match verb {
+        "retention" => ("--retention-version", "history_retention=1", true),
+        "locate" => ("--locate-version", "history_locate=1", true),
+        "seal" | "inspect" | "recover" => ("--sealed-version", "history_sealed=1", true),
+        _ => ("--version", "history=1", false),
+    }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HistoryWindow {
+    database: str
+    lineage: str
+    journal: u64
+    oldest_ns: i64
+    newest_ns: i64
+    target_ns: i64
+    selected_ns: i64
+    sequence: u64
+    journal_bytes: u64
+    segments: u64
+}
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct HistoryChoice { utc_ns: i64, sequence: u64, journal_bytes: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HistoryList { gap: str, archive_bytes: u64, window: HistoryWindow, choices: Vec<HistoryChoice> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HistoryLocation { source: str, id: str, boundary_ns: i64, originals: bool, plan: HistoryWindow }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HistoryRetention {
+    first_id: str
+    second_id: str
+    oldest_ns: i64
+    from_ns: i64
+    boundary_ns: i64
+    through_ns: i64
+    requires_first: bool
+    first_bytes: u64
+    second_bytes: u64
+    bytes_outside_window: u64
+    originals: bool
+    shared_versions: u64
+    shared_original_bytes: u64
+    additional_original_bytes: u64
+}
+
+priv fn retention_result(args: [str], text: str) -> bool {
+    let r = std.json.decode<HistoryRetention>(text) ?? return false
+    if args.len() != 7 || r.first_id != args[3] || r.second_id != args[5] ||
+        r.oldest_ns < 0 || r.oldest_ns > r.boundary_ns || r.boundary_ns > r.through_ns ||
+        r.from_ns < r.oldest_ns || r.from_ns > r.through_ns || r.first_bytes == 0 || r.second_bytes == 0 ||
+        r.requires_first != (r.from_ns < r.boundary_ns) { return false }
+    let outside = if r.requires_first { 0u64 } else { r.first_bytes }
+    if r.bytes_outside_window != outside || (r.shared_versions == 0) != (r.shared_original_bytes == 0) ||
+        (!r.originals && (r.shared_versions != 0 || r.additional_original_bytes != 0)) { return false }
+    if args[6] == "latest" { return r.from_ns == r.through_ns }
+    "${r.from_ns}" == args[6]
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HistoryRecovery {
+    format: u64
+    journal: u64
+    sequence: u64
+    journal_bytes: u64
+    checkpoint_bytes: u64
+    tables: u64
+    records: u64
+    indexes: u64
+    journal_sha256: str
+    checkpoint_sha256: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HistoryReceipt { sequence: u64, utc_ns: i64, digest: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HistoryStatus { database: str, lineage: str, receipt: HistoryReceipt, points: u64, bytes: u64, gap: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HistoryExport {
+    format: u64
+    id: str
+    destination: str
+    key_ref: str
+    digest: str
+    bytes: u64
+    status: HistoryStatus
+    checks: Vec<str>
+    @std.Json(omit_empty) object_digest: str = ""
+    @std.Json(omit_empty) object_bytes: Option<u64> = .None
+    @std.Json(omit_empty) object_count: Option<u64> = .None
+}
+
+// Require the expected document shape. The operator alone checks lineage,
+// interprets gaps, selects the publication and controls destination creation.
+priv fn history_result(args: [str], value: std.json.Value) -> bool {
+    let verb = args[1]
+    let text = std.json.encode(value)
+    if verb == "retention" { return retention_result(args, text) }
+    if verb == "locate" {
+        let found = std.json.decode<HistoryLocation>(text) ?? return false
+        let window = found.plan
+        if found.boundary_ns < 0 || window.oldest_ns < 0 || window.oldest_ns > window.selected_ns ||
+            window.selected_ns > window.target_ns || window.target_ns > window.newest_ns { return false }
+        if window.target_ns < found.boundary_ns {
+            if found.source != "first" || found.id != args[3] || window.newest_ns != found.boundary_ns { return false }
+        } else if found.source != "second" || found.id != args[5] || window.oldest_ns != found.boundary_ns { return false }
+        if args[6] == "latest" { return window.target_ns == window.newest_ns }
+        return "${window.target_ns}" == args[6]
+    }
+    if verb == "seal" {
+        let item = std.json.decode<HistoryExport>(text) ?? return false
+        return item.format == 1 && item.id.len() == 32 && std.enc.is_lower_hex(item.id) &&
+            item.destination == args[5] && item.key_ref == args[6] && item.checks.contains("sql_reopen") &&
+            item.digest.len() == 64 && std.enc.is_lower_hex(item.digest) && item.bytes > 0
+    }
+    if verb == "restore" || verb == "recover" {
+        let receipt = std.json.decode<HistoryRecovery>(text) ?? return false
+        return receipt.format == 1 && receipt.journal_sha256.len() == 64 && receipt.checkpoint_sha256.len() == 64 &&
+            std.enc.is_lower_hex(receipt.journal_sha256) && std.enc.is_lower_hex(receipt.checkpoint_sha256)
+    }
+    if verb == "list" || verb == "inspect" {
+        let list = std.json.decode<HistoryList>(text) ?? return false
+        return !list.choices.is_empty()
+    }
+    let target = args[4]
+    let plan = std.json.decode<HistoryWindow>(text) ?? return false
+    if target == "latest" { return plan.target_ns == plan.newest_ns }
+    let ns = plan.target_ns
+    "$ns" == target
+}
+
+priv fn run_db_history(name: str, args: Vec<str>) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let missing = Diagnostic { code: "VAMP_HISTORY_TOOL",
+        message: "Set VAMP_HC_MAINTAIN to the absolute path of a trusted hc_maintain executable." }
+    let program = hc_maintain_program() ?? return failure(name, missing)
+    let (probe, capability, sealed) = history_probe(args[1])
+    if !maintenance_version(program, ["history", probe], "hemocortex 0.0.1 $capability\n") {
+        return failure(name, Diagnostic { code: "VAMP_HISTORY_INCOMPATIBLE",
+            message: "Select a compatible hc_maintain build that reports $capability." })
+    }
+    let bad = Diagnostic { code: "VAMP_HISTORY_REPORT",
+        message: "No complete history result. Preserve the archive and check any restore directory before retrying." }
+    let cmd = if sealed { db_backup_process(program, args) } else { maintenance_invocation(program, args) }
+    // Do not kill an active restore on the short metadata probe deadline.
+    cmd.timeout_ns = 0
+    let result = std.sys.run_bytes(cmd, 4_194_304) ?? return failure(name, missing)
+    if result.spawn is .Some || result.truncated || result.timed_out { return failure(name, bad) }
+    let .Code(code) = result.status else { return failure(name, bad) }
+    if code == 2 {
+        return usage_error(name, code: "VAMP_HISTORY_USAGE",
+            message: "Check the trusted receipt, aliases, UTC range and destination paths.", next: "vamp help $name")
+    }
+    if code != 0 {
+        return failure(name, Diagnostic { code: "VAMP_HISTORY_FAILED",
+            message: "Check the trusted receipt, archive, key and permissions. Preserve any incomplete destination." })
+    }
+    let value = maintenance_document(result.stdout) ?? return failure(name, bad)
+    if !history_result(args, value) { return failure(name, bad) }
+    success(name, Data { history: .Some(value) })
+}

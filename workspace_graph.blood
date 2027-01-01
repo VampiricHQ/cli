@@ -1,0 +1,286 @@
+namespace vamp
+
+priv struct WorkspaceOptions {
+    member: Option<str> = .None
+    changed: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+priv struct WorkspaceMember {
+    path: str
+    name: str
+    entry: str
+    dependencies: Vec<str> = []
+    dependents: Vec<str> = []
+    reason: str = ""
+    skip_reason: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct WorkspaceReport {
+    v: u8 = 1
+    root: str
+    toolchain: str
+    members: Vec<WorkspaceMember> = []
+    selected: Vec<str> = []
+    complete: bool = true
+    fallback: str = ""
+}
+
+priv fn workspace_command() -> Command {
+    Command { handler: .Workspace, info: CommandInfo {
+        path: "workspace", usage: "vamp workspace [--member NAME | --changed BASE] [--json]",
+        description: "List local packages and select a member or changed packages together with their consumers.",
+        arguments: ["--member NAME", "--changed BASE"],
+        examples: ["vamp workspace --json", "vamp workspace --member renderer", "vamp workspace --changed HEAD"],
+    } }
+}
+
+priv fn parse_workspace(args: [str]) -> Action {
+    if args.is_empty() { return .Workspace(WorkspaceOptions {}) }
+    if args.len() == 2 {
+        if args[0] == "--member" && workspace_name(args[1]) {
+            return .Workspace(.{ member: .Some(args[1].clone()) })
+        }
+        if args[0] == "--changed" && valid_base(args[1]) {
+            return .Workspace(.{ changed: .Some(args[1].clone()) })
+        }
+    }
+    .Print(usage_error("workspace", code: "VAMP_WORKSPACE_OPTIONS",
+        message: "Choose one package with --member NAME or a Git revision with --changed BASE.",
+        next: "vamp help workspace"))
+}
+
+priv fn workspace_name(name: str) -> bool {
+    safe_token(name) && !name.starts_with("-") && !name.starts_with(".")
+}
+
+// Read only the outer name and source. A Git URL, revision or nested record
+// can look like a local dependency and must never be matched as one.
+priv fn workspace_dependency(text: str) -> Option<str> {
+    if !text.starts_with("Dep") || !text.ends_with("}") { return .None }
+    let i = 3u64
+    pin_space(text, mut i)
+    if !text.matches_at(i, "{") { return .None }
+    i += 1
+    let name = ""
+    let source = ""
+    pin_space(text, mut i)
+    while i < text.len() - 1 {
+        let start = i
+        while i < text.len() && word_part(text.byte(i)) { i += 1 }
+        if i == start { return .None }
+        let key = text[start..i]
+        pin_space(text, mut i)
+        if !text.matches_at(i, ":") { return .None }
+        i += 1
+        pin_space(text, mut i)
+        let from = i
+        if !pin_value_end(text, mut i) { return .None }
+        let value = text[from..i].trim_end()
+        if value.is_empty() { return .None }
+        if key == "name" {
+            if !name.is_empty() { return .None }
+            name = std.json.decode<str>(value) ?? return .None
+            if !workspace_name(name) { return .None }
+        } else if key == "source" {
+            if !source.is_empty() { return .None }
+            source = value.clone()
+        }
+        if text.byte(i) == ',' { i += 1 }
+        pin_space(text, mut i)
+    }
+    if i != text.len() - 1 || name.is_empty() { return .None }
+    if source.is_empty() || source == ".Workspace" { return .Some(name) }
+    if source == ".Blood" || (source.starts_with(".Git") && source[4..source.len()].trim().starts_with("{")) {
+        return .Some("")
+    }
+    .None
+}
+
+priv fn workspace_dependencies(text: str, mut names: Vec<str>) -> bool {
+    if !text.starts_with("[") || !text.ends_with("]") { return false }
+    let i = 1u64
+    pin_space(text, mut i)
+    while i < text.len() - 1 {
+        let from = i
+        if !pin_value_end(text, mut i) { return false }
+        let name = workspace_dependency(text[from..i].trim_end()) ?? return false
+        if !name.is_empty() && !names.contains(name) { names.push(name) }
+        if text.byte(i) == ',' { i += 1 }
+        pin_space(text, mut i)
+    }
+    i == text.len() - 1
+}
+
+priv fn workspace_inventory(start: str) -> WorkspaceReport needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let .Some(doc) = pin_target(start)? else {
+        fail Diagnostic { code: "VAMP_NO_PROJECT", message: "Run vamp workspace inside a Blood project." }
+    }
+    let root = std.path.parent(doc.path) ?? fail invalid_manifest(doc.path, "workspace root")
+    let scan = if doc.path.ends_with("/workspace.blood") { scan_workspace(doc, "", true)? }
+        else { WorkspaceScan { packages: [pin_manifest(doc.path, false, true)?] } }
+    let report = WorkspaceReport { root: root.clone(), toolchain: doc.version.clone(), complete: scan.complete }
+    for package in scan.packages {
+        if !workspace_name(package.package_name) || (!package.entry.is_empty() && !workspace_name(package.entry)) {
+            fail invalid_manifest(package.path, "package name and optional entry")
+        }
+        let dir = std.path.parent(package.path) ?? fail invalid_manifest(package.path, "package directory")
+        let member = WorkspaceMember { path: std.path.relative(root, dir), name: package.package_name.clone(), entry: package.entry.clone() }
+        for list in package.dependency_lists {
+            if !workspace_dependencies(list, mut member.dependencies) { report.complete = false }
+        }
+        member.dependencies.sort_by { a, b => a.cmp(b) }
+        report.members.push(member)
+    }
+    report.members.sort_by { a, b => a.path.cmp(b.path) }
+    let index = Map.new<str, u64>()
+    for i in 0..report.members.len() {
+        let name = report.members[i].name
+        if index.lookup(name) is .Some { fail invalid_manifest(doc.path, "unique package name") }
+        index.insert(name.clone(), i)
+    }
+    for i in 0..report.members.len() {
+        let name = report.members[i].name.clone()
+        let dependencies = report.members[i].dependencies.clone()
+        for dependency in dependencies {
+            if index.lookup(dependency) is .Some(j) {
+                report.members[j].dependents.push(name.clone())
+            } else { report.complete = false }
+        }
+    }
+    report
+}
+
+// Include staged edits, local edits, deleted files and untracked inputs. The
+// web test selector filters non-source files, which may affect other packages.
+priv fn workspace_changes(root: str, base: str, members: [WorkspaceMember]) -> Vec<str> needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let project = Project { root: root.clone(), workspace: root.clone(), name: "", entry: "", pin: "", member: "." }
+    let oid = git_paths(project, ["rev-parse", "--verify", "--end-of-options", "${base}^{commit}"])?.trim()
+    if !valid_base(oid) { fail Diagnostic { code: "VAMP_DIFF", message: "Invalid Git revision." } }
+    let edits = git_paths(project, ["diff", "--relative", "--no-ext-diff", "--no-textconv", "--no-renames",
+        "--name-only", "-z", oid.clone(), "--", "."])?
+    let extra = git_paths(project, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."])?
+    // A workspace may predate Vamp's generated .gitignore. Avoid selecting
+    // a member forever just because we wrote its binary on a previous run.
+    // Never suppress a tracked change or ignore the entire output directory.
+    let outputs: std.Set<str> = std.Set.new()
+    for item in members {
+        if item.entry.is_empty() { continue }
+        let path = std.path.normalize(std.path.join(item.path, "tmp/bin/${item.name}"))
+        let _ = outputs.insert(path.clone())
+        let _ = outputs.insert("$path.wasm")
+    }
+    let untracked = ""
+    for path in extra.split("\0") {
+        if !path.is_empty() && !outputs.contains(path) { untracked.push("$path\0") }
+    }
+    changed_paths(edits, untracked)
+}
+
+priv fn workspace_select(mut report: WorkspaceReport, options: WorkspaceOptions)
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let index = Map.new<str, u64>()
+    let paths = Map.new<str, u64>()
+    let queue: Vec<u64> = []
+    for i in 0..report.members.len() {
+        index.insert(report.members[i].name.clone(), i)
+        paths.insert(report.members[i].path.clone(), i)
+    }
+    if !report.complete { report.fallback = "incomplete workspace graph" }
+    else if options.member is .Some(name) {
+        let .Some(i) = index.lookup(name) else {
+            fail Diagnostic { code: "VAMP_WORKSPACE_MEMBER", message: "No workspace package has that name.",
+                hint: .Some("Run vamp workspace to list package names.") }
+        }
+        report.members[i].reason = "requested member"
+        queue.push(i)
+    } else if options.changed is .Some(base) {
+        let changes = try { workspace_changes(report.root, base, report.members)? } catch {
+            issue => {
+                if issue.code == "VAMP_CANCELLED" { fail issue }
+                report.fallback = "Git revision or change set unavailable"
+                []
+            },
+        }
+        for file in changes {
+            if file == "package.lock" || file == "workspace.blood" || file.ends_with("/package.blood") ||
+                file == "package.blood" || file.ends_with("/workspace.blood") {
+                report.fallback = "manifest or lockfile changed"
+                break
+            }
+            // The deepest enclosing member owns the path, even when the
+            // workspace root itself is also a package.
+            let dir = std.path.parent(file) ?? "."
+            while !dir.is_empty() && dir != "." && paths.lookup(dir) is .None { dir = std.path.parent(dir) ?? "." }
+            if dir.is_empty() { dir = "." }
+            let .Some(i) = paths.lookup(dir) else {
+                report.fallback = "change outside all packages"
+                break
+            }
+            if report.members[i].reason.is_empty() {
+                report.members[i].reason = "changed file in this package"
+                queue.push(i)
+            }
+        }
+    }
+    if !report.fallback.is_empty() || (options.member is .None && options.changed is .None) {
+        let reason = if report.fallback.is_empty() { "all packages" } else { report.fallback.clone() }
+        for i in 0..report.members.len() { report.members[i].reason = reason.clone() }
+    } else {
+        let at = 0u64
+        while at < queue.len() {
+            let source = queue[at]
+            at += 1
+            let name = report.members[source].name.clone()
+            let dependents = report.members[source].dependents.clone()
+            for dependent in dependents {
+                let i = index.lookup(dependent) ?? continue
+                if report.members[i].reason.is_empty() {
+                    report.members[i].reason = "depends on $name"
+                    queue.push(i)
+                }
+            }
+        }
+    }
+    for i in 0..report.members.len() {
+        if !report.members[i].reason.is_empty() {
+            report.selected.push(report.members[i].name.clone())
+        } else if options.member is .Some(name) {
+            report.members[i].skip_reason = "does not depend on $name"
+        } else {
+            report.members[i].skip_reason = if queue.is_empty() { "no workspace changes" }
+                else { "no changes in this package or its dependencies" }
+        }
+    }
+}
+
+priv fn workspace_reason(member: WorkspaceMember) -> str {
+    if member.reason.is_empty() { "skipped (${member.skip_reason})" } else { member.reason.clone() }
+}
+
+priv fn workspace_report(start: str, options: WorkspaceOptions) -> WorkspaceReport
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let report = workspace_inventory(start)?
+    workspace_select(mut report, options)?
+    report
+}
+
+priv fn execute_workspace(start: str, options: WorkspaceOptions) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try {
+        let report = workspace_report(start, options)?
+        let rows: Vec<str> = []
+        if !report.fallback.is_empty() { rows.push("Selecting all packages (${report.fallback})") }
+        for member in report.members {
+            let line = "${member.name}  ${member.path}  ${workspace_reason(member)}"
+            if !member.entry.is_empty() { line.push("  entry ${member.entry}") }
+            if !member.dependencies.is_empty() { line.push("  uses ${std.text.join(member.dependencies, ", ")}") }
+            rows.push(line)
+        }
+        if rows.is_empty() { rows.push("No workspace packages.") }
+        success("workspace", Data { summary: std.text.join(rows, "\n"), workspace: .Some(report) })
+    } catch {
+        std.sys.IoError { .. } => failure("workspace", Diagnostic { code: "VAMP_WORKSPACE_READ", message: "Cannot read workspace manifests." }),
+        issue => failure("workspace", issue),
+    }
+}

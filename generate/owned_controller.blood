@@ -62,7 +62,7 @@ priv fn __PLURAL___action(req: http.Request, api: bool, host: str, secure: bool)
     let token = grant.visit.form_token
     for i in 0..data.values.len() {
         if data.values[i].trim().is_empty() {
-            if api { return vamp_server.api_error(.Fields) }
+            if api { return vamp_server.api_blank(keys[i]) }
             return __PLURAL___form(id, data.values, token, data.version, keys[i], false)
         }
     }

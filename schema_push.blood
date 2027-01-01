@@ -2,20 +2,23 @@ namespace vamp
 
 @derive(cli.Command)
 priv struct SchemaPushOptions {
-    origin: str
-    project: u64
+    ca: Option<str>
+    from_env: bool = false
+    origin: Option<str>
+    project: Option<u64>
     @cli.Command(default: "hemocortex.json")
     file: str
     apply: Option<str>
+    check: bool = false
 }
 
 priv fn schema_push_command() -> Command {
     Command { handler: .SchemaPush, info: CommandInfo {
         path: "db schema push", mutating: true,
-        usage: "vamp db schema push --origin URL --project ID [--file PATH] [--apply CODE]",
-        description: "Review permanent backend additions using VAMP_SCHEMA_KEY. Apply only with the returned review code.",
-        arguments: ["--origin URL", "--project ID", "[--file PATH]", "[--apply CODE]"],
-        examples: ["vamp db schema push --origin http://127.0.0.1:4181 --project 2"],
+        usage: "vamp db schema push (--from-env | --origin URL --project ID) [--file PATH] [--check | --apply CODE] [--ca PATH]",
+        description: "Review permanent backend additions using VAMP_SCHEMA_KEY. --from-env targets HEMOCORTEX_URL. --check fails on pending additions or conflicts without printing definitions. Apply only with the returned review code.",
+        arguments: ["--from-env | --origin URL --project ID", "[--file PATH]", "[--check | --apply CODE]", "[--ca PATH]"],
+        examples: ["vamp db schema push --origin http://127.0.0.1:4181 --project 2", "vamp db schema push --from-env --check --json"],
     } }
 }
 
@@ -49,10 +52,44 @@ priv fn schema_push_error(message: str) -> Reply {
     failure("db schema push", Diagnostic { code: "VAMP_SCHEMA_PUSH", message: message.clone() })
 }
 
-priv fn schema_push_report(origin: str, options: SchemaPushOptions, report: SchemaPushReport) -> Reply {
-    let project = options.project
+// A schema key may be issued before the first browser client exists.
+// Resolve the whole destination before reading the key or opening the file.
+priv fn schema_destination(from_env: bool, origin: Option<str>, project: Option<u64>)
+    -> Option<BackendEndpoint> needs { std.sys.Env } {
+    if from_env {
+        if origin is .Some(_) || project is .Some(_) { return .None }
+        return app_endpoint()
+    }
+    let base = schema_origin(origin ?? return .None) ?? return .None
+    let id = project ?? return .None
+    if id == 0 { return .None }
+    .Some(BackendEndpoint { origin: base, project: id })
+}
+
+priv fn schema_destination_error(command: str) -> Reply {
+    usage_error(command, code: "VAMP_SCHEMA_TARGET",
+        message: "Use --origin and --project together or --from-env with HEMOCORTEX_URL ending in /api/v1/ID. Use HTTPS or loopback HTTP.",
+        next: "vamp help $command")
+}
+
+priv fn schema_push_report(target: BackendEndpoint, options: SchemaPushOptions, report: SchemaPushReport) -> Reply {
+    let project = target.project
     if report.project != project { return schema_push_error("The schema service returned a different project.") }
-    let text = "$origin · project $project · ${std.json.encode(report.name)}"
+    if options.check {
+        if report.state == "conflict" || !report.conflicts.is_empty() {
+            return failure("db schema push", Diagnostic { code: "VAMP_SCHEMA_CONFLICT",
+                message: "Project $project has incompatible definitions. Review privately without --check." })
+        }
+        if report.state == "review" && schema_hex(report.approval) && !report.additions.is_empty() {
+            return failure("db schema push", Diagnostic { code: "VAMP_SCHEMA_PENDING",
+                message: "Project $project needs schema additions. Review privately without --check." })
+        }
+        if report.state != "current" || !report.additions.is_empty() || !report.approval.is_empty() {
+            return schema_push_error("Unexpected schema check response.")
+        }
+        return success("db schema push", Data { summary: "Project $project needs no schema additions." })
+    }
+    let text = "${target.origin} · project $project · ${std.json.encode(report.name)}"
     for item in report.additions { text.push("\n+ ${std.json.encode(item)}") }
     if !report.conflicts.is_empty() || report.state == "conflict" {
         for item in report.conflicts { text.push("\n! ${std.json.encode(item)}") }
@@ -71,14 +108,17 @@ priv fn schema_push_report(origin: str, options: SchemaPushOptions, report: Sche
 }
 
 priv fn run_schema_push(options: SchemaPushOptions) -> Reply needs { std.sys.Fs, std.sys.Env, http.Client } {
-    let origin = schema_origin(options.origin) ?? return schema_push_error("Use a trusted HTTPS origin or loopback HTTP.")
-    if options.project == 0 { return schema_push_error("Supply a positive backend project ID.") }
+    if options.check && options.apply is .Some(_) {
+        return usage_error("db schema push", code: "VAMP_SCHEMA_FLAGS", message: "Choose --check or --apply.", next: "vamp help db schema push")
+    }
+    let target = schema_destination(options.from_env, options.origin, options.project) ?? return schema_destination_error("db schema push")
+    if !db_ca_valid(target.origin, options.ca) { return schema_push_error("Use --ca PATH with an HTTPS backend.") }
     let key = std.sys.Env.var("VAMP_SCHEMA_KEY") ?? ""
     if !schema_hex(key) { return schema_push_error("Set VAMP_SCHEMA_KEY to a schema key issued by the destination backend.") }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(options.file, hc_schema.MAX_BYTES) ?? return failure("db schema push", backend_schema_issue())
     let raw = bytes.to_str() ?? return failure("db schema push", backend_schema_issue())
     if hc_schema.parse(raw) is .None { return failure("db schema push", backend_schema_issue()) }
-    let request = http.ClientRequest.post("$origin/deploy/schema/${options.project}").with_json_body(raw)
+    let request = http.ClientRequest.post("${target.origin}/deploy/schema/${target.project}").with_json_body(raw)
         .with_max_response_bytes(131072).with_timeout(.{ total_ms: 15000 })
     request.headers.append("Authorization", "Bearer $key") ?? return schema_push_error("Invalid deployment key.")
     if options.apply is .Some(code) {
@@ -92,5 +132,5 @@ priv fn run_schema_push(options: SchemaPushOptions) -> Reply needs { std.sys.Fs,
     let body = response.text() ?? return schema_push_error("Expected a schema deployment report.")
     let report = std.json.decode<SchemaPushReport>(body) ?? return schema_push_error("Invalid schema deployment report.")
     if std.json.encode(report).contains(key) { return schema_push_error("Invalid schema deployment report.") }
-    schema_push_report(origin, options, report)
+    schema_push_report(target, options, report)
 }

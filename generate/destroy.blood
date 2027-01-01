@@ -16,8 +16,10 @@ priv fn pending_migration(rows: [vamp_web.MigrationInfo], version: u64, name: st
 priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails { Diagnostic } {
     for file in state.files {
         if file.path == receipt || !file.path.starts_with(".vamp/generators/") { continue }
+        // A stream or behavior observes both possible owners so a new receipt
+        // invalidates the preview. Only an existing owner can overlap.
+        let saved = file.content ?? continue
         let invalid = plan_problem(file.path, "Review this related or invalid receipt before removing generated files")
-        let saved = file.content ?? fail invalid
         if file.path == ".vamp/generators/new.json" {
             let app = std.json.decode<AppReceipt>(saved) ?? fail invalid
             if app.version != APP_RECEIPT || app.template != APP_TEMPLATE || !valid_identifier(app.app) { fail invalid }
@@ -31,7 +33,8 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
             continue
         }
         let other = std.json.decode<Receipt>(saved) ?? fail invalid
-        if expected.generator == "generate scaffold" && other.generator == "generate behavior" {
+        if (expected.generator == "generate scaffold" || expected.generator == "generate feature") &&
+            other.generator == "generate behavior" {
             let spec = recorded_behavior(other, file.path)?
             if spec.behavior is .Some(target) && target.owner.record == expected.model {
                 fail plan_problem(file.path, "Remove the registered behavior before its scaffold")
@@ -48,7 +51,8 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
         if expected.generator == "generate storage" && other.generator == "generate variants" {
             fail plan_problem(file.path, "Remove variants before removing private storage")
         }
-        if installs_queue(expected) && (job_migration(other.generator) is .Some || other.generator == "generate storage") {
+        if installs_queue(expected) && (job_migration(other.generator) is .Some || other.generator == "generate storage" ||
+            (other.feature is .Some(choice) && uses_queue(choice))) {
             fail plan_problem(file.path, "Remove queue dependents before the shared queue")
         }
         if expected.generator == "generate client" && other.generator == "generate mobile" && other.model == expected.model {
@@ -93,7 +97,7 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
 /// Re-render known outputs first. A path from an untrusted receipt never becomes a deletion target.
 priv fn inverse_batch(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
     let expected = receipt_for(batch)
-    let work = prepare(root, batch)?
+    let work = prepare(root, batch, true)?
     let saved = original(work.state, work.receipt)? ?? fail plan_problem(work.receipt, "Missing generation receipt")
     if saved != "${std.json.encode(expected)}\n" {
         fail plan_problem(work.receipt, "Review the receipt schema and template version")
@@ -103,6 +107,9 @@ priv fn inverse_batch(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } 
         let registry = original(work.state, "database/migrations.blood")? ?? fail plan_problem(work.receipt, "Missing migration registry")
         let next = migration_number(work.state.migrations, registry, .None)?
         if n == 0 || n != next - 1 {
+            if batch.feature is .Some && n > 0 && n < next {
+                fail plan_problem(work.receipt, "Only the newest pending migration can be removed. ${forward_feature(batch, n, next)}")
+            }
             fail plan_problem(work.receipt, "Only the newest pending migration can be removed")
         }
     }
@@ -179,7 +186,7 @@ priv fn destroy_action(move req: DestroyRequest) -> Action {
     if req.field is .Some(_) {
         return .Print(spec_error("destroy", req.field ?? "", "A field selector only applies to vamp destroy field or rich_text"))
     }
-    if (try recipe_key(req.kind)) is .Ok(_) && (try component_resource(name, [req.record.clone()])) is .Ok(_) {
+    if (req.kind == "feature" || (try recipe_key(req.kind)) is .Ok(_)) && (try component_resource(name, [req.record.clone()])) is .Ok(_) {
         return .Destroy(req)
     }
     for generator in generators() {
@@ -216,6 +223,12 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
     if prior.version != 1 || prior.generator != generator || prior.model != requested.names.record ||
         (job_migration(generator) is .None && needs_migration(generator) != (prior.migration is .Some(_))) { fail invalid }
     let resource = resolve_associations(root, generator, existing_spec(prior, path)?)?
+    if generator == "generate feature" {
+        let choice = prior.feature ?? fail invalid
+        let batch = feature_batch(root, choice.name, resource, true)?
+        if receipt_for(batch) != prior { fail invalid }
+        return batch
+    }
     let ctx = if generator == "generate route" || generator == "generate test" || resource.json_output {
         context_for(root, generator, resource)?
     } else { RenderContext { app: app.clone() } }
@@ -376,8 +389,12 @@ priv fn apply_inverse(app: Project, batch: Batch, work: Prepared)
             else if batch.name == "generate storage" { "create_vamp_storage" } else {
             job_migration(batch.name) ?? "create_${batch.resource.names.plural}"
         }
-        if !pending_migration(report.migrations, version, name) { fail unsafe }
-        if batch.name == "generate storage" && installs_queue(receipt_for(batch)) {
+        if !pending_migration(report.migrations, version, name) {
+            if batch.feature is .Some && report.migrations.any({ row => row.id > 0 && row.id.to_u64() == version &&
+                row.name == name && row.state == "applied" }) { fail plan_problem(path, forward_feature(batch, version, version + 1)) }
+            fail unsafe
+        }
+        if (batch.name == "generate storage" || batch.feature is .Some) && installs_queue(receipt_for(batch)) {
             if version < 2 || report.migrations.len() < 2 ||
                 !pending_migration(report.migrations.slice(0, report.migrations.len() - 1), version - 1, QUEUE_MIGRATION) {
                 fail unsafe
@@ -398,7 +415,12 @@ priv fn execute_destroy(req: DestroyRequest) -> Reply needs { std.sys.Fs, std.sy
             check_inverse(app, mut work)?
             apply_inverse(app, batch, work)?
         }
-        plan_reply("destroy", work.plan)
+        let reply = plan_reply("destroy", work.plan)
+        if req.dry_run && batch.feature is .Some && batch.migration is .Some(version) {
+            reply.body.data.summary = "Live status unverified. ${forward_feature(batch, version, version + 1)}"
+            reply.body.next = ["vamp db status"]
+        }
+        reply
     } catch {
         std.sys.IoError { path, .. } => plan_reply("destroy", Plan { errors: [plan_problem(path, "Cannot stage the remaining app")] }),
         diagnostic => plan_reply("destroy", Plan { errors: [diagnostic] }),

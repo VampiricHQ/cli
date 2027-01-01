@@ -1,0 +1,172 @@
+namespace vamp
+
+priv fn db_explain_commands() -> Vec<Command> {
+    let commands = Vec.new<Command>()
+    let examples = Vec.new<str>()
+    for (verb, description) in [
+        ("plan", "Estimate the access path for one unordered, single-table SELECT without executing the read."),
+        ("analyze", "Run one bounded SELECT on a verified journal backup and report counters without row values."),
+        ("trial", "Compare a bounded read before and after building a temporary index on a journal backup."),
+    ] {
+        let name = "db explain $verb"
+        let fields = if verb == "trial" { "JOURNAL_BACKUP SELECT_FILE INDEX_FILE" } else { "JOURNAL_BACKUP SELECT_FILE" }
+        let example = if verb == "trial" { "vamp $name snapshot read.sql index.sql" } else { "vamp $name snapshot read.sql" }
+        examples.push(example.clone())
+        commands.push(Command { handler: .DbExplain, info: CommandInfo {
+            path: name.clone(), usage: "vamp $name $fields", arguments: fields.split(" "),
+            description: description.clone(), examples: [example],
+        } })
+    }
+    commands.push(Command { handler: .DbExplain, info: CommandInfo {
+        path: "db explain", usage: "vamp db explain COMMAND", arguments: ["COMMAND"], examples,
+        description: "Inspect a local journal backup with a trusted VAMP_HC_MAINTAIN operator.",
+    } })
+    commands
+}
+
+priv fn parse_db_explain(info: CommandInfo, args: Vec<str>) -> Action {
+    if info.path == "db explain" || args.len() != info.arguments.len() ||
+        args.any(|arg: str| arg.trim().is_empty() || arg.starts_with("-")) {
+        return .Print(usage_error(info.path, code: "VAMP_EXPLAIN_ARGUMENTS",
+            message: "Use ${info.usage}.", next: "vamp help ${info.path}"))
+    }
+    let verb = info.path.strip_prefix("db explain ") ?? ""
+    let argv: Vec<str> = ["explain", verb]
+    for arg in args { argv.push(arg.clone()) }
+    .DbExplain(info.path.clone(), argv)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ExplainEstimate {
+    shape: str
+    access: str
+    source_rows: u64
+    candidate_upper_bound: u64
+    equality_columns: u64
+    grouped: bool
+    distinct: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ExplainTrace {
+    request: u64
+    shape: str
+    access: Vec<str>
+    elapsed_ns: u64
+    visited: u64
+    returned: u64
+    probes: u64
+    index_steps: u64
+    peak_stage_bytes: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ExplainReport {
+    sequence: u64
+    @std.Json(omit_empty) estimate: Option<ExplainEstimate> = .None
+    @std.Json(omit_empty) measured: Option<ExplainTrace> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct TrialMeasurement {
+    sequence: u64
+    measured: ExplainTrace
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ExplainTrial {
+    before: TrialMeasurement
+    after: TrialMeasurement
+    same_rows: bool
+    index_columns: u64
+    index_entries: u64
+    order_bytes: u64
+    build_ns: u64
+}
+
+priv fn explain_access(name: str) -> bool {
+    match name {
+        "scan" | "primary_point" | "unique_point" | "prefix" | "range" | "multi_seek" => true,
+        _ => false,
+    }
+}
+
+priv fn explain_trial(text: str) -> Option<std.json.Value> {
+    let trial = std.json.decode<ExplainTrial>(text) ?? return .None
+    if !trial.same_rows || trial.index_columns < 1 || trial.index_columns > 64 ||
+        trial.index_entries > 4096 || trial.order_bytes != 8 * trial.index_entries ||
+        trial.before.sequence != trial.after.sequence { return .None }
+    let before = trial.before.measured
+    let after = trial.after.measured
+    if before.request != 1 || after.request != 1 || before.access.len() != 1 || after.access.len() != 1 ||
+        !explain_access(before.access[0]) || !explain_access(after.access[0]) ||
+        before.shape.len() != 64 || !std.enc.is_lower_hex(before.shape) ||
+        before.shape != after.shape || before.returned != after.returned { return .None }
+    let encoded = std.json.encode(trial)
+    if "$encoded\n" != text { return .None }
+    .Some(std.json.Value.parse(encoded) ?? return .None)
+}
+
+// Fail closed if an operator returns SQL, names, values or new fields.
+// Only a shape digest and known access labels may contain strings.
+priv fn explain_report(verb: str, bytes: [u8]) -> Option<std.json.Value> {
+    let text = std.bytes.to_str(bytes) ?? return .None
+    if verb == "trial" { return explain_trial(text) }
+    let report = std.json.decode<ExplainReport>(text) ?? return .None
+    let shape = match (verb, report.estimate, report.measured) {
+        ("plan", .Some(plan), .None) => {
+            if !explain_access(plan.access) { return .None }
+            plan.shape.clone()
+        },
+        ("analyze", .None, .Some(trace)) => {
+            if trace.access.len() > 8 || trace.access.any(|label: str| !explain_access(label)) { return .None }
+            trace.shape.clone()
+        },
+        _ => return .None,
+    }
+    if shape.len() != 64 || !std.enc.is_lower_hex(shape) { return .None }
+    let encoded = std.json.encode(report)
+    if "$encoded\n" != text { return .None }
+    .Some(std.json.Value.parse(encoded) ?? return .None)
+}
+
+priv fn run_db_explain(name: str, args: Vec<str>) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let missing = Diagnostic { code: "VAMP_EXPLAIN_TOOL",
+        message: "Set VAMP_HC_MAINTAIN to the absolute path of a trusted hc_maintain executable." }
+    let program = hc_maintain_program() ?? return failure(name, missing)
+    let trial = args[1] == "trial"
+    let probe = if trial { "--trial-version" } else { "--version" }
+    let capability = if trial { "explain_trial=1" } else { "explain=1" }
+    if !maintenance_version(program, ["explain", probe], "hemocortex 0.0.1 $capability\n") {
+        return failure(name, Diagnostic { code: "VAMP_EXPLAIN_INCOMPATIBLE",
+            message: "Select a compatible hc_maintain build that reports $capability." })
+    }
+    let result = std.sys.run_bytes(maintenance_invocation(program, args), 4096) ?? return failure(name, missing)
+    let bad = Diagnostic { code: "VAMP_EXPLAIN_REPORT",
+        message: "The operator did not return a complete redacted report." }
+    if result.spawn is .Some || result.truncated || result.timed_out { return failure(name, bad) }
+    let .Code(code) = result.status else { return failure(name, bad) }
+    if code == 2 {
+        if trial {
+            return usage_error(name, code: "VAMP_EXPLAIN_INPUT",
+                message: "Provide regular UTF-8 query and index files of up to 16 KiB each.", next: "vamp help $name")
+        }
+        return usage_error(name, code: "VAMP_EXPLAIN_INPUT",
+            message: "Provide a local UTF-8 file of up to 16 KiB containing one SELECT.", next: "vamp help $name")
+    }
+    if code != 0 {
+        if trial {
+            return failure(name, Diagnostic { code: "VAMP_EXPLAIN_FAILED",
+                message: "Check the journal backup and use one bounded read and a new nonunique index on the same table." })
+        }
+        return failure(name, Diagnostic { code: "VAMP_EXPLAIN_FAILED",
+            message: "Check the verified journal backup, SELECT syntax and read limits." })
+    }
+    let value = explain_report(args[1], result.stdout) ?? return failure(name, bad)
+    success(name, Data { explain: .Some(move value) })
+}

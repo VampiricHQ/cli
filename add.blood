@@ -7,11 +7,12 @@ priv struct AddOptions {
     dry_run: bool = false
     setup: bool = false
     no_setup: bool = false
+    offline: bool = false
 }
 
 priv fn add_command() -> Command {
     Command { handler: .Add, info: CommandInfo {
-        path: "add", usage: "vamp add NAME [--dry-run] [--setup|--no-setup]", arguments: ["NAME", "[--dry-run]", "[--setup|--no-setup]"],
+        path: "add", usage: "vamp add NAME [--dry-run] [--offline] [--setup|--no-setup]", arguments: ["NAME", "[--dry-run]", "[--offline]", "[--setup|--no-setup]"],
         description: "Install a reviewed extension and starter. Preview offline or choose whether to run local setup after installation.",
         mutating: true, requires_app: true, examples: ["vamp add stripe --dry-run --json", "vamp add image --setup", "vamp add image --no-setup"],
     } }
@@ -27,7 +28,7 @@ priv fn parse_add(options: AddOptions) -> Action {
         return .Print(usage_error("add", code: "VAMP_UNKNOWN_EXTENSION",
             message: "Choose a reviewed extension by its short name.", next: "vamp docs extensions"))
     }
-    .Add(AddOptions { name, dry_run: options.dry_run, setup: options.setup, no_setup: options.no_setup })
+    .Add(AddOptions { name, dry_run: options.dry_run, setup: options.setup, no_setup: options.no_setup, offline: options.offline })
 }
 
 priv fn install_label(item: Extension) -> str {
@@ -138,6 +139,7 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
                  "framework/vamp_web/package.blood", starter.path.clone()]
     let css = "app/assets/vamp.css"
     if item.name == "image" {
+        paths.push(IMAGE_RECEIPT.clone())
         paths.push("config/image_worker.blood")
         paths.push("app/actions/vamp_images.blood")
     }
@@ -186,6 +188,10 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
         }
     }
     if !installed {
+        if item.name == "image" {
+            if original(state, IMAGE_RECEIPT)? is .Some { fail plan_problem(IMAGE_RECEIPT, "Resolve the existing installation receipt first") }
+            record_image(state, item, image_files(app.name), mut plan)?
+        }
         for path in ["package.blood", "package.lock"] {
             let before = original(state, path)?
             plan.edits.push(Edit { change: .{ path: path.clone(), operation: "update", reason: "pin ${install_label(item)}" },
@@ -197,7 +203,7 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
 
 // Resolve and type-check in a throwaway copy. Publish the two exact files Blood wrote and the
 // local starter through the same conflict detection and rollback used for generated resources.
-priv fn stage_add(app: Project, item: Extension, mut work: Prepared)
+priv fn stage_add(app: Project, item: Extension, mut work: Prepared, offline: bool = false, removing: bool = false)
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let temp = std.r#test.TempDir.new()?
     defer temp.close_quiet()
@@ -207,14 +213,19 @@ priv fn stage_add(app: Project, item: Extension, mut work: Prepared)
     copy_upgrade(app, stage, work, inputs)?
     // Recreating a missing starter or grant must check the existing locked graph.
     if work.plan.edits.any({ edit => edit.change.path == "package.blood" }) {
-        let result = ToolRunner.run(tool_command(stage, "blood", extension_arguments(item)))?
+        let args = extension_arguments(item)
+        if removing { args = ["pkg", "remove", "vamp_${item.name}"] }
+        else if offline { args.push("--offline") }
+        let result = ToolRunner.run(tool_command(stage, "blood", args))?
         if result.status != 0 {
             fail plan_problem("package.blood", "Package resolution failed. Check Git access and the grants in vamp docs ${item.name}")
         }
     }
     let manifest = manifest_text("$stage/package.blood")?
     let lock = manifest_text("$stage/package.lock")?
-    if !installed_extension(item, manifest, lock)? {
+    if removing {
+        if manifest.contains(std.json.encode("vamp_${item.name}")) { fail plan_problem("package.blood", "Dependency still present") }
+    } else if !installed_extension(item, manifest, lock)? {
         fail plan_problem("package.blood", "The package manager did not resolve the reviewed dependency")
     }
     let verify = tool_command(stage, "blood", ["--json", "check", "--frozen"])
@@ -244,7 +255,7 @@ priv fn add_to(app: Project, options: AddOptions, json: bool = false) -> Reply n
         let work = plan_add(app, item)?
         let unchanged = work.plan.edits.is_empty()
         if !options.dry_run && !unchanged {
-            stage_add(app, item, mut work)?
+            stage_add(app, item, mut work, options.offline)?
             apply_plan(app.root, work)?
         }
         let reply = plan_reply("add", work.plan)

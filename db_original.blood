@@ -1,0 +1,109 @@
+namespace vamp
+
+priv fn original_number(value: str) -> bool {
+    let n = std.num.parse_i64(value) ?? return false
+    n > 0 && "$n" == value
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct OriginalSchedule {
+    destination: str
+    protected_copy: str
+    replacement: str
+    replicated: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct OriginalRetention {
+    status: str
+    project: i64
+    upload: i64
+    object: i64
+    revision: i64
+    bytes: u64
+    retired_at: i64
+    eligible_at: i64
+    @std.Json(omit_empty) protected_copy: str = ""
+    @std.Json(omit_empty) replacement: str = ""
+    @std.Json(omit_empty) schedules: Vec<OriginalSchedule> = []
+    approval: str
+}
+
+// Studio receives this projection only. The operator owns the private
+// approval and derives the review ID from it during a fresh rehearsal.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct OriginalPreview {
+    version: i64
+    review_id: str
+    project: i64
+    upload: i64
+    object: i64
+    revision: i64
+    bytes: u64
+    retired_at: i64
+    eligible_at: i64
+    schedules: Vec<OriginalSchedule>
+}
+
+priv const ORIGINAL_GROUP_BYTES: u64 = 16_384
+
+// The destination alias can be shared. Each encrypted copy ID must be
+// distinct across all schedules and both roles within a schedule.
+priv fn original_schedules(schedules: [OriginalSchedule], group: bool) -> bool {
+    if group {
+        if schedules.len() < 2 || schedules.len() > 16 { return false }
+    } else if schedules.len() != 1 { return false }
+    let seen = Vec.new<str>()
+    for schedule in schedules {
+        if !history_alias(schedule.destination) { return false }
+        for id in [schedule.protected_copy.clone(), schedule.replacement.clone()] {
+            if !cleanup_approval(id) || seen.contains(id) { return false }
+            seen.push(id.clone())
+        }
+    }
+    true
+}
+
+priv fn original_evidence(report: OriginalRetention, group: bool) -> bool {
+    if !group {
+        return report.schedules.is_empty() && cleanup_approval(report.protected_copy) &&
+            cleanup_approval(report.replacement) && report.protected_copy != report.replacement
+    }
+    report.protected_copy.is_empty() && report.replacement.is_empty() && original_schedules(report.schedules,true)
+}
+
+priv fn original_bounds(args: [str], project: i64, upload: i64, object: i64, revision: i64,
+    bytes: u64, retired: i64, eligible: i64) -> bool {
+    project > 0 && "$project" == args[4] && upload > 0 && "$upload" == args[5] &&
+        object > 0 && revision > 0 && bytes > 0 && bytes <= 67_108_864 &&
+        retired >= 0 && eligible >= retired && eligible - retired <= 31_536_000
+}
+
+// The operator owns eligibility, recovery verification and collection.
+// Bind its receipt to exactly the requested upload and reviewed approval.
+priv fn original_result(args: [str], raw: str) -> bool {
+    if args.len() < 6 { return false }
+    let group = args[1].starts_with("original-group-")
+    let preview = args[1] == "original-preview" || args[1] == "original-group-preview"
+    if (group || preview) && raw.len() > ORIGINAL_GROUP_BYTES { return false }
+    if preview {
+        let p = std.json.decode<OriginalPreview>(raw) ?? return false
+        return args.len() == 6 && p.version == 1 && protection_digest(p.review_id) &&
+            original_bounds(args,p.project,p.upload,p.object,p.revision,p.bytes,p.retired_at,p.eligible_at) &&
+            original_schedules(p.schedules,group) && std.json.encode(p) == raw
+    }
+    let report = std.json.decode<OriginalRetention>(raw) ?? return false
+    if !original_bounds(args,report.project,report.upload,report.object,report.revision,
+        report.bytes,report.retired_at,report.eligible_at) ||
+        !original_evidence(report, group) || !protection_digest(report.approval) ||
+        std.json.encode(report) != raw { return false }
+    match args[1] {
+        "original-plan" | "original-group-plan" => args.len() == 6 && report.status == "review",
+        "original-collect" | "original-group-collect" =>
+            args.len() == 7 && report.status == "collected" && report.approval == args[6],
+        _ => false,
+    }
+}

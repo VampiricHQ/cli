@@ -1,0 +1,115 @@
+namespace vamp_test
+
+priv fn recovery_process(base: std.sys.Command, args: Vec<str>, code: u8 = 0) -> str
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let cmd = base.clone()
+    cmd.args = args.clone()
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("access recovery command", result.status, .Code(code))
+    assert result.stderr.is_empty() && result.stdout.lines().len() == 1
+    assert !result.stdout.contains("fixture-private") && !result.stdout.contains(cmd.cwd)
+    move result.stdout
+}
+
+priv fn private_recovery_input(path: str, text: str)
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 384)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+    }
+    let file = std.sys.Fs.lstat(path)?
+    assert file.kind == .File && file.nlink == 1 && file.mode & 511 == 384
+}
+
+@timeout(ms: 180_000)
+test "access recovery keeps the approval private, withdraws historical sharing and restores both originals" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let operator = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_OBJECT_EXAMPLE")
+        if operator is .None || client is .None {
+            std.r#test.skip("Select a maintenance operator with access preview and an object story example")
+        }
+        let helper = operator ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.join("fixture-private workspace")?
+        std.sys.Fs.create_dir_mode(root, 448)?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let fixture = std.sys.command(example)
+        fixture.env = .Some([])
+        fixture.cwd = root.clone()
+        fixture.timeout_ns = 30_000_000_000
+        let direct = std.sys.command(helper)
+        direct.env = .Some([])
+        direct.cwd = root.clone()
+        direct.timeout_ns = 30_000_000_000
+        let cmd = std.sys.command(cli)
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", "HC_BACKUP_KEY_OTHER=fixture-private-key",
+            "UNRELATED_TOKEN=fixture-private-token"])
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 30_000_000_000
+
+        assert recovery_process(fixture, ["--object-story", "example"])?.contains("deleted=true")
+        let _ = recovery_process(direct, ["history", "restore", "example/history", "example/afternoon.json",
+            "latest", "selection"])?
+        let visible: Vec<str> = ["--check-story-reader", "selection"]
+        assert recovery_process(fixture, visible)? == "reader=23 story=3 visible=true\n"
+        let _ = recovery_process(direct, ["backup", "selection/database.hcx", "archive"])?
+        let authority = r#"{"version":1,"epoch":17,"members":[{"project":8,"principal":12,"role":1},{"project":8,"principal":23,"role":2}],"shares":[]}"#
+        let policy = "fixture-private access.json"
+        let target = "fixture-private output"
+        let saved = "fixture-private plan.json"
+        private_recovery_input("$root/$policy", authority)?
+
+        // Save just the operator's private document from the Vamp JSON envelope.
+        let raw = recovery_process(cmd, ["db", "recovery", "plan", "archive", target.clone(), policy.clone(),
+            "example/objects", "--json"])?
+        let reply = std.json.decode<CliResponse>(raw)?
+        let plan = reply.data.get("recovery")?
+        assert reply.ok && plan.get("status")? == .Str("review") && plan.get("originals")?.as_u64() == .Some(2)
+        let approval = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        assert approval.len() == 64 && std.enc.is_lower_hex(approval) && !std.sys.Fs.exists("$root/$target")?
+        private_recovery_input("$root/$saved", std.json.encode(plan))?
+
+        let safe = recovery_process(cmd, ["db", "recovery", "preview", saved.clone()])?
+        assert safe == recovery_process(direct, ["recovery", "preview", saved.clone()])?
+        for private in ["approval", "binding", "archive", "digest", "principal", "role", approval.clone(),
+            "example/objects", "journal_sha256", "checkpoint_sha256"] {
+            assert !safe.contains(private)
+        }
+        let preview = std.json.Value.parse(safe)?
+        let review_id = preview.get("review_id")?.as_str() ?? fail std.NotFound {}
+        assert review_id != approval && review_id == std.enc.hex_32(std.crypto.sha256("hc-recovery-preview-1/$approval"))
+        let access = preview.get("access")?
+        assert access.get("current_shares")?.as_u64() == .Some(1) && access.get("shares")?.as_u64() == .Some(0)
+        assert access.get("members")?.as_u64() == .Some(2) && access.get("epoch")?.as_u64() == .Some(17)
+        assert preview.get("originals")?.as_u64() == .Some(2) && !std.sys.Fs.exists("$root/$target")?
+
+        let rejected = recovery_process(cmd, ["db", "recovery", "apply", "archive", target.clone(), policy.clone(),
+            review_id.clone(), "example/objects", "--json"], 2)?
+        assert !rejected.contains(review_id) && !rejected.contains(approval) && !std.sys.Fs.exists("$root/$target")?
+        assert std.json.decode<CliResponse>(rejected)?.errors[0].get("code")? == .Str("VAMP_RECOVERY_USAGE")
+        let prepared = recovery_process(cmd, ["db", "recovery", "apply", "archive", target.clone(), policy.clone(),
+            approval.clone(), "example/objects"])?
+        assert !prepared.contains(approval) && !prepared.contains("approval")
+        let result = std.json.Value.parse(prepared)?
+        assert result.get("status")? == .Str("prepared") && result.get("originals")?.as_u64() == .Some(2)
+        for field in ["access", "archive", "prepared_sequence", "checks"] {
+            assert result.get(field)? == plan.get(field)?
+        }
+        assert std.sys.Fs.lstat("$root/$target")?.mode & 511 == 448
+        for id in [1i64, 2] {
+            let path = "$root/$target/objects/p8-u$id.blob"
+            assert std.sys.Fs.lstat(path)?.mode & 511 == 384
+            assert std.sys.Fs.read(path)? == std.sys.Fs.read("$root/example/objects/p8-u$id.blob")?
+        }
+        assert recovery_process(fixture, ["--check-story-reader", target.clone(), "17"])? ==
+            "reader=23 story=3 visible=false\n"
+        assert recovery_process(fixture, ["--read-object-story", target.clone()])? ==
+            "story=3 cover_version=2 inline_version=1 attachment_version=2 bytes=1114112\n"
+        assert recovery_process(fixture, visible)? == "reader=23 story=3 visible=true\n"
+    }
+}

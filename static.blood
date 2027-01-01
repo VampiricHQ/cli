@@ -327,6 +327,7 @@ priv fn render_publication(app: Project, site: str, database: Option<str>, feed:
 priv fn build_site(app: Project, options: ReportOptions, frozen: bool, source: Option<str>, input: Option<str> = .None,
                    audit: Option<SeoOptions> = .None, preview_root: Option<str> = .None) -> Reply
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    check_deployment(app.root, .Static)?
     let config = manifest_text("${app.root}/$STATIC_EXPORTER")?
     let directory = config.lines().contains(STATIC_DIRECTORY)
     // A dedicated entry keeps setup and database code out of a feed build.

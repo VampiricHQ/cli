@@ -2,18 +2,23 @@ namespace vamp
 
 @derive(cli.Command)
 priv struct SchemaPullOptions {
-    origin: str
-    project: u64
+    ca: Option<str>
+    from_env: bool = false
+    origin: Option<str>
+    project: Option<u64>
     check: Option<str>
+    output: Option<str>
 }
 
 priv fn schema_pull_command() -> Command {
     Command { handler: .SchemaPull, info: CommandInfo {
-        path: "db schema pull",
-        usage: "vamp db schema pull --origin URL --project ID [--check PATH]",
-        description: "Print schema v1 including hidden definitions using VAMP_SCHEMA_KEY. With --check, fail on drift without printing definitions.",
-        arguments: ["--origin URL", "--project ID", "[--check PATH]"],
-        examples: ["vamp db schema pull --origin http://127.0.0.1:4181 --project 2 --check hemocortex.json"],
+        path: "db schema pull", mutating: true,
+        usage: "vamp db schema pull (--from-env | --origin URL --project ID) [--check PATH | --output PATH] [--ca PATH]",
+        description: "Read schema v1 including hidden definitions using VAMP_SCHEMA_KEY. --from-env targets HEMOCORTEX_URL. --output creates a new private file. --check fails on drift. Both omit definitions from stdout.",
+        arguments: ["--from-env | --origin URL --project ID", "[--check PATH | --output PATH]", "[--ca PATH]"],
+        examples: ["vamp db schema pull --origin http://127.0.0.1:4181 --project 2 --check hemocortex.json",
+                   "vamp db schema pull --from-env --output hemocortex.json",
+                   "vamp db schema pull --from-env --check hemocortex.json"],
     } }
 }
 
@@ -36,8 +41,12 @@ priv fn pulled_schema(project: u64, source: str, raw: str, expected: Option<str>
 }
 
 priv fn run_schema_pull(options: SchemaPullOptions) -> Reply needs { std.sys.Fs, std.sys.Env, http.Client } {
-    let origin = schema_origin(options.origin) ?? return schema_pull_error("Use a trusted HTTPS origin or loopback HTTP.")
-    if options.project == 0 { return schema_pull_error("Supply a positive backend project ID.") }
+    if options.output is .Some(path) {
+        if options.check is .Some { return spec_error("db schema pull", "--output", "Choose --output or --check") }
+        if !safe_relative(path) { return spec_error("db schema pull", "--output", "Choose a relative filename inside the app") }
+    }
+    let target = schema_destination(options.from_env, options.origin, options.project) ?? return schema_destination_error("db schema pull")
+    if !db_ca_valid(target.origin, options.ca) { return schema_pull_error("Use --ca PATH with an HTTPS backend.") }
     let expected: Option<str> = .None
     if options.check is .Some(path) {
         let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, hc_schema.MAX_BYTES) ?? return failure("db schema pull", backend_schema_issue())
@@ -46,12 +55,17 @@ priv fn run_schema_pull(options: SchemaPullOptions) -> Reply needs { std.sys.Fs,
     }
     let key = std.sys.Env.var("VAMP_SCHEMA_KEY") ?? ""
     if !schema_hex(key) { return schema_pull_error("Set VAMP_SCHEMA_KEY to a local schema key or Cloud schema reader key.") }
-    let request = http.ClientRequest.get("$origin/deploy/schema/${options.project}")
+    let request = http.ClientRequest.get("${target.origin}/deploy/schema/${target.project}")
         .with_max_response_bytes(hc_schema.MAX_BYTES).with_timeout(.{ total_ms: 15000 })
     request.headers.append("Authorization", "Bearer $key") ?? return schema_pull_error("Invalid schema key.")
     let response = http.Client.execute(request) ?? return schema_pull_error("The schema service did not reply.")
     if response.status == 403 { return schema_pull_error("Read denied. Check the project and schema reader key.") }
     if response.status != 200 { return schema_pull_error("The schema service returned HTTP ${response.status}.") }
     let body = response.text() ?? return schema_pull_error("Expected a schema document.")
-    pulled_schema(options.project, response.headers.get("X-Schema-Project") ?? "", body, expected)
+    let reply = pulled_schema(target.project, response.headers.get("X-Schema-Project") ?? "", body, expected)
+    if !reply.body.ok { return reply }
+    let path = options.output ?? return reply
+    save_backend_file(path, reply.body.data.summary) ?? return failure("db schema pull", Diagnostic {
+        code: "VAMP_SCHEMA_OUTPUT", message: "Choose an unused filename in an existing writable directory. Check for symlinks and case collisions." })
+    success("db schema pull", Data { summary: "Saved private schema for project ${target.project}", files: [path.clone()] })
 }

@@ -1,0 +1,106 @@
+namespace vamp
+
+test "performance commands accept explicit named baselines and refuse arbitrary paths and compiler arguments" {
+    for verb in ["bench", "profile"] {
+        assert dispatch([verb.clone()]).action is .Performance(_)
+        for mode in ["save", "compare"] {
+            let command = dispatch(["--json", verb.clone(), "--$mode", "before-v1"])
+            let .Performance(request) = command.action else { fail std.NotFound {} }
+            assert command.json && request.name == "before-v1" && request.mode == mode && request.verb == verb
+        }
+        let bad: Vec<Vec<str>> = [["--save"], ["--compare", "../private"], ["--save", "/private"], ["--save", ".hidden"],
+            ["--compare", "--save"], ["--save", "before", "--compare", "other"], ["--against", "private"], ["--", "private"]]
+        for args in bad {
+            let raw: Vec<str> = [verb.clone()]
+            for item in args { raw.push(item.clone()) }
+            let reply = immediate(raw)
+            assert reply.status is .Usage && !render(reply).contains("private")
+        }
+    }
+    assert dispatch(["fmt", "--check"]).action is .Performance(_)
+    assert immediate(["fmt"]).status is .Usage && immediate(["fmt", "--write"]).status is .Usage
+}
+
+priv layer ToolRunner.FormatUnsupported: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.program != "blood" || cmd.args != ["--json", "fmt", "--check", "lib"] ||
+           !(cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.28") || !(cmd.env ?? []).contains("BLOOD_TOOLCHAIN_AUTO=0") {
+            fail blood_issue("Unexpected tool invocation")
+        }
+        ChildReport { status: 2, stdout: r#"{"ok":false,"error":"unknown_command","message":"private"}"# }
+    }
+}
+
+priv fn measurement_attempt(app: Project, request: PerformanceRequest) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic } {
+    try { measure_project(app, request)? } catch {
+        std.sys.IoError { .. } => fail blood_issue("Unexpected I/O failure"),
+        _ => ?,
+    }
+}
+
+test "format check uses the member pin and explicitly reports a missing compiler capability" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.FormatUnsupported } {
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.24")
+        let app = context_app()
+        app.pin = "0.0.28"
+        app.member = "lib"
+        let .Err(issue) = try measurement_attempt(app, .{ verb: "fmt", mode: "check" }) else { fail std.NotFound {} }
+        assert issue.code == "VAMP_PERFORMANCE_UNSUPPORTED" && issue.message.contains("0.0.28") && !issue.message.contains("private")
+    }
+}
+
+priv const BENCH_BEFORE: str = r#"{"v":1,"target":"linux","rows":[{"name":"garden.bench_count","ck":5,"median_ns":8.0,"p95_ns":14.0}]}"#
+
+test "performance compares matching rows only, omits raw output and rejects changed benchmark checksums" {
+    let app = context_app()
+    let request = PerformanceRequest { verb: "bench", mode: "compare", name: "before" }
+    let child = ChildReport { status: 0, stdout: r#"{"ok":true,"status":"ok","exit_code":0,"notes":["private"],"baseline":{"v":1,"target":"linux","rows":[{"name":"garden.bench_count","ck":5,"median_ns":10.0,"p95_ns":16.0}]}}"# }
+    let data = performance_data(app, request, child, BENCH_BEFORE)?
+    assert data.results.len() == 1 && data.results[0].baseline_ns == .Some(8.0)
+    assert data.results[0].change_pct == .Some(25.0) && data.results[0].p95_ns == .Some(16.0)
+    assert !std.json.encode(data).contains("private") && performance_summary(data, "bench").contains("25.00%")
+    for text in [BENCH_BEFORE.replace(":5,", ":9,"), BENCH_BEFORE.replace("bench_count", "bench_other"), BENCH_BEFORE.replace("linux", "other")] {
+        let .Err(issue) = try performance_data(app, request, child, text) else { fail std.NotFound {} }
+        assert issue.code == "VAMP_PERFORMANCE_MISMATCH"
+    }
+    assert (try performance_data(app, request, child, "{}")) is .Err(_)
+}
+
+test "profile comparison keeps the native noise verdict and checks program identity and checksum" {
+    let app = context_app()
+    let request = PerformanceRequest { verb: "profile", mode: "compare", name: "before" }
+    let base = r#"{"schema":"blood.profile.receipt.v2","entry":"garden.main","triple":"linux","wall_ns":1000,"checksum":7}"#
+    let child = ChildReport { status: 0, stdout: r#"{"schema":"blood.profile.v1","ok":true,"exit_code":0,"target":{"entry":"garden.main","triple":"linux","checksum":7},"summary":{"wall_ns":500,"heap_allocs":4,"insns":219},"compare":{"verdict":"NOISE","note":"private","checksum_ok":true}}"# }
+    let data = performance_data(app, request, child, base)?
+    assert data.verdict == "NOISE" && data.results[0].change_pct == .Some(-50.0)
+    assert data.results[0].instructions == .Some(219) && data.results[0].heap_allocs == .Some(4)
+    assert !std.json.encode(data).contains("private")
+    assert (try performance_data(app, request, child, base.replace("garden.main", "other.main"))) is .Err(_)
+    assert (try performance_data(app, request, child, base.replace(":7}", ":9}"))) is .Err(_)
+    let missing = ChildReport { status: 1, stdout: r#"{"ok":false,"error":"no_benchmarks","message":"private"}"# }
+    let .Err(problem) = try performance_status(app, "bench", missing) else { fail std.NotFound {} }
+    assert problem.code == "VAMP_NO_BENCHMARKS" && !problem.message.contains("private")
+}
+
+test "baseline preflight refuses missing, occupied and linked destinations without invoking Blood" {
+    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+        let app = context_app()
+        std.sys.Fs.make_dir_all("/app/.vamp/performance")?
+        let request = PerformanceRequest { verb: "bench", mode: "compare", name: "trial" }
+        let path = "/app/${baseline_path(request, app)}"
+        let .Err(missing) = try measurement_attempt(app, request) else { fail std.NotFound {} }
+        assert missing.code == "VAMP_BASELINE_MISSING"
+        std.sys.write_text(path, "private")?
+        request.mode = "save"
+        let .Err(used) = try measurement_attempt(app, request) else { fail std.NotFound {} }
+        assert used.code == "VAMP_PLAN_CONFLICT" && std.sys.Fs.read_text(path)? == "private"
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.symlink("/elsewhere", path)?
+        let .Err(alias) = try measurement_attempt(app, request) else { fail std.NotFound {} }
+        assert alias.code == "VAMP_PLAN_CONFLICT"
+        app.entry = ""
+        let .Err(library) = try measurement_attempt(app, .{ verb: "profile" }) else { fail std.NotFound {} }
+        assert library.code == "VAMP_BLOOD_LIBRARY"
+    }
+}

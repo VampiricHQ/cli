@@ -1,0 +1,20 @@
+namespace vamp
+
+// Only this command trusts the supplied certificate bundle. Never fall back
+// to system trust if a requested local CA is missing or invalid.
+priv layer DatabaseRoots(ca: Option<str>): std.sys.TlsRoots needs { std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        if ca is .Some(path) {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65_536)?
+            return .Pem { bytes }
+        }
+        provide { std.sys.TlsRoots.Live } { std.sys.TlsRoots.system_roots()? }
+    }
+}
+
+priv fn db_ca_valid(origin: str, ca: Option<str>) -> bool {
+    if ca is .Some(path) {
+        return origin.starts_with("https://") && !path.trim().is_empty() && !path.starts_with("-")
+    }
+    true
+}

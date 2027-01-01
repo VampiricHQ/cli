@@ -6,6 +6,9 @@ priv struct ServerOptions {
     port: u16
     database: Option<str>
     with_db: bool
+    profile: Option<str>
+    queue: Option<str>
+    dry_run: bool
     tls_cert: Option<str>
     tls_key: Option<str>
     editor: bool
@@ -260,6 +263,10 @@ priv fn watched_build(cmd: std.sys.Command, signals: std.sys.SignalWatcher) -> C
 priv struct ServerRequest { name: str, options: ServerOptions, limits: vamp_web.ServerLimits }
 
 priv fn parse_server(name: str, args: [str], move options: ServerOptions) -> Action {
+    if !valid_dev_profile(name, options) {
+        return .Print(usage_error(name, code: "VAMP_DEV_PROFILE",
+            message: "Choose --profile web, jobs or full with vamp dev. Use --queue only for jobs or full.", next: "vamp help dev"))
+    }
     if options.with_db && (name != "dev" || options.database is .Some) {
         return .Print(usage_error(name, code: "VAMP_DEV_DATABASE",
             message: "Use --with-db only with vamp dev and omit --database.", next: "vamp help dev"))
@@ -319,6 +326,13 @@ priv fn server_commands() -> Vec<Command> {
             info.arguments[1] = "[--database PATH | --with-db]"
             info.description.push(" Use --with-db to start or reuse the prepared Hemocortex development database.")
             info.examples.push("vamp dev --with-db")
+            info.usage.push(" [--profile web|jobs|full [--queue NAME] [--dry-run]]")
+            info.arguments.push("[--profile web|jobs|full]")
+            info.arguments.push("[--queue NAME]")
+            info.arguments.push("[--dry-run]")
+            info.description.push(" Profiles watch assets, jobs adds a worker, and full also runs scheduled jobs.")
+            info.examples.push("vamp dev --with-db --profile full --queue default")
+            info.examples.push("vamp dev --profile jobs --dry-run --json")
         }
         entries.push(Command { info, handler: .Server })
     }
@@ -399,7 +413,7 @@ priv fn server_exit(name: str, status: std.sys.Exit) -> Reply {
 priv fn compile_server(app: Project, signals: std.sys.SignalWatcher, watching: bool) -> Reply
     needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process } fails { std.sys.IoError, Diagnostic } {
     provide { ToolRunner.Watched(signals) } {
-        let result = build_app(app)?
+        let result = if watching { build_local_app(app)? } else { build_app(app)? }
         if result.body.ok && (enhancement_registry(app.root)? ||
              (watching && vamp_browser.local_driver(std.sys.Env.var("VAMP_DEV_SESSION") ?? ""))) {
             try { compile_dev_islands(app)? } catch {
@@ -445,68 +459,123 @@ priv fn refresh_development(app: Project, options: ServerOptions, mut current: s
     current = development_command(move candidate)
 }
 
+priv struct ServerSession {
+    cmd: std.sys.Command
+    edits: EditWatch
+    active: Vec<Source>
+    pending: Option<DevChange> = .None
+    json: bool
+    port: u16 = 0
+    web_restarted: bool = false
+    worker_restarted: bool = false
+    next_tick: u64 = 0
+}
+
+priv fn announce_server(mut session: ServerSession, request: ServerRequest, ready: vamp_web.ServerReady)
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client } fails { std.sys.IoError } {
+    if session.pending is .Some(edit) {
+        announce_update(edit, ready.port)
+        session.active = session.edits.snapshot.clone()
+        session.pending = .None
+    }
+    session.port = ready.port
+    let line = std.json.encode(ready)
+    if request.options.profile is .Some {
+        let report = dev_report(request.options, "ready", ready.port)
+        std.sys.Stdio.eprintln(if session.json { std.json.encode(report) } else { dev_summary(report) })
+    }
+    if session.json { std.sys.Stdio.eprintln(line) } else { std.sys.Stdio.write_out_no_sigpipe("$line\n")? }
+}
+
+@derive(Copy)
+priv enum ServerEvent { Poll, Exited(std.sys.Exit), Stopped(std.sys.Exit), Rebuilt }
+
+// One poll serves both the single-server command and supervised profiles.
+// Rebuild and validate the next command while the current generation serves.
+priv fn poll_server(app: Project, request: ServerRequest, signals: std.sys.SignalWatcher,
+    mut session: ServerSession, mut child: std.sys.IoChild) -> ServerEvent
+    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Diagnostic } {
+    forward_child_stdout(mut child, 1_000_000)?
+    if child.try_wait()? is .Some(status) { return .Exited(status) }
+    if std.sys.Signals.wait(signals, .Some(150_000_000))? is .Some(signal) {
+        return .Stopped(drain(mut child, signal, request.limits.drain_ms)?)
+    }
+    if request.name != "dev" || !edit_ready(mut session.edits, source_snapshot(app)?) { return .Poll }
+    let edit = development_change(app.root, session.active, session.edits.snapshot)
+    std.sys.Stdio.eprintln("Rebuilding after ${std.json.encode(edit.path)}…")
+    let candidate = try { development_project(app)? } catch {
+        issue => {
+            let refused = failure("dev", issue)
+            std.sys.Stdio.eprintln("Rebuild refused. Serving the previous build.\n${render(refused)}")
+            return .Poll
+        },
+    }
+    let rebuilt = try { compile_server(candidate, signals, true)? } catch {
+        Diagnostic { code: "VAMP_CANCELLED", .. } => return .Stopped(drain(mut child, .Term, request.limits.drain_ms)?),
+        Diagnostic { code, message, .. } => failure("dev", Diagnostic { code, message }),
+        _ => ?,
+    }
+    if !rebuilt.body.ok {
+        std.sys.Stdio.eprintln("Rebuild failed. Serving the previous build.\n${render(rebuilt)}")
+        return .Poll
+    }
+    try {
+        refresh_development(candidate, request.options, mut session.cmd)?
+    } catch {
+        issue => {
+            std.sys.Stdio.eprintln("Restart refused. Serving the previous build.\n${issue.message}")
+            return .Poll
+        },
+    }
+    let status = drain(mut child, .Term, request.limits.drain_ms)?
+    if status != .Code(0) { return .Stopped(status) }
+    session.pending = .Some(edit)
+    .Rebuilt
+}
+
 priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std.sys.SignalWatcher) -> Reply
     needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } fails { std.sys.IoError, Diagnostic } {
     let watching = request.name == "dev"
     let cmd = server_command(app, request.options, watching)?
     if watching { cmd = development_command(move cmd) }
     let edits = EditWatch { snapshot: if watching { source_snapshot(app)? } else { [] } }
-    let active = edits.snapshot.clone()
-    let pending: Option<DevChange> = .None
+    let session = ServerSession { cmd, active: edits.snapshot.clone(), edits, json }
     let initial = compile_server(app, signals, watching)?
     if !initial.body.ok {
         initial.body.command = request.name.clone()
         return initial
     }
     loop {
-        let child = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true)?
+        let child = std.sys.spawn_io(session.cmd, stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true)?
         // Covers failed startup, read errors and timeouts as well as a reaped child.
         defer child.abort()
         let ready = read_ready(mut child, signals, request)?
-        if pending is .Some(edit) {
-            announce_update(edit, ready.port)
-            active = edits.snapshot.clone()
-            pending = .None
+        let event = if dev_jobs(request.options) {
+            errdefer { let _ = drain(mut child, .Term, request.limits.drain_ms) ?? std.sys.Exit.Code(1) }
+            dev_worker_session(app, request, signals, mut session, mut child, ready)?
+        } else {
+            announce_server(mut session, request, ready)?
+            let step = ServerEvent.Poll
+            while step is .Poll { step = poll_server(app, request, signals, mut session, mut child)? }
+            step
         }
-        let line = std.json.encode(ready)
-        if json { std.sys.Stdio.eprintln(line) } else { std.sys.Stdio.write_out_no_sigpipe("$line\n")? }
-        loop {
-            forward_child_stdout(mut child, 1_000_000)?
-            if child.try_wait()? is .Some(status) { return server_exit(request.name, status) }
-            if std.sys.Signals.wait(signals, .Some(150_000_000))? is .Some(signal) {
-                return server_exit(request.name, drain(mut child, signal, request.limits.drain_ms)?)
+        if event is .Rebuilt {
+            session.web_restarted = false
+            session.worker_restarted = false
+            session.next_tick = 0
+            continue
+        }
+        if event is .Exited(status) {
+            if request.options.profile is .None { return server_exit(request.name, status) }
+            retry_web(mut session)?
+            continue
+        }
+        if event is .Stopped(status) {
+            let result = server_exit(request.name, status)
+            if request.options.profile is .Some {
+                result.body.data.dev_profile = .Some(dev_report(request.options, "stopped", session.port))
             }
-            if !watching || !edit_ready(mut edits, source_snapshot(app)?) { continue }
-            let edit = development_change(app.root, active, edits.snapshot)
-            std.sys.Stdio.eprintln("Rebuilding after ${std.json.encode(edit.path)}…")
-            let candidate = try { development_project(app)? } catch {
-                issue => {
-                    let refused = failure("dev", issue)
-                    std.sys.Stdio.eprintln("Rebuild refused. Serving the previous build.\n${render(refused)}")
-                    continue
-                },
-            }
-            let rebuilt = try { compile_server(candidate, signals, watching)? } catch {
-                Diagnostic { code: "VAMP_CANCELLED", .. } => return server_exit(request.name, drain(mut child, .Term, request.limits.drain_ms)?),
-                Diagnostic { code, message, .. } => failure("dev", Diagnostic { code, message }),
-                _ => ?,
-            }
-            if !rebuilt.body.ok {
-                std.sys.Stdio.eprintln("Rebuild failed. Serving the previous build.\n${render(rebuilt)}")
-                continue
-            }
-            try {
-                refresh_development(candidate, request.options, mut cmd)?
-            } catch {
-                issue => {
-                    std.sys.Stdio.eprintln("Restart refused. Serving the previous build.\n${issue.message}")
-                    continue
-                },
-            }
-            let status = drain(mut child, .Term, request.limits.drain_ms)?
-            if status != .Code(0) { return server_exit(request.name, status) }
-            pending = .Some(edit)
-            break
+            return result
         }
     }
 }
@@ -515,6 +584,10 @@ priv fn run_server(request: ServerRequest, json: bool) -> Reply
     needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
     try {
         let app = compatible_project(std.sys.Fs.resolve(".")?)?
+        if request.options.profile is .Some {
+            let plan = dev_preflight(app, request.options)?
+            if !plan.body.ok || request.options.dry_run { return plan }
+        }
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer signals.close()?
         if request.options.with_db { return dev_with_database(app, request, json, signals)? }

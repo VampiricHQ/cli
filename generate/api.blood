@@ -15,21 +15,22 @@ priv fn public_spec(root: str, spec: ResourceSpec) -> ResourceSpec needs { std.s
     let error = plan_problem(names.model, "Generate the model first, then run vamp generate controller ${names.record} --output json without fields")
     if !spec.fields.is_empty() { fail error }
     let paths: Vec<str> = [names.model.clone()]
-    for kind in ["resource", "model", "scaffold"] { paths.push(receipt_path("generate $kind", spec)?) }
+    let owners: Vec<str> = ["resource", "model", "scaffold", "feature"]
+    for kind in owners { paths.push(receipt_path("generate $kind", spec)?) }
     let state = snapshot(root, paths)?
     let model = original(state, names.model)? ?? fail error
     if !model.contains("struct ${names.record} {\n    id: i64,") || !model.contains("fn page_visible_${names.plural}(") ||
        !model.contains("fn visible_${names.plural}(") { fail error }
     let result = spec.clone()
     let found = false
-    for kind in ["resource", "model", "scaffold"] {
+    for kind in owners {
         let path = receipt_path("generate $kind", spec)?
         let text = original(state, path)? ?? continue
         let prior = std.json.decode<Receipt>(text) ?? fail error
-        if found || prior.version != 1 || prior.generator != "generate $kind" || prior.model != names.record ||
-           prior.plural != names.plural { fail error }
+        if found { fail plan_problem(path, "Multiple generators claim the same model") }
+        if prior.model != names.record || prior.plural != names.plural { fail error }
         found = true
-        let declared = existing_spec(prior, path)?
+        let declared = checked_model_spec(prior, path)?
         result.owned = kind == "scaffold" && declared.owned
         for field in declared.fields {
             if field.kind != .Text || field.initial is .Some || field.reference is .Some { continue }
@@ -127,6 +128,7 @@ priv fn __PLURAL___json(req: http.Request, action: str) -> http.Response needs {
     if spec.owned {
         source = source.replace("    ResourceRoutes {\n", OWNED_API_ROUTES)
             .replace("needs { sql.Db } {\n    let collection", OWNED_API_DISPATCH)
+        source.push(OWNED_API_CLIENT)
     }
     let guard = if uses_display_rule(ctx, spec) {
         r#"        for row in rows {

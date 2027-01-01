@@ -73,7 +73,6 @@ priv fn blood_command(root: str, args: Vec<str>, selection: str) -> std.sys.Comm
     let cmd = tool_command(root, "blood", args.clone(), "")
     let env = cmd.env ?? []
     if !selection.is_empty() { env.push("BLOOD_TOOLCHAIN=$selection") }
-    if std.sys.Env.var("BLOOD_OFFLINE") == .Some("1") { env.push("BLOOD_OFFLINE=1") }
     cmd.env = .Some(env)
     cmd
 }

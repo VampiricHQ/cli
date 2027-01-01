@@ -1,0 +1,36 @@
+namespace vamp_test
+
+@timeout(ms: 300_000)
+test "a real property test fails at seed zero, replays the reduced witness and passes after repair" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("property")?
+        std.sys.Fs.create_dir(root)?
+        std.sys.write_text("$root/package.blood", r#"Package { name: "seeded", version: "0.1.0", toolchain: "0.0.24" }"#)?
+        let source = r#"namespace seeded
+test "page size matches row count" (seed: u64, mut random: std.Tape) {
+    let count = random.pick(1000)
+    assert count / 25 * 25 >= count
+}
+"#
+        std.sys.write_text("$root/tests.blood", source)?
+        let first = app_invoke(cli, root, ["test", "--seed", "0", "--json"])?
+        std.r#test.assert_eq(first.stdout, first.status, .Code(1))
+        let report = std.json.decode<CliResponse>(first.stdout)?
+        assert report.errors[0].get("seed")?.as_u64() == .Some(0)
+        let replay = report.errors[0].get("replay")?
+        let token = (replay.as_str() ?? fail std.NotFound {}).clone()
+        assert token == "bt1_34_seeded.page size matches row count_0_1"
+        let args: Vec<str> = ["test", "--replay", token.clone(), "--json"]
+        let repeat = app_invoke(cli, root, args)?
+        std.r#test.assert_eq(repeat.stdout, repeat.status, .Code(1))
+        assert std.json.decode<CliResponse>(repeat.stdout)?.errors[0].get("replay")? == .Str(token)
+        std.sys.write_text("$root/tests.blood", source.replace("count / 25", "(count + 24) / 25"))?
+        let fixed = app_invoke(cli, root, args)?
+        std.r#test.assert_eq(fixed.stdout, fixed.status, .Code(0))
+        assert std.json.decode<CliResponse>(fixed.stdout)?.data.get("count")?.as_u64() == .Some(1)
+    }
+}

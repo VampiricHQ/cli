@@ -1,0 +1,61 @@
+namespace vamp
+
+test "lint requires both preview flags and keeps ordinary reporting independent" {
+    let .Tool(lint) = dispatch(["lint", "--limit", "3"]).action else { fail std.NotFound {} }
+    assert !lint.lint_preview && lint.options.limit == .Some(3)
+    let invocation = dispatch(["--json", "lint", "--dry-run", "--fix", "--limit", "1", "--verbose"])
+    let .Tool(tool) = invocation.action else { fail std.NotFound {} }
+    assert invocation.json && tool.lint_preview && tool.options.limit == .Some(1) && tool.options.verbose
+    let invalid: Vec<Vec<str>> = [["lint", "--fix"], ["lint", "--dry-run"], ["lint", "--fix", "--dry-run", "--fix"],
+        ["lint", "--fix", "--dry-run", "--limit", "0"], ["lint", "--fix", "--dry-run", "--apply"], ["check", "--lint", "--fix"]]
+    for args in invalid { assert immediate(args).status is .Usage }
+}
+
+priv layer ToolRunner.PreviewLint: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.program != "blood" || cmd.cwd != "/project" ||
+           cmd.args != ["--json", "lint", "src", "--fix", "--dry-run", "--frozen"] ||
+           !(cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.28") || !(cmd.env ?? []).contains("BLOOD_TOOLCHAIN_AUTO=0") {
+            fail blood_issue("Unexpected compiler or invocation")
+        }
+        ChildReport { status: 0, stdout: r#"{"ok":true,"sites":2,"written":false,"remaining":0,"lint":{"schema_version":1,"count":2,"findings":[{"rule":"redundant_self_copy","severity":"warning","fixable":true,"span":{"file":"src/a.blood","line":7,"col":5,"snippet":"private"},"suggestion":"remove the copy"},{"rule":"needless_clone","severity":"warning","fixable":true,"message":"private"}]}}"# }
+    }
+}
+
+test "lint preview requests the pinned compiler, bounds proposed fixes and omits snippets" {
+    provide { std.sys.Env.Test, ToolRunner.PreviewLint } {
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.24")
+        let app = context_app()
+        app.workspace = "/project"
+        app.member = "src"
+        app.pin = "0.0.28"
+        let reply = preview_lint(app, .{ limit: .Some(1) })?
+        let data = reply.body.data
+        assert reply.body.ok && data.count == .Some(2) && data.lint_findings == .Some(2) && data.truncated == .Some(1)
+        assert data.changes.len() == 1 && data.changes[0].path == "a.blood" && data.changes[0].operation == "preview"
+        assert render(reply).contains("redundant_self_copy:7:5") && !std.json.encode(reply.body).contains("private")
+        assert render(reply).contains("Omitted  1") && !render(reply).contains("additional failure")
+    }
+}
+
+test "lint preview accepts plain scans with no fixes and keeps remaining warnings as failures" {
+    let empty = ChildReport { status: 0, stdout: r#"{"schema_version":1,"count":0,"findings":[]}"# }
+    let clean = lint_preview_reply(context_app(), empty, .{})?
+    assert clean.body.ok && clean.body.data.count == .Some(0) && clean.body.data.changes.is_empty()
+    let warning = ChildReport { status: 1, stdout: r#"{"schema_version":1,"count":1,"findings":[{"rule":"unused_local","severity":"warning","fixable":false,"message":"private"}]}"# }
+    let reply = lint_preview_reply(context_app(), warning, .{})?
+    assert !reply.body.ok && reply.status is .Failed && reply.body.data.failed == .Some(1)
+    assert reply.body.errors[0].code == "VAMP_LINT" && !render(reply).contains("private")
+}
+
+test "unsupported flags, malformed previews, escaping paths and reported writes never claim success" {
+    let refusal = ChildReport { status: 2, stdout: r#"{"ok":false,"error":"unknown_flag","flag":"--dry-run","message":"private"}"# }
+    let .Err(issue) = try lint_preview_reply(context_app(), refusal, .{}) else { fail std.NotFound {} }
+    assert issue.code == "VAMP_LINT_UNSUPPORTED" && !issue.message.contains("private")
+    for text in ["private", r#"{"ok":true,"sites":1,"written":true,"remaining":0,"lint":{"schema_version":1,"count":0,"findings":[]}}"#,
+        r#"{"ok":true,"sites":1,"written":false,"remaining":0,"lint":{"schema_version":1,"count":1,"findings":[{"rule":"copy","severity":"warning","fixable":true,"span":{"file":"../private.blood","line":1,"col":1}}]}}"#] {
+        let child = ChildReport { status: 0, stdout: text.clone() }
+        let .Err(bad) = try lint_preview_reply(context_app(), child, .{}) else { fail std.NotFound {} }
+        assert bad.code == "VAMP_LINT_REPORT" && !bad.message.contains("private")
+    }
+}

@@ -1,0 +1,110 @@
+namespace vamp
+
+// The operator owns the managed directories and verifies complete recovery
+// sets. The CLI accepts only bounded summaries with no paths or key material.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ReplicaGeneration {
+    generation: str
+    copies: u64
+    sequence: u64
+    through_ns: i64
+    bytes: u64
+    original_bytes: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ReplicaRetirement {
+    status: str
+    destination: str
+    generation: str
+    replacement: str
+    @std.Json(omit_empty) approval: str = ""
+    oldest_ns: i64
+    through_ns: i64
+    replacement_oldest_ns: i64
+    replacement_through_ns: i64
+    retained_generations: u64
+    files: u64
+    bytes: u64
+    original_bytes: u64
+    shared_files: u64
+    shared_bytes: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ReplicaInventory {
+    status: str
+    destination: str
+    generations: Vec<ReplicaGeneration>
+    unique_files: u64
+    unique_bytes: u64
+    @std.Json(omit_empty) pending: Option<ReplicaRetirement> = .None
+}
+
+priv fn valid_retirement(plan: ReplicaRetirement, destination: str) -> bool {
+    // Exact re-encoding also rejects an explicit empty approval on previews.
+    if plan.status == "preview" {
+        if !plan.approval.is_empty() { return false }
+    } else if !protection_digest(plan.approval) { return false }
+    if plan.destination != destination || !protection_digest(plan.generation) ||
+        !protection_digest(plan.replacement) || plan.generation == plan.replacement ||
+        plan.oldest_ns < 0 || plan.oldest_ns > plan.through_ns ||
+        plan.replacement_oldest_ns < 0 || plan.replacement_oldest_ns > plan.replacement_through_ns ||
+        plan.replacement_through_ns < plan.through_ns ||
+        plan.retained_generations < 1 || plan.retained_generations >= 256 { return false }
+    if plan.files > 128 || plan.shared_files > 128 || plan.files + plan.shared_files > 128 ||
+        plan.files + plan.shared_files == 0 || plan.original_bytes > plan.bytes { return false }
+    (plan.files == 0) == (plan.bytes == 0) && (plan.shared_files == 0) == (plan.shared_bytes == 0)
+}
+
+priv fn replica_inventory(verb: str, destination: str, raw: str) -> bool {
+    let report = std.json.decode<ReplicaInventory>(raw) ?? return false
+    let count = report.generations.len()
+    let status = if verb == "replica-init" { "initialized" } else { "listed" }
+    if report.status != status || report.destination != destination || count > 256 ||
+        (verb == "replica-init" && count != 0) ||
+        (count == 0) != (report.unique_files == 0) || (count == 0) != (report.unique_bytes == 0) ||
+        report.unique_files > 128 * count { return false }
+    let ids = Vec.new<str>()
+    let through = 0i64
+    let sequence = 0u64
+    for item in report.generations {
+        if !protection_digest(item.generation) || ids.contains(item.generation) ||
+            item.copies == 0 || item.copies > 64 || item.copies > report.unique_files ||
+            item.through_ns < through || item.sequence < sequence || item.bytes == 0 || item.original_bytes > item.bytes ||
+            item.bytes > report.unique_bytes { return false }
+        ids.push(item.generation.clone())
+        through = item.through_ns
+        sequence = item.sequence
+    }
+    if report.pending is .Some(plan) {
+        if plan.status != "review" || !valid_retirement(plan, destination) ||
+            plan.retained_generations + 1 != count || !ids.contains(plan.generation) ||
+            ids[count - 1] != plan.replacement || plan.replacement_through_ns != through { return false }
+        for item in report.generations {
+            if item.generation == plan.generation && (item.through_ns != plan.through_ns ||
+                plan.bytes > item.bytes || plan.shared_bytes != item.bytes - plan.bytes) { return false }
+        }
+    }
+    std.json.encode(report) == raw
+}
+
+priv fn replica_retention_result(args: [str], raw: str) -> bool {
+    if args.len() < 5 || !history_alias(args[3]) { return false }
+    let verb = args[1]
+    if verb == "replica-init" || verb == "replica-list" {
+        return args.len() == 5 && replica_inventory(verb, args[3], raw)
+    }
+    let plan = std.json.decode<ReplicaRetirement>(raw) ?? return false
+    if !valid_retirement(plan, args[3]) || std.json.encode(plan) != raw { return false }
+    match verb {
+        "replica-preview" => args.len() == 6 && plan.status == "preview" && plan.generation == args[5],
+        "replica-plan" => args.len() == 6 && plan.status == "review" && plan.generation == args[5],
+        "replica-expire" => args.len() == 7 && plan.status == "retired" && plan.generation == args[5] &&
+            plan.approval == args[6],
+        _ => false,
+    }
+}

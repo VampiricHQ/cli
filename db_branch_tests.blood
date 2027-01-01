@@ -1,0 +1,162 @@
+namespace vamp
+
+test "branch commands distinguish local holds from reviews and require an explicit instant" {
+    let approval = std.text.repeat("b",64)
+    for verb in ["branch-plan","branch-hold","branch-release-plan","branch-release","branch-list"] {
+        let mutate = verb == "branch-hold" || verb == "branch-release"
+        let timed = verb == "branch-plan" || verb == "branch-hold"
+        let help = immediate(["help","db","protection",verb.clone()])
+        assert help.body.ok && help.body.data.commands.len() == 1
+        let info = help.body.data.commands[0]
+        assert info.path == "db protection $verb" && !info.requires_app && info.mutating == mutate
+        assert info.usage.contains("UTC_NS") == timed && info.usage.contains("APPROVAL") == mutate
+        let expected: Vec<str> = ["protection",verb.clone(),"private state"]
+        if verb != "branch-list" { expected.push("draft-1") }
+        if timed { expected.push("9223372036854775807") }
+        if mutate { expected.push(approval.clone()) }
+        let words: Vec<str> = ["db","--json"]
+        for arg in expected { words.push(arg.clone()) }
+        let request = dispatch(words)
+        let .DbProtection(name,args) = request.action else { fail std.NotFound {} }
+        assert request.json && name == info.path && args == expected
+        if timed {
+            for ns in ["latest","01","+1","-1"," 1","9223372036854775808","1.0","1e2"] {
+                let bad = words.clone()
+                bad[6] = ns.clone()
+                assert immediate(bad).status is .Usage
+            }
+        }
+        if verb != "branch-list" {
+            for alias in ["","Draft","draft/name","draft_1","2draft","-draft",std.text.repeat("d",49)] {
+                let bad = words.clone()
+                bad[5] = alias.clone()
+                assert immediate(bad).status is .Usage
+            }
+        }
+        if mutate {
+            for token in [approval.upper(),std.text.repeat("a",63),std.text.repeat("g",64)] {
+                let bad = words.clone()
+                bad[bad.len()-1] = token.clone()
+                assert immediate(bad).status is .Usage
+            }
+        }
+        words.push("extra")
+        assert immediate(words).status is .Usage
+    }
+    assert branch_arguments("branch-plan",["state",std.text.repeat("d",48),"0"])
+    assert immediate(["db","protection","branch-hold","state","draft","0"]).status is .Usage
+    assert immediate(["db","protection","branch-release","state","draft"]).status is .Usage
+}
+
+test "branch probes and list receive no aliases and releases omit the key" {
+    provide { std.sys.Env.Test } {
+        for name in ["HC_BACKUP_DEST_OFFSITE","HC_BACKUP_ORIGINALS_MEDIA","HC_BACKUP_KEY_BACKUP_KEY",
+            "HC_BACKUP_RECEIPTS_SAFE","HC_BACKUP_UNRELATED","DATABASE_URL"] {
+            std.sys.Env.Test.set(name,"/private/$name")
+        }
+        for verb in ["branch-plan","branch-hold","branch-release-plan","branch-release","branch-list"] {
+            let (probe,capability,limit) = protection_probe(verb)
+            assert probe == "--branch-version" && capability == "protection_branch=1" && limit == 16_385
+            assert maintenance_invocation("/operator",["protection",probe]).env == .Some([])
+            let cmd = protection_command("/operator",["protection",verb.clone(),"state"])
+            let aliases = cmd.env ?? fail std.NotFound {}
+            if verb == "branch-list" {
+                assert aliases.is_empty()
+            } else {
+                for name in ["HC_BACKUP_DEST_OFFSITE","HC_BACKUP_ORIGINALS_MEDIA"] {
+                    assert aliases.contains("$name=/private/$name")
+                }
+                if verb.starts_with("branch-release") {
+                    assert aliases.len() == 2
+                } else {
+                    assert aliases.len() == 3 && aliases.contains("HC_BACKUP_KEY_BACKUP_KEY=/private/HC_BACKUP_KEY_BACKUP_KEY")
+                }
+            }
+        }
+    }
+}
+
+priv fn branch_fixture(status: str) -> BranchReview {
+    BranchReview { status: status.clone(), branch: "draft-1", at_ns: 1798783500000000000, sequence: 7,
+        copy_id: std.text.repeat("a",32), objects: 4096, bytes: 1_073_741_824, approval: std.text.repeat("b",64) }
+}
+
+priv fn branch_stdout(raw: str) -> std.sys.BytesOutput {
+    std.sys.BytesOutput { status: .Code(0), stdout: std.bytes.of_str("$raw\n"), stderr: std.bytes.of_str("fixture-private") }
+}
+
+test "branch reviews and mutations bind the exact action, branch, requested time and approval" {
+    for (verb,status) in [("branch-plan","review"),("branch-hold","held"),
+        ("branch-release-plan","release_review"),("branch-release","released")] {
+        let report = branch_fixture(status)
+        let raw = std.json.encode(report)
+        let args: Vec<str> = ["protection",verb.clone(),"fixture-private","draft-1"]
+        let timed = !verb.starts_with("branch-release")
+        if timed { args.push("1798783500000000000") }
+        let mutate = !verb.ends_with("-plan")
+        if mutate { args.push(report.approval.clone()) }
+        let response = protection_output("db protection $verb",args,branch_stdout(raw))
+        assert response.body.ok && render(response) == "$raw\n"
+        response.json = true
+        assert render(response).contains("\"protection\":$raw") && !render(response).contains("fixture-private")
+        assert !branch_result(args,raw.replace("draft-1","draft-2"))
+        assert !branch_result(args,raw.replace(status,"other"))
+        if timed { assert !branch_result(args,raw.replace("1798783500000000000","1798783500000000001")) }
+        if mutate { assert !branch_result(args,raw.replace(report.approval,std.text.repeat("c",64))) }
+    }
+}
+
+test "malformed and interrupted branch results fail without echoing paths or approvals" {
+    let args = ["protection","branch-plan","fixture-private","draft-1","1798783500000000000"]
+    let name = "db protection branch-plan"
+    let report = branch_fixture("review")
+    let raw = std.json.encode(report)
+    for bad in [raw.replace("\"sequence\":7","\"sequence\":0"),
+        raw.replace("\"sequence\":7","\"sequence\":7,\"sequence\":7"),
+        raw.replace("\"sequence\":7","\"sequence\":7,\"file\":\"fixture-private\""),
+        raw.replace("\"objects\":4096,\"bytes\":1073741824","\"bytes\":1073741824,\"objects\":4096"),
+        raw.replace(report.copy_id,report.copy_id.upper()),raw.replace(report.copy_id,std.text.repeat("a",31)),
+        raw.replace(report.approval,report.approval.upper()),raw.replace(report.approval,std.text.repeat("c",63)),
+        raw.replace("4096","0"),raw.replace("4096","4097"),raw.replace("1073741824","0"),
+        raw.replace("1073741824","1073741825")," $raw","$raw\n$raw",std.text.repeat("x",16_385)] {
+        let denied = protection_output(name,args,branch_stdout(bad))
+        assert !denied.body.ok && !render(denied).contains(report.approval) && !render(denied).contains("fixture-private")
+    }
+    let partial = branch_stdout(raw)
+    partial.truncated = true
+    assert !protection_output(name,args,partial).body.ok
+    for code in [1u8,2] {
+        let failed = branch_stdout(raw)
+        failed.status = .Code(code)
+        let denied = protection_output(name,args,failed)
+        assert exit_code(denied.status) == code && !render(denied).contains(report.approval) && !render(denied).contains("fixture-private")
+    }
+}
+
+priv fn branch_list_fixture(count: u64, objects: u64) -> str {
+    let branches = Vec.new<BranchHold>()
+    for i in 0u64..count {
+        branches.push(BranchHold { branch: "preview-$i", at_ns: 0, sequence: 1,
+            copy_id: std.text.repeat("a",32), objects, bytes: 8192 })
+    }
+    std.json.encode(BranchList { branches })
+}
+
+test "branch list accepts bounded unique holds without approvals or private fields" {
+    let args = ["protection","branch-list","fixture-private"]
+    let name = "db protection branch-list"
+    let full = branch_list_fixture(16,256)
+    for raw in ["{\"branches\":[]}",branch_list_fixture(1,4096),full.clone()] {
+        let response = protection_output(name,args,branch_stdout(raw))
+        assert response.body.ok && render(response) == "$raw\n" && !render(response).contains("approval")
+    }
+    let approval = std.text.repeat("b",64)
+    for bad in [branch_list_fixture(17,1),branch_list_fixture(2,2049),full.replace("preview-0","preview-1"),
+        full.replace("preview-0","../fixture-private"),full.replace("\"at_ns\":0","\"at_ns\":-1"),
+        full.replace("\"sequence\":1","\"sequence\":0"),full.replace("\"bytes\":8192","\"bytes\":0"),
+        full.replace("\"at_ns\":0","\"at_ns\":0,\"approval\":\"$approval\""),
+        full.replace("\"branches\":","\"path\":\"fixture-private\",\"branches\":")] {
+        let denied = protection_output(name,args,branch_stdout(bad))
+        assert !denied.body.ok && !render(denied).contains(approval) && !render(denied).contains("fixture-private")
+    }
+}

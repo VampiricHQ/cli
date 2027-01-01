@@ -1,0 +1,146 @@
+namespace vamp
+
+priv fn recovery_related_arguments(args: [str], apply: bool) -> bool {
+    let count = if apply { 6u64 } else { 5u64 }
+    args.len() == count && args[3] != "studio" && (!apply || protection_digest(args[5]))
+}
+
+// These identifiers and counts describe the private review. Owner identities,
+// grants, access files, cell values and filenames stay with the operator.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryRelatedChange {
+    project: i64
+    child: str
+    row: i64
+    source_revision: i64
+    replacement: i64
+    fields: u64
+    parent: str
+    parent_id: i64
+    earlier_parent_revision: i64
+    parent_revision: i64
+    receipt_table_created: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryRelatedReceipt {
+    version: i64
+    status: str
+    earlier: HistoryRecovery
+    current: HistoryRecovery
+    output: HistoryRecovery
+    binding: str
+    access: RecoveryAccess
+    change: RecoveryRelatedChange
+    checks: Vec<str>
+    @std.Json(omit_empty) approval: str = ""
+}
+
+// A separate public shape excludes table names as well as all approval,
+// credential, binding and archive fields from a private review.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RelatedRowPreview {
+    project: i64
+    row: i64
+    source_revision: i64
+    replacement: i64
+    fields: u64
+    parent_id: i64
+    earlier_parent_revision: i64
+    parent_revision: i64
+    receipt_table_created: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryRelatedPreview {
+    version: i64
+    review_id: str
+    sequence: u64
+    prepared_sequence: u64
+    records: u64
+    access: RecoveryCounts
+    cancelled_uploads: u64
+    checks: Vec<str>
+    earlier_sequence: u64
+    related: RelatedRowPreview
+}
+
+priv fn recovery_related_table(name: str) -> bool {
+    if name.is_empty() || name.len() > 63 || name.starts_with("hc_") || !std.text.is_ascii_lower(name.byte(0)) {
+        return false
+    }
+    for i in 1u64..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '_' { return false }
+    }
+    true
+}
+
+priv fn recovery_related_row(c: RelatedRowPreview) -> bool {
+    c.project > 0 && c.row > 0 && c.source_revision > 0 && c.replacement > 0 && c.replacement != c.row &&
+        c.fields >= 1 && c.fields <= 62 && c.parent_id > 0 && c.earlier_parent_revision > 0 &&
+        c.parent_revision >= c.earlier_parent_revision
+}
+
+priv fn recovery_related_selection(c: RecoveryRelatedChange) -> RelatedRowPreview {
+    RelatedRowPreview { project: c.project, row: c.row, source_revision: c.source_revision,
+        replacement: c.replacement, fields: c.fields, parent_id: c.parent_id,
+        earlier_parent_revision: c.earlier_parent_revision, parent_revision: c.parent_revision,
+        receipt_table_created: c.receipt_table_created }
+}
+
+priv fn recovery_related_change(c: RecoveryRelatedChange) -> bool {
+    recovery_related_table(c.child) && recovery_related_table(c.parent) && c.child != c.parent &&
+        recovery_related_row(recovery_related_selection(c))
+}
+
+priv fn recovery_related_access(records: u64, a: RecoveryCounts, checks: Vec<str>) -> bool {
+    a.members > 0 && recovery_counts(records, .None, .Some(a), .None, 0, checks, true) &&
+        records > a.current_members + a.current_shares
+}
+
+priv fn recovery_related_preview(raw: str) -> bool {
+    if raw.len() > RECOVERY_PREVIEW_BYTES { return false }
+    let p = std.json.decode<RecoveryRelatedPreview>(raw) ?? return false
+    std.json.encode(p) == raw && p.version == 3 && protection_digest(p.review_id) &&
+        p.earlier_sequence < p.sequence && p.prepared_sequence > p.sequence &&
+        p.prepared_sequence - p.sequence == 2 && p.cancelled_uploads == 0 &&
+        recovery_related_access(p.records, p.access, p.checks) && recovery_related_row(p.related)
+}
+
+priv fn recovery_related_totals(r: RecoveryRelatedReceipt) -> bool {
+    let a = recovery_access_counts(r.access) ?? return false
+    if !recovery_related_access(r.current.records, a, r.checks) { return false }
+    // Remove bounded access counts from each side. The two extra records
+    // are the replacement child and its receipt. Never add to an untrusted
+    // archive total or subtract from a smaller unsigned value.
+    let added = a.members + a.shares + 2
+    let tables = if r.change.receipt_table_created { 1u64 } else { 0u64 }
+    r.output.sequence - r.current.sequence == 2 &&
+        r.output.tables >= r.current.tables && r.output.tables - r.current.tables == tables &&
+        r.output.records >= added &&
+        r.output.records - added == r.current.records - a.current_members - a.current_shares
+}
+
+priv fn recovery_related_result(args: [str], value: std.json.Value) -> bool {
+    if args[1] == "related-preview" {
+        return args.len() == 3 && recovery_related_preview(std.json.encode(value))
+    }
+    let apply = args[1] == "related-apply"
+    if (!apply && args[1] != "related-plan") || !recovery_related_arguments(args[2..args.len()], apply) { return false }
+    let raw = std.json.encode(value)
+    let r = std.json.decode<RecoveryRelatedReceipt>(raw) ?? return false
+    if std.json.encode(r) != raw || r.version != 1 || !protection_digest(r.binding) ||
+        !recovery_archives(r.earlier, r.current, r.output) || !recovery_related_change(r.change) ||
+        !recovery_related_totals(r) { return false }
+    let token = if apply { args[7].clone() } else { r.approval.clone() }
+    if !protection_digest(token) || (!apply && r.status != "review") ||
+        (apply && (!r.approval.is_empty() || (r.status != "prepared" && r.status != "replayed"))) { return false }
+    r.status = "review"
+    r.approval = ""
+    std.enc.hex_32(std.crypto.sha256("hc-related-recovery-1/${std.json.encode(r)}")) == token
+}

@@ -206,8 +206,8 @@ priv fn copy_upgrade(app: Project, stage: str, work: Prepared, inputs: [ReleaseF
         if digest_file(stage, path)? != source { fail plan_problem(path, "Source changed during staging") }
     }
     for file in work.state.files {
-        if file.path.starts_with(".vamp/generators/") && file.content is .Some(content) {
-            std.sys.Fs.make_dir_all("$stage/.vamp/generators")?
+        if (file.path.starts_with(".vamp/generators/") || file.path == IMAGE_RECEIPT) && file.content is .Some(content) {
+            std.sys.Fs.make_dir_all(std.path.parent("$stage/${file.path}") ?? stage)?
             exclusive("$stage/${file.path}", content)?
         }
     }

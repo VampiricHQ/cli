@@ -48,8 +48,8 @@ priv fn change___NAME__(owner: i64, id: i64, verb: vamp_web.WriteVerb, data: vam
             let changes = vamp_web.PendingChanges {}
             let version = data.version
             if verb == .Create {
-                let title = data.values[0]
-                let body = data.values[1]
+                let title = vamp_web.normalized_text(data.values[0])
+                let body = vamp_web.normalized_text(data.values[1])
                 let created = sql"INSERT INTO \"__PLURAL__\" (owner_id, title, body)
                     SELECT $owner, $title, $body FROM identities WHERE id = $owner AND active = TRUE
                     RETURNING id, title, body, lock_version".returning_one<__RECORD__Version>()?
@@ -57,14 +57,20 @@ priv fn change___NAME__(owner: i64, id: i64, verb: vamp_web.WriteVerb, data: vam
             }
             let old = owned___NAME__(owner, id)?
             if old.lock_version != version { return (__RECORD__Result.Conflict, changes) }
+            if verb == .Update && old.title == vamp_web.normalized_text(data.values[0]) &&
+                old.body == vamp_web.normalized_text(data.values[1]) {
+                let active = sql"SELECT COUNT(*) FROM identities WHERE id = $owner AND active = TRUE".scalar<i64>()?
+                if active != 1 { fail sql.Error.NotFound }
+                return (__RECORD__Result.Saved(old), changes)
+            }
             let before = visible___PLURAL__(.Some(id))?
             let row = if verb == .Destroy {
                 sql"DELETE FROM \"__PLURAL__\" WHERE id = $id AND owner_id = $owner AND lock_version = $version
                     AND EXISTS (SELECT 1 FROM identities WHERE id = $owner AND active = TRUE)
                     RETURNING id, title, body, lock_version".returning_one<__RECORD__Version>()?
             } else {
-                let title = data.values[0]
-                let body = data.values[1]
+                let title = vamp_web.normalized_text(data.values[0])
+                let body = vamp_web.normalized_text(data.values[1])
                 sql"UPDATE \"__PLURAL__\" SET title = $title, body = $body, lock_version = lock_version + 1
                     WHERE id = $id AND owner_id = $owner AND lock_version = $version
                     AND EXISTS (SELECT 1 FROM identities WHERE id = $owner AND active = TRUE)

@@ -1,0 +1,77 @@
+namespace vamp_test
+
+priv fn content_call(base: std.sys.Command, args: [str], status: u8 = 0) -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let cmd = base.clone()
+    cmd.args = ["db", "content", "--json"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("content ${args[0]}", result.status, .Code(status))
+    assert result.stderr.is_empty() && result.stdout.lines().len() == 1
+    assert !result.stdout.contains("fixture-private") && !result.stdout.contains("application/pdf")
+    let reply = std.json.decode<CliResponse>(result.stdout)?
+    assert reply.v == 1 && reply.ok == (status == 0)
+    if status == 0 { reply.data.get("content")? } else { reply.errors[0].clone() }
+}
+
+@timeout(ms: 120_000)
+test "offline content review counts capabilities and validates private field values without importing them" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let selected = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        if selected is .None { std.r#test.skip("Select a Hemocortex operator with content review support") }
+        let helper = selected ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let schema = r#"{"format":"hemocortex-schema","version":2,"tables":[
+            {"name":"stories","kind":"rich_text","blocks":["paragraph","image"],"marks":["bold","row"],
+            "columns":[{"name":"cover","kind":"image","alt":"required"},
+            {"name":"gallery","kind":"image","many":true,"max":4},
+            {"name":"download","kind":"file","accept":["application/pdf"]}]}]}"#
+        let body = r#"{"version":1,"blocks":[
+            {"key":"intro","kind":"paragraph","spans":[{"key":"words","text":"fixture-private","marks":["source"]}]},
+            {"key":"photo","kind":"image","image":{"key":"photo","asset":{"project":8,"id":3,"version":1},"alt":"fixture-private"}}],
+            "marks":[{"key":"source","kind":"row","target":{"project":8,"table":"stories","row":9}}]}"#
+        let gallery = r#"[{"key":"left","asset":{"project":8,"id":3,"version":1},"alt":"fixture-private"},
+            {"key":"right","asset":{"project":8,"id":3,"version":1},"decorative":true}]"#
+        let file = r#"[{"key":"pdf","asset":{"project":8,"id":7,"version":2}}]"#
+        let input = "fixture-private schema.json"
+        let value = "fixture-private field.json"
+        std.sys.write_text("$root/$input", schema)?
+        std.sys.write_text("$root/$value", body)?
+        let before = std.sys.Fs.list(root)?.len()
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 15_000_000_000
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", "HC_BACKUP_DEST_PRIVATE=fixture-private",
+            "HC_BACKUP_KEY_SECRET=fixture-private", "DATABASE_URL=fixture-private"])
+        let summary = content_call(cmd, ["review", input.clone()])?
+        assert summary.get("status")? == .Str("review") && summary.get("version")?.as_u64() == .Some(2)
+        assert summary.get("tables")?.as_u64() == .Some(1) && summary.get("columns")?.as_u64() == .Some(3)
+        let names = std.json.encode(summary.get("capabilities")?)
+        for name in ["rich_text", "row_links", "image", "gallery", "file"] { assert names.contains(name) }
+        cmd.args = ["db", "content", "review", input.clone()]
+        let human = std.sys.Process.run_status(cmd)?
+        assert human.status == .Code(0) && human.stdout == "${std.json.encode(summary)}\n" && human.stderr.is_empty()
+        for (field, kind, raw, uses, rows) in [("body","rich_text",body,1u64,1u64),
+            ("gallery","image",gallery,2u64,0u64), ("download","file",file,1u64,0u64)] {
+            std.sys.write_text("$root/$value", raw)?
+            let args = ["validate", input.clone(), "stories", field.clone(), "8", value.clone()]
+            let report = content_call(cmd, args)?
+            assert report.get("status")? == .Str("valid") && report.get("kind")? == .Str(kind.clone())
+            assert report.get("placements")?.as_u64() == .Some(uses) && report.get("row_links")?.as_u64() == .Some(rows)
+            assert report.get("table")? == .Str("stories") && report.get("field")? == .Str(field.clone())
+            assert report.get("project")?.as_u64() == .Some(8)
+            args[4] = "9"
+            assert content_call(cmd, args, 2)?.get("code")? == .Str("VAMP_CONTENT_USAGE")
+            assert std.sys.Fs.read_text("$root/$value")? == raw
+        }
+        assert std.sys.Fs.read_text("$root/$input")? == schema && std.sys.Fs.list(root)?.len() == before
+        std.sys.write_text("$root/$input", schema.replace("rich_text", "fixture-private"))?
+        assert content_call(cmd, ["review", input.clone()], 2)?.get("code")? == .Str("VAMP_CONTENT_USAGE")
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$cli"])
+        assert content_call(cmd, ["review", input.clone()], 1)?.get("code")? == .Str("VAMP_CONTENT_INCOMPATIBLE")
+    }
+}

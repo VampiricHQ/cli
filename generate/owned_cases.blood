@@ -2,6 +2,22 @@ namespace vamp
 
 priv const OWNED_TESTS: str = r#"namespace __APP__
 
+// Example of extending the two inputs for a tableless scheduling step.
+// The model, permissions and migration remain explicit application choices.
+@derive(vamp_web.FormFields)
+priv struct __RECORD__ScheduleInput { title: str, body: str, starts_on: str, ends_on: str, status: str, seats: i64 }
+
+test "__RECORD__ scheduling step distinguishes omitted and cleared dates" {
+    let plan = vamp_web.change_plan(__RECORD__ScheduleInput.form_fields(), [
+        .Text(200), .Text(4000), .Date, .Date, .Choice(["draft", "open", "closed"]), .Integer(1, 30),
+    ])?
+    let form = plan.form([("title", "Snow"), ("status", "draft"), ("ends_on", ""), ("seats", "2")])?
+    let json = plan.json("application/json", "{\"title\":\"Snow\",\"ends_on\":null,\"status\":\"draft\",\"seats\":2}")?
+    assert form == json && form.errors.is_empty()
+    assert form.values[2] == .Absent && form.values[3] == .Clear
+    assert plan.form([("seats", "31")])?.errors[0].field == "seats"
+}
+
 priv layer __RECORD__Owners: vamp_web.AccessPolicy {
     fn allows(actor: u64, owner: u64, operation: vamp_web.Access) -> bool {
         actor == owner && operation == .Write
@@ -82,6 +98,41 @@ test "__RECORD__ denies production writes and permits only verified owner forms 
 "#
 
 priv const OWNED_API_TESTS: str = r#"
+test "__RECORD__ writer carries the session and keeps stale changes out" {
+    let contract = __PLURAL___write_contract()?
+    assert contract.operations.len() == 4
+    assert !std.json.encode(contract).contains("owner_id")
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+              vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000), __RECORD__Owners,
+              __RECORD__Requests(true), http.Call.Loopback } {
+        let _ = sql.migrate(migrations())?
+        let _ = sql"INSERT INTO identities (id, active) VALUES (1, 1), (2, 1)".exec()?
+        let lee = vamp_web.sign_in(vamp_web.Sessions.create()?.handle, "Lee", "test-proof")?
+        let sam = vamp_web.sign_in(vamp_web.Sessions.create()?.handle, "Sam", "test-proof")?
+        let writer = __API__Writer { session: .{ origin: "http://127.0.0.1:3000", handle: lee.handle.clone(), token: lee.form_token } }
+        let denied = __API__Writer { session: .{ origin: "http://127.0.0.1:3000", handle: lee.handle, token: sam.form_token } }
+        let input = __RECORD__Write { title: "Snow", body: "Lake" }
+        assert (try __PLURAL___api_create(denied, input)) is .Err(.Denied)
+        let invalid = try __PLURAL___api_create(writer, .{ title: " ", body: "Lake" })
+        let .Err(.Validation(problem)) = invalid else {
+            std.r#test.fail_msg("expected a field error")
+            return
+        }
+        assert problem.field == "title" && problem.code == "blank"
+        let row = __PLURAL___api_create(writer, input)?
+        assert row.id == 1 && row.lock_version == 1
+        let saved = __PLURAL___api_update(writer, row.id, row.lock_version, .{ title: "Fall", body: "Lake" })?
+        assert saved.lock_version == 2 && saved.title == "Fall"
+        let repeated = __PLURAL___api_update(writer, saved.id, saved.lock_version, .{ title: "Fall", body: "Lake" })?
+        assert repeated.lock_version == 2
+        assert (try __PLURAL___api_update(writer, row.id, 1, input)) is .Err(.Stale)
+        assert (try __PLURAL___api_delete(writer, row.id, 1)) is .Err(.Stale)
+        assert owned___NAME__(1, row.id)?.title == "Fall"
+        __PLURAL___api_delete(writer, saved.id, saved.lock_version)?
+        assert (try __PLURAL___api_delete(writer, saved.id, saved.lock_version)) is .Err(.Missing)
+    }
+}
+
 test "__RECORD__ API writes use the same owner and version as HTML" {
     let path = __API__.Http.contract().endpoints[0].path.clone()
     provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
