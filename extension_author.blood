@@ -95,6 +95,9 @@ priv fn author_extension(root: str, request: ExtensionRequest) -> Reply
         // candidate that was reviewed. Reject ignored, untracked inputs.
         let commit = candidate_revision(root)?
         let files = candidate_blobs(candidate_git(root, ["ls-tree", "--full-tree", "-rlz", commit.clone()])?)?
+        if files.any({ file => !community_library_file(file.path) }) {
+            fail extension_invalid("Keep the complete public library in extension.blood before tagging the release")
+        }
         for expected in extension_scaffold(name) {
             if !files.any({ entry => entry.path == expected.path }) { fail plan_problem(expected.path, "Commit the full extension before publishing") }
         }

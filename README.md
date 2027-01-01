@@ -688,6 +688,10 @@ See [the toolkit comparison](https://github.com/VampiricHQ/web/blob/main/extensi
 
 ## Add an extension
 
+Development builds support [authoring, testing and publishing an extension](docs/extensions.md).
+Use `vamp extension search` to browse reviewed packages offline and
+`vamp extension info NAME` to check one before installing.
+
 Run these from a generated app using Blood 0.0.24.
 
 Vamp CLI 0.0.23 includes [49 extensions](https://vampiric.dev/ecosystem/). Use `vamp docs NAME` to inspect the purpose, dependency pin and required access for one package. For an older app, review `vamp web update --dry-run` before updating its paired runtime.

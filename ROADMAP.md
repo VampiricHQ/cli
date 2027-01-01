@@ -73,12 +73,12 @@ Follow the [Rails CLI](https://guides.rubyonrails.org/command_line.html) pattern
 
 ### 5. Author, discover and maintain extensions
 
-- [ ] **Create an extension.** Use `vamp extension new NAME` to generate a pinned Blood library, guide, offline example and tests.
-- [ ] **Validate and test.** Check the version, grants, native prerequisites and setup against the catalog with `vamp extension check`. Run `vamp extension test` in isolation and against a disposable copy of a Web app.
-- [ ] **Publish and discover.** Review and approve a Git tag with `vamp extension publish`. Use `vamp extension search` and `vamp extension info` to inspect compatible packages. Keep community sources separate from [reviewed setup](README.md#maintain-extension-setup).
-- [ ] **Maintain an installation.** Install and repair with `vamp add`, then upgrade and remove with `vamp extension upgrade` and `vamp extension remove`. Preserve application edits and refuse conflicting pins.
+- [x] **Create an extension.** Use `vamp extension new NAME` to generate a pinned Blood library, guide, offline example and tests.
+- [x] **Validate and test.** Check the version, grants, native prerequisites and setup against the catalog with `vamp extension check`. Run `vamp extension test` in isolation and against a disposable copy of a Web app.
+- [x] **Publish and discover.** Review and approve a Git tag with `vamp extension publish`. Use `vamp extension search` and `vamp extension info` to inspect compatible packages. Keep community sources separate from [reviewed setup](README.md#maintain-extension-setup).
+- [x] **Maintain an installation.** Install and repair with `vamp add`, then upgrade and remove with `vamp extension upgrade` and `vamp extension remove`. Preserve application edits and refuse conflicting pins.
 
-**Acceptance test** — Create a new extension, run it against a Web app, publish two tagged versions to a disposable remote and take a clean consumer through installation, repair, upgrade and removal with an edited starter.
+**Passed on Linux x64 · 2027-01-01** — The [extension author test](dev/framework/test/extension_author_smoke_tests.blood) published v0.1.0 and v0.2.0 to a disposable Git remote. A generated Web app installed, repaired, upgraded and removed the extension, preserving an edited starter and restoring both manifests and the lock. [Community v1](docs/extensions.md) accepts a single dependency-free Blood source file, pinned versions and no grants, native libraries or setup hooks.
 
 ### 6. Develop across repositories
 

@@ -146,7 +146,10 @@ priv fn stage_community(app: Project, work: Prepared, stage: str)
     let inputs = Vec.new<ReleaseFile>()
     upgrade_inputs(app.root, "", mut inputs)?
     for file in work.state.files {
-        if (file.path == work.receipt || file.path.ends_with("/LICENSE")) && file.content is .Some(content) {
+        // The transaction also observes an existing retained starter. Keep
+        // that input when removing an unedited, reinstalled extension.
+        if (file.path == work.receipt || file.path.starts_with(".vamp/retained/") || file.path.ends_with("/LICENSE")) &&
+            file.content is .Some(content) {
             let path = "$stage/${file.path}"
             std.sys.Fs.make_dir_all(std.path.parent(path) ?? stage)?
             exclusive(path, content)?

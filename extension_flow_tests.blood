@@ -70,6 +70,14 @@ test "community v1 refuses hidden authority, incompatible pins and reviewed name
         if files[i].path == "package.blood" { files[i].content = files[i].content.replace("caps: []", "caps: [.Fs]") }
     }
     assert (try community_source(files)) is .Err
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/author/src")?
+        std.sys.write_text("/author/src/helper_tests.blood", "namespace vamp_payments")?
+        check_community_tree("/author")?
+        std.sys.write_text("/author/src/helper.blood", "namespace vamp_payments")?
+        let extra: Option<()> = try check_community_tree("/author")
+        assert extra is .None
+    }
 }
 
 test "a community install detects moved tags, changed origins, missing files, local edits and conflicting rollback" {
@@ -119,5 +127,13 @@ test "a community install detects moved tags, changed origins, missing files, lo
         assert !std.sys.Fs.exists(path)? && !std.sys.Fs.exists(vendor)?
         assert std.sys.Fs.read_text("/garden/workspace.blood")? == before
         assert std.sys.Fs.read_text("/garden/package.blood")? == manifest
+        apply_plan(app.root, community_change(app, "payments", .Some(source.clone()), false)?)?
+        std.sys.Fs.make_dir_all("/stage")?
+        stage_community(app, community_change(app, "payments", .None, false)?, "/stage")?
+        assert std.sys.Fs.read_text("/stage/.vamp/retained/payments/app/services/vamp_payments.blood")? == local
+        assert !std.sys.Fs.exists("/stage/app/services/vamp_payments.blood")?
+        std.sys.write_text(path, local)?
+        let collision: Option<Prepared> = try community_change(app, "payments", .None, false)
+        assert collision is .None
     }
 }
