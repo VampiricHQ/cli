@@ -1,6 +1,6 @@
 # Build a static site with Vampiric
 
-Use Blood 0.0.24. In the [0.0.19 source build](README.md#build-from-source),
+Use Blood 0.0.24. With [Vamp CLI 0.0.19](README.md#install-for-your-user),
 run `vamp new journal` and press Enter four times for the
 [static blog starter](#build-from-hemocortex) with Hemocortex, automatic
 enhancement and daisyUI. Use `vamp new journal --yes` for the same result in
@@ -9,8 +9,7 @@ loads a single small script for the details button. To add a reading goal
 compiled to Wasm, use `--static --hemocortex --islands`. To omit both
 controls, choose `--static --hemocortex --no-wasm`.
 
-The [0.0.18 installer](README.md#install-for-your-user) still defaults to
-the standalone browser client. Select it in 0.0.19 with
+To keep the standalone browser client used by 0.0.18, select
 `--static --hemocortex --wasm`. For fixed
 pages written in Blood, choose **Pages in code** or run
 
@@ -28,7 +27,7 @@ site with a frozen lockfile after its checks and tests.
 
 ## Preview the exported files
 
-With Vamp CLI 0.0.18, run `vamp preview` from the project
+With Vamp CLI 0.0.19, run `vamp preview` from the project
 folder after a build. Open <http://127.0.0.1:8000/> and follow a link to a
 nested page. Vamp serves only `dist/` on loopback, including exported blog
 articles and assets. It starts no application or database.
@@ -57,7 +56,7 @@ every page and checks the output before replacing it. Deleting a post or
 returning it to draft takes effect on the next build. A manually edited
 `dist/` still stops publication.
 
-In the 0.0.18 starter, the feed and database exporters build the
+In the 0.0.19 starter, the feed and database exporters build the
 shared navigation and layout once per export. Each page still gets its own
 escaped title, metadata and body. They create new article files exclusively
 in the build directory and check each write and close before promotion.

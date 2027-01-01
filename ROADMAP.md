@@ -2,12 +2,13 @@
 
 We want Vamp CLI to be **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. The CLI has its own releases and brings Blood toolchains, project creation, tests, builds and deployment together under `vamp`. [Vampiric Web](https://github.com/VampiricHQ/web) is the framework for web apps. A Blood library should be able to use the toolchain manager without installing Web or signing into Cloud.
 
-## In development for 0.0.19
+## Released in [0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19)
 
 - [x] Make automatic per-page enhancement the wizard and `--yes` default. Apply it to static and full-stack modes when no frontend flag is selected. Preserve the explicit HTML, Preact and original Blood client profiles.
 - [x] Generate a Hemocortex blog with an archive toggle and script-free articles. Support `--islands` with Hemocortex in both modes.
 - [x] Discover conventional Blood components, check the owning view and focused test, and ship verified Blood Web hosts with the MIT license.
-- [ ] Publish the matching Web and CLI distribution and update the public installer. Installed mobile apps remain deferred on the [Web roadmap](https://github.com/VampiricHQ/web/blob/main/ROADMAP.md).
+- [x] Pin Web builds to Blood 0.0.24, including staged dependencies, and check the updated Web sources against a freshly generated application.
+- [x] Bundle the matching Web and Server libraries for the public installer. Installed mobile apps remain deferred on the [Web roadmap](https://github.com/VampiricHQ/web/blob/main/ROADMAP.md).
 
 ## Released in [0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18)
 

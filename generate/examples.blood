@@ -7,12 +7,12 @@ priv struct ExampleSource { name: str, revision: str, sha256: str }
 
 priv fn example_source(name: str) -> Option<ExampleSource> {
     match name {
-        "nightwire" => .Some(.{name: "nightwire", revision: "7e4972b312f519910c06bdb99f33a2d6263c8dc4",
-            sha256: "b3e08c0117170325226161fc02c36379965f61b4a094b96d4d80710e8d714c57"}),
-        "coven" => .Some(.{name: "coven", revision: "1ee98ef9c3c7bf29edba34068f0a7dcce828bb29",
-            sha256: "7bbcd0202ec85798fa3dc07862f6ad8cc0dff312d746f3731187b3ad387a2f0e"}),
-        "fangmates" => .Some(.{name: "fangmates", revision: "35ddd3b6dfb426a0a2cde81efbbc30ab29a14303",
-            sha256: "ec4e2b8f57b827ce604da9eb7773624447e2cba370a129bf47f9dc8806ff8d9c"}),
+        "nightwire" => .Some(.{name: "nightwire", revision: "cf8a7719d75b52067902e777c96f5a74ba2811f8",
+            sha256: "3aa989778e6fcb5f6b2af864a1bbac6305b677c90ab41e19b08f7ec1e7ec5ffa"}),
+        "coven" => .Some(.{name: "coven", revision: "f5ba1036d2ed00cceece9c5ffb02c05bdbc8e8b5",
+            sha256: "ad203ba859108d0a7d22e5bed1900236bd921857dcb9b5cda7a348b06e345891"}),
+        "fangmates" => .Some(.{name: "fangmates", revision: "2a2188c091975a283e95edfe59a46e1a24844797",
+            sha256: "d014dd9c73e28a62559c11d58455df99f32fec4aa71ee42a0b740dd55c6c0873"}),
         _ => .None,
     }
 }

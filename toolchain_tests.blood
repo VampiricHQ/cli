@@ -89,11 +89,11 @@ test "tool invocation keeps arguments intact and forwards only build environment
     }
 }
 
-test "only an explicit matching compiler reaches Blood and toolchain downloads remain disabled" {
+test "Web commands use the supported compiler regardless of shell selection and disable downloads" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN_AUTO", "1")
         let default_env = tool_command("/project", "blood", ["--json", "check"]).env ?? []
-        assert default_env == ["BLOOD_TOOLCHAIN_AUTO=0"]
+        assert default_env == ["BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_TOOLCHAIN=$VAMP_BLOOD"]
         for value in ["", "latest", "0.0.28", " $VAMP_BLOOD", "/tools/blood"] {
             std.sys.Env.Test.set("BLOOD_TOOLCHAIN", value)
             let other = tool_command("/project", "blood", ["--json", "check"])
@@ -110,7 +110,7 @@ test "only an explicit matching compiler reaches Blood and toolchain downloads r
         let test_env = tests.env ?? []
         assert test_env.contains("BLOOD_TOOLCHAIN=$VAMP_BLOOD") && test_env.contains("BLOOD_TOOLCHAIN_AUTO=0")
         let app = tool_command("/project", "/project/tmp/bin/server", [])
-        assert (app.env ?? []) == default_env
+        assert (app.env ?? []) == ["BLOOD_TOOLCHAIN_AUTO=0"]
     }
 }
 
@@ -195,16 +195,20 @@ test "cold compiler builds get a bounded allowance independent of app commands" 
     }
 }
 
-test "cold native test and build commands have a bounded compile budget without extending app commands" {
+test "cold compilation includes check and lint while app commands and listings keep their shorter budget" {
     provide { std.sys.Env.Test } {
-        for verb in ["test", "build"] {
+        for verb in ["test", "build", "check", "lint"] {
             let cmd = tool_command("/app", "blood", ["--json", verb.clone()])
             assert cmd.timeout_ns == 600_000_000_000
         }
-        let status = tool_command("/app", "tmp/bin/app", ["--json", "test"])
-        let listing = tool_command("/app", "blood", ["--json", "test", "--list"])
-        let check = tool_command("/app", "blood", ["--json", "check"])
-        assert status.timeout_ns == 120_000_000_000
-        assert listing.timeout_ns == status.timeout_ns && check.timeout_ns == status.timeout_ns
+        let inspect = tool_command("/app", "blood", ["--json", "check", ".", "--slot", "vamp-inspect"])
+        let lint = tool_command("/app", "blood", ["--json", "lint", ".", "--frozen"])
+        assert inspect.timeout_ns == 600_000_000_000 && lint.timeout_ns == inspect.timeout_ns
+        for verb in ["test", "check", "lint"] {
+            let app = tool_command("/app", "tmp/bin/app", ["--json", verb.clone()])
+            assert app.timeout_ns == 120_000_000_000
+        }
+        assert tool_command("/app", "blood", ["--json", "test", "--list"]).timeout_ns == 120_000_000_000
+        assert tool_command("/app", "blood", ["--version"]).timeout_ns == 120_000_000_000
     }
 }
