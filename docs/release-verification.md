@@ -88,8 +88,10 @@ Working checkouts can contain more examples for unreleased commands.
 
 ## Install the catalog examples
 
-Use the extracted CLI and allow access to GitHub. Run this check from
-the paired `framework/` workspace with Blood 0.0.30.
+Use the extracted CLI and allow access to GitHub. This opt-in test needs
+both Blood 0.0.30 and 0.0.24 installed. Run the suite in the paired
+`framework/` workspace with Blood 0.0.30. The test explicitly selects
+0.0.24 in the tutorial subprocesses and checks refusal without that selection.
 
 ```sh
 export VAMP_TEST_EXAMPLES_CLI="$VAMP_TEST_DISTRIBUTION/bin/vamp"
@@ -103,6 +105,9 @@ vendored Web and Server 0.0.19 pair and the example's original package
 lock. The test runs the app's boot suite, prepares a real Hemocortex
 database twice and reads its routes.
 
+For manual use, [select the reviewed compiler](../README.md#generate-one-of-the-three-database-examples)
+with `export BLOOD_TOOLCHAIN=0.0.24` in your tutorial shell. The CLI
+never selects an older compiler from an example receipt alone.
 The 0.0.21 development CLI accepts these older libraries only for the
 verified installation, `db prepare`, `db status`, `routes` and local
 `server` or `dev` sessions. It checks the source receipt, both framework
@@ -113,7 +118,9 @@ The ordinary compatibility checks still apply to other commands, including
 `vamp jobs`, and to projects without the catalog installation receipt.
 
 On 2027-01-01 the opt-in case passed with zero skips for all three
-archives on Linux x64 with Blood 0.0.24 and the 0.0.21 development CLI.
+archives on Linux x64. The 0.0.21 development CLI passed when built
+with Blood 0.0.24 and again with 0.0.30. Both runs used Blood 0.0.24
+inside the example workspaces.
 Each database applied four migrations on the first run and zero on the
 second. The CLI refused a modified Server manifest even after the test
 updated its digest in the local receipt.

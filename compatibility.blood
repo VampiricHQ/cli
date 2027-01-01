@@ -30,7 +30,7 @@ priv fn compatibility_summary() -> str {
         " For vamp jobs only, Web and Server may both use $version."
     } else { "" }
     let examples = if supports_catalog_runtime() {
-        " Verified Nightwire, Coven and Fangmates installs keep Web and Server $EXAMPLE_RUNTIME for vamp new --example, db prepare, db status, routes, server and dev."
+        " Verified Nightwire, Coven and Fangmates installs keep Web and Server $EXAMPLE_RUNTIME for vamp new --example, db prepare, db status, routes, server and dev. Explicitly select BLOOD_TOOLCHAIN=$EXAMPLE_BLOOD for those examples."
     } else { "" }
     "vamp and both libraries ${vamp_web.version()}, Blood $VAMP_BLOOD, plugin $BINDING_VERSION, app template $APP_TEMPLATE, receipt $APP_RECEIPT.$jobs$examples Run vamp doctor in the app before upgrading. Each generator tracks its own template revision."
 }
@@ -50,7 +50,8 @@ priv fn compatible_project(start: str, jobs: bool = false, allow_example: bool =
 }
 
 priv fn compatibility_issue(app: Project, jobs: bool = false, allow_example: bool = false) -> Option<Diagnostic> needs { std.sys.Fs } {
-    if app.pin != VAMP_BLOOD {
+    let catalog = allow_example && !jobs && app.member == "." && app.pin == EXAMPLE_BLOOD && reviewed_example_runtime(app)
+    if app.pin != VAMP_BLOOD && !catalog {
         let path = if std.sys.Fs.exists("${app.workspace}/workspace.blood") ?? false { "workspace.blood" } else { "package.blood" }
         return incompatible_component("BLOOD", path, "Use the $VAMP_BLOOD toolchain for this release.")
     }
@@ -76,7 +77,7 @@ priv fn compatibility_issue(app: Project, jobs: bool = false, allow_example: boo
     // An existing directory exporter can vendor its own libraries without
     // using the server stack. Still check any framework libraries it uses.
     let independent = !jobs && !generated && (context_source(root, STATIC_EXPORTER) ?? "").lines().contains(STATIC_DIRECTORY)
-    let expected = vamp_web.version()
+    let expected = if catalog { EXAMPLE_RUNTIME } else { vamp_web.version() }
     for member in ["vamp_web", "vamp_server"] {
         if independent && !(std.sys.Fs.exists("$root/framework/$member") ?? true) { continue }
         let path = "framework/$member/package.blood"
@@ -88,10 +89,6 @@ priv fn compatibility_issue(app: Project, jobs: bool = false, allow_example: boo
         // Web manifest selects the pair and Server must match it exactly.
         if jobs && member == "vamp_web" && prior_jobs_version() == .Some(version.clone()) {
             expected = version.clone()
-        }
-        if allow_example && !jobs && generated && member == "vamp_web" && version == EXAMPLE_RUNTIME &&
-            reviewed_example_runtime(app) {
-            expected = EXAMPLE_RUNTIME
         }
         if version != expected { return issue }
     }

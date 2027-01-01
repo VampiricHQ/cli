@@ -79,7 +79,7 @@ test "profiles refuse reserved test databases and sharing an embedded Hemocortex
 }
 
 test "dev rechecks the pin and vendored manifests before rebuilding" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
         component_root()?
         let app = compatible_project("/project")?
         let initial = source_snapshot(app)?

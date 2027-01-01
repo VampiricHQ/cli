@@ -141,6 +141,8 @@ The community trial also passed with an author's example package beside the publ
 
 **Static starter · 2027-01-01** — With [the paired build](README.md#build-from-source), `vamp new sample --yes` passed boot checks and `vamp check --lint` checked 17,094 definitions without findings. The generated app and the [offline template test](factory_tests.blood) agreed on the new runtime fingerprint. The starter lock digest stayed the same. Both fingerprint tests passed and `vamp build --release` exported three pages and six files. CI checks the template fingerprint on each push to main.
 
+**Catalog on Blood 0.0.30 · 2027-01-01** — The [live installation test](generate/examples_live_tests.blood) passed for Nightwire, Coven and Fangmates. Each archive kept its Blood 0.0.24 pin, Web and Server 0.0.19 files and original lock. Installation and local tutorial commands require [explicit compiler selection](README.md#generate-one-of-the-three-database-examples). The CLI refused implicit selection before download, applied four migrations per app and zero on repeat, read the routes and rejected a changed runtime even after its receipt was rewritten. The [starter CI run](https://github.com/VampiricHQ/cli/actions/runs/53176162924) also passed.
+
 ## Architecture checks for existing and new features
 
 Review every command family, including completed roadmap items. Fix gaps in the owning component, add regression tests and record the tested versions and results. Keep these checks open until the existing workflows have been verified.

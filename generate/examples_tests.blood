@@ -22,6 +22,7 @@ test "pinned example previews are deterministic offline and reject mixed modes o
             let source = example_source(name) ?? fail std.NotFound {}
             assert source.revision.len() == 40 && source.sha256.len() == 64
             assert first.body.data.summary.contains(source.revision) && first.body.data.summary.contains(source.sha256)
+            assert first.body.data.summary.contains("Blood $EXAMPLE_BLOOD")
             let encoded = std.json.encode(first.body)
             assert encoded.contains("vamp_hemocortex@$EXAMPLE_ADAPTER")
             for part in ["package.lock", "workspace.blood", "Clock, Fs and Net", "config/database.blood",
@@ -43,6 +44,19 @@ test "pinned example previews are deterministic offline and reject mixed modes o
     }
 }
 
+test "the catalog requires explicit trust before fetching an older toolchain's example" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.OfflinePreview } {
+        std.sys.Fs.create_dir("/work")?
+        let source = example_source("coven") ?? fail std.NotFound {}
+        for selection in ["", VAMP_BLOOD, "local", "0.0.23"] {
+            if !selection.is_empty() { std.sys.Env.Test.set("BLOOD_TOOLCHAIN", selection) }
+            let result = create_example("/work", "demo", source, false)
+            assert !result.body.ok && result.body.errors[0].code == "VAMP_BLOOD_PIN"
+            assert std.sys.Fs.list("/work")?.is_empty()
+        }
+    }
+}
+
 priv layer ToolRunner.MissingExample(corrupt: bool): ToolRunner needs { std.sys.Fs } {
     fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
         let source = example_source("coven") ?? fail plan_problem("coven", "Missing pin")
@@ -61,6 +75,7 @@ priv layer ToolRunner.MissingExample(corrupt: bool): ToolRunner needs { std.sys.
 test "failed retrieval and changed archive leave no new app and never reach extraction" {
     for corrupt in [false, true] {
         provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.MissingExample(corrupt) } {
+            std.sys.Env.Test.set("BLOOD_TOOLCHAIN", EXAMPLE_BLOOD)
             std.sys.Fs.create_dir("/work")?
             let source = example_source("coven") ?? fail std.NotFound {}
             let result = create_example("/work", "demo", source, false)
@@ -146,6 +161,8 @@ test "a forged example receipt cannot opt a hand-built runtime into tutorial com
         std.sys.write_text("/demo/$EXAMPLE_RECEIPT", std.json.encode(ExampleReceipt { source, files }))?
         assert !reviewed_example_runtime(app)
         assert compatibility_issue(app, false, true) is .Some(Diagnostic { code: "VAMP_COMPAT_LIBRARY", .. })
+        app.pin = EXAMPLE_BLOOD
+        assert compatibility_issue(app, false, true) is .Some(Diagnostic { code: "VAMP_COMPAT_BLOOD", .. })
     }
 }
 

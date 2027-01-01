@@ -91,7 +91,7 @@ jobs:
           "$VAMP_CLI" --version
           blood test --frozen --engine native vamp/blood_manager_tests.blood vamp/blood_pin_tests.blood \
             vamp/tool_project_tests.blood vamp/project_setup_tests.blood vamp/setup_restore_tests.blood \
-            vamp/deployment_tests.blood vamp/publication_plan_tests.blood vamp_image \
+            vamp/deployment_tests.blood vamp/publication_plan_tests.blood vamp_image vamp/generate/examples_tests.blood \
             vamp/canvas_release_tests.blood vamp/canvas_mcp_tests.blood vamp/cloud_follow_tests.blood
           # Check the exact paired runtime offline. The second factory test needs a fresh real app.
           blood test --frozen --engine native vamp/factory_tests.blood -k 'factory recognizes only' | tee "$TMPDIR/factory.log"

@@ -106,13 +106,11 @@ any previous extracted bundle on PATH. Check `command -v vamp` and
 To roll back, move the saved launcher back to `~/.local/bin/vamp`. Keep its
 previous release directory in place.
 
-For application development install Blood 0.0.30 and run the
-[project wizard](#create-an-independent-app) in a terminal.
-Vamp selects this installed toolchain for its Blood commands without
-changing the compiler you use outside Vamp.
-
-Vamp CLI 0.0.23 selects Blood 0.0.30 for Web tools, including staged
-builds, checks and tests. Automatic toolchain installation stays disabled.
+Install Blood 0.0.24 for [Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/blob/v0.0.23/compatibility.blood)
+or Blood 0.0.30 for the [development build](#build-from-source).
+Then run the [project wizard](#create-an-independent-app) in a terminal.
+Vamp selects the installed compiler for Web builds, checks and tests.
+It leaves your shell default unchanged and disables automatic installation.
 
 ```sh
 vamp new journal
@@ -264,7 +262,9 @@ updates the root `workspace.blood` or a standalone `package.blood` and
 preserves unrelated fields. Resolve conflicting member pins, ambiguous
 declarations or a different shell override first. Review changes to
 dependencies separately when switching Blood versions. Generated Vampiric
-Web projects in this release still require 0.0.30.
+Web projects from the development build require 0.0.30. The
+[three catalog examples](#generate-one-of-the-three-database-examples)
+keep their own compiler pins.
 
 ### Check a plain Blood project
 
@@ -393,7 +393,7 @@ work=$(mktemp -d)
 export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
 export BLOOD_TOOLCHAIN=0.0.30
 web=${WEB_ROOT:-../vampiric-web}
-image=${IMAGE_ROOT:-../vamp_image}
+image=${IMAGE_ROOT:-../vampiric-extensions/vamp_image}
 cp -R dev/framework dev/tools LICENSE "$work/"
 git -C "$web" archive 5b77288ab668d528b7d88feb64711e6b1223bfdc \
   framework/{web,server,test,client,live,journal,journal_rules,probes,browser} | tar -xC "$work"
@@ -961,14 +961,20 @@ for installation, database preparation and status, routes and local servers.
 It verifies their original framework files and lock. Keep the installation
 receipt and use the examples' pinned compiler for other development tasks.
 
-Use Blood 0.0.30, GitHub access, `curl` and `tar`.
-Previewing the files works offline. Installing downloads
-the specified app’s pinned source archive and checks its digest before extracting
-it. The first argument is the destination. The application keeps its original
-package name and framework code.
+The CLI uses Blood 0.0.30. These three examples pin Blood 0.0.24.
+Previewing the files works offline without selecting the older compiler.
+If you trust the reviewed example and have Blood 0.0.24 installed, select
+it explicitly for the tutorial shell. Vamp won't install it or switch
+versions on your behalf. Use `unset BLOOD_TOOLCHAIN` when you finish.
+
+Installation requires GitHub access, `curl` and `tar`. Vamp checks the pinned
+source archive's digest before extracting it. The first argument is the
+destination. The application keeps its original package name and framework code.
 
 ```sh
 vamp new paper --example nightwire --database hemocortex --dry-run --json
+vamp blood use 0.0.24
+export BLOOD_TOOLCHAIN=0.0.24
 vamp new paper --example nightwire --database hemocortex
 vamp new circle --example coven --database hemocortex
 vamp new dates --example fangmates --database hemocortex
@@ -992,13 +998,15 @@ tmp/demo_db tmp/server.hcx 4949
 
 Set `development` in `config/example_database.json` to `hc://127.0.0.1:4949`.
 Keep the testing target separate. From a second terminal in the same directory,
-run `vamp db prepare` and `vamp server --port 3000 --workers 2` again.
+run `export BLOOD_TOOLCHAIN=0.0.24`, then run `vamp db prepare` and
+`vamp server --port 3000 --workers 2` again.
 This starts with a new database. Keep each unauthenticated endpoint on
 trusted loopback. The independent app guides cover other comparison providers.
 
-To run the installation and conflict tests from `framework/`, set
+To run the installation and conflict tests from `framework/` with Blood 0.0.30, set
 `VAMP_TEST_EXAMPLES_CLI` to the absolute path of your development binary
 and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
+This test explicitly selects the installed 0.0.24 compiler for its examples.
 
 #### Install a starter into an existing app
 

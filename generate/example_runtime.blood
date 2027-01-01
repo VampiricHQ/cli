@@ -3,11 +3,23 @@ namespace vamp
 // These independently published applications own their Web and Server
 // copies. Only local tutorial commands opt into this exact older pair.
 priv const EXAMPLE_RUNTIME: str = "0.0.19"
+priv const EXAMPLE_BLOOD: str = "0.0.24"
 
 priv fn supports_catalog_runtime() -> bool { vamp_web.version() == "0.0.21" }
 
-priv fn local_example_project(start: str, allow_example: bool = true) -> Project needs { std.sys.Fs } fails { Diagnostic } {
-    compatible_project(start, false, allow_example)?
+// A project pin cannot authorize running an older compiler. Require the
+// same explicit shell selection for installation and each tutorial command.
+priv fn trust_example_compiler() needs { std.sys.Env } fails { Diagnostic } {
+    if std.sys.Env.var("BLOOD_TOOLCHAIN") != .Some(EXAMPLE_BLOOD) {
+        fail Diagnostic { code: "VAMP_BLOOD_PIN", message: "The reviewed examples require Blood $EXAMPLE_BLOOD.",
+            hint: .Some("If you trust this example, run vamp blood use $EXAMPLE_BLOOD and apply its output in this shell.") }
+    }
+}
+
+priv fn local_example_project(start: str, allow_example: bool = true) -> Project needs { std.sys.Fs, std.sys.Env } fails { Diagnostic } {
+    let app = compatible_project(start, false, allow_example)?
+    if app.pin == EXAMPLE_BLOOD { trust_example_compiler()? }
+    app
 }
 
 priv fn example_runtime_files(root: str) -> Vec<ReleaseFile> needs { std.sys.Fs }

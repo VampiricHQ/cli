@@ -22,6 +22,8 @@ priv const EXAMPLE_DATABASE: str = "config/example_database.json"
 priv const EXAMPLE_MARKER: str = "config/database.blood"
 // The three published workspaces share an adapter pin, independent of new apps.
 priv const EXAMPLE_ADAPTER: str = "49da3d69707b06c85a46912ca8c8596645a805b1"
+// All three archives have this exact Blood 0.0.24 workspace and grants.
+priv const EXAMPLE_WORKSPACE: str = "dd1d83d59dea6333495fc1c2d6946c8fe3cd5f09fcfd7f71645ee893abc3cc97"
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -123,7 +125,7 @@ priv fn stage_example(root: str, source: ExampleSource, adapter: Extension)
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     extract_example(root, source)?
     let workspace = manifest_text("$root/workspace.blood")?
-    if hemocortex_workspace(workspace)? != workspace ||
+    if std.enc.hex_32(std.crypto.sha256(workspace)) != EXAMPLE_WORKSPACE ||
        !installed_extension(adapter, manifest_text("$root/package.blood")?, manifest_text("$root/package.lock")?)? {
         fail plan_problem("package.blood", "The example must already pin this adapter and its exact workspace grants")
     }
@@ -136,12 +138,12 @@ priv fn stage_example(root: str, source: ExampleSource, adapter: Extension)
     let receipt = ExampleReceipt {source: source.clone(), files}
     exclusive("$root/$EXAMPLE_RECEIPT", "${std.json.encode(receipt)}\n")?
     let project = local_example_project(root)?
-    if project.name != source.name || project.member != "." || project.example_targets is .None {
+    if project.name != source.name || project.pin != EXAMPLE_BLOOD || project.member != "." || project.example_targets is .None {
         fail plan_problem("package.blood", "Unexpected example package, toolchain or provider settings")
     }
     let checks: Vec<Vec<str>> = [["--json", "check", "--frozen"], ["--json", "test", "test/boot_tests.blood", "--frozen"]]
     for args in checks {
-        let cmd = tool_command(root, "blood", args.clone())
+        let cmd = tool_command(root, "blood", args.clone(), project.pin)
         cmd.timeout_ns = 600_000_000_000
         let checked = adapt_report(project, args[1], ToolRunner.run(cmd)?)
         if !checked.body.ok { fail checked.body.errors[0].clone() }
@@ -161,6 +163,7 @@ priv fn create_example(parent: str, app: str, source: ExampleSource, preview: bo
         if exists {
             verify_existing_example(std.path.join(parent, app), source)?
         } else if !preview {
+            trust_example_compiler()?
             let leaf = ".vamp-new-$app"
             let stage = std.path.join(parent, leaf)
             std.sys.Fs.create_dir_mode(stage, 448)?
@@ -171,9 +174,9 @@ priv fn create_example(parent: str, app: str, source: ExampleSource, preview: bo
         let state = if exists { "Already installed" } else if preview { "Preview" } else { "Installed" }
         let changes = if exists { Vec.new<Change>() } else { example_changes(app, source, extension_pin(adapter)) }
         let data = Data { changes, db: "hemocortex", database_path: "storage/databases/development.hcx",
-            summary: "$state  ${source.name}@${source.revision}  Blood $VAMP_BLOOD  SHA-256 ${source.sha256}" }
+            summary: "$state  ${source.name}@${source.revision}  Blood $EXAMPLE_BLOOD  SHA-256 ${source.sha256}" }
         let reply = success("new", move data)
-        reply.body.next = if preview && !exists { ["vamp new $app --example ${source.name} --database hemocortex"] }
+        reply.body.next = if preview && !exists { ["export BLOOD_TOOLCHAIN=$EXAMPLE_BLOOD", "vamp new $app --example ${source.name} --database hemocortex"] }
             else { ["cd $app", "vamp db prepare", "vamp server --workers 2"] }
         reply
     } catch {

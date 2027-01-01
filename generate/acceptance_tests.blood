@@ -1,8 +1,9 @@
 namespace vamp
 
-priv fn run_acceptance(bin: str, root: str, args: [str], expected: u8 = 0) -> str
+priv fn run_acceptance(bin: str, root: str, args: [str], expected: u8 = 0, env: Option<Vec<str>> = .None) -> str
     needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     let command = std.sys.command(bin)
+    command.env = env.clone()
     command.args = args.to_vec()
     command.args.push("--json")
     command.cwd = root.clone()

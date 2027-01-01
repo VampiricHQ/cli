@@ -10,6 +10,10 @@ test "the local CLI installs each pinned application outside a source tree and p
         let cli = std.sys.Fs.resolve(path)?
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
+        // The opt-in fixture explicitly selects an installed compiler only
+        // for its tutorial subprocesses. Keep the suite itself on VAMP_BLOOD.
+        let trusted = tool_command(temp.path(), "blood", [], EXAMPLE_BLOOD).env
+        let current = tool_command(temp.path(), "blood", []).env
         for name in ["nightwire", "coven", "fangmates"] {
             let app = "local_$name"
             let dir = temp.join(app)?
@@ -17,8 +21,9 @@ test "the local CLI installs each pinned application outside a source tree and p
             let preview = args.clone()
             preview.push("--dry-run")
             let plan = std.json.decode<Envelope>(run_acceptance(cli, temp.path(), preview)?)?
+            assert run_acceptance(cli, temp.path(), args, 3, current)?.contains("VAMP_BLOOD_PIN")
             assert !std.sys.Fs.exists(dir)?
-            let result = std.json.decode<Envelope>(run_acceptance(cli, temp.path(), args)?)?
+            let result = std.json.decode<Envelope>(run_acceptance(cli, temp.path(), args, 0, trusted)?)?
             assert result.data.changes == plan.data.changes && result.data.db == "hemocortex"
             let project = locate_project(dir)?
             assert project.name == name && project.member == "." && project.example_targets is .Some
@@ -30,22 +35,23 @@ test "the local CLI installs each pinned application outside a source tree and p
                 let manifest = "$dir/framework/$member/package.blood"
                 assert string_field(manifest_text(manifest)?, manifest, "version")? == EXAMPLE_RUNTIME
             }
-            assert local_example_project(dir)?.name == name
-            if vamp_web.version() != EXAMPLE_RUNTIME {
-                assert (try compatible_project(dir)) is .Err(Diagnostic { code: "VAMP_COMPAT_LIBRARY", .. })
-                assert (try compatible_project(dir, true)) is .Err(Diagnostic { code: "VAMP_COMPAT_LIBRARY", .. })
-            }
+            assert project.pin == EXAMPLE_BLOOD && reviewed_example_runtime(project)
+            assert run_acceptance(cli, dir, ["routes"], 1, current)?.contains("VAMP_BLOOD_PIN")
+            assert (try compatible_project(dir)) is .Err(Diagnostic { code: "VAMP_COMPAT_BLOOD", .. })
+            assert (try compatible_project(dir, true)) is .Err(Diagnostic { code: "VAMP_COMPAT_BLOOD", .. })
+            let lock = std.sys.Fs.read("$dir/package.lock")?
             assert std.sys.Fs.read_text("$dir/app/assets/encodings.json")?.trim() == "[\"gzip\"]"
             assert std.json.decode<Envelope>(run_acceptance(cli, temp.path(), args)?)?.data.changes.is_empty()
             for expected in [4u64, 0u64] {
-                let db = std.json.decode<Envelope>(run_acceptance(cli, dir, ["db", "prepare"])?)?
+                let db = std.json.decode<Envelope>(run_acceptance(cli, dir, ["db", "prepare"], 0, trusted)?)?
                 assert db.data.database_path == "$dir/storage/databases/development.hcx"
                 assert db.data.database is .Some(report) && report.applied == expected
             }
             let data = std.sys.Fs.read_regular_bounded_nofollow("$dir/storage/databases/development.hcx", 16_777_216)?
             assert data.len() >= 11 && data.view_of()[0..11] == b"HEMOCORTEX\0"
             assert !std.sys.Fs.exists("$dir/storage/databases/development.sqlite3")?
-            let routes = run_acceptance(cli, dir, ["routes"])?
+            let routes = run_acceptance(cli, dir, ["routes"], 0, trusted)?
+            assert std.sys.Fs.read("$dir/package.lock")? == lock
             assert routes.contains("\"pattern\":\"/ready\"") && routes.contains("\"pattern\":\"/\"")
             let changed = "$dir/main.blood"
             let local = std.sys.Fs.read_text(changed)?
@@ -53,7 +59,7 @@ test "the local CLI installs each pinned application outside a source tree and p
             std.sys.write_text(changed, local)?
             let conflict = run_acceptance(cli, temp.path(), args, 3)?
             assert conflict.contains("VAMP_PLAN_CONFLICT") && std.sys.Fs.read_text(changed)? == local
-            assert local_example_project(dir)?.name == name
+            assert reviewed_example_runtime(locate_project(dir)?)
             if vamp_web.version() != EXAMPLE_RUNTIME {
                 // Even a same-version edit with a rewritten local receipt
                 // must not grant an arbitrary runtime the tutorial exception.
@@ -65,8 +71,8 @@ test "the local CLI installs each pinned application outside a source tree and p
                     if receipt.files[i].path == path { receipt.files[i] = digest_file(dir, path)? }
                 }
                 std.sys.write_text("$dir/$EXAMPLE_RECEIPT", std.json.encode(receipt))?
-                let refused = run_acceptance(cli, dir, ["routes"], 1)?
-                assert refused.contains("VAMP_COMPAT_LIBRARY")
+                let refused = run_acceptance(cli, dir, ["routes"], 1, trusted)?
+                assert refused.contains("VAMP_COMPAT_BLOOD")
             }
         }
     }

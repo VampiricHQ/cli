@@ -432,7 +432,7 @@ priv fn development_command(move cmd: std.sys.Command) -> std.sys.Command {
     cmd
 }
 
-priv fn development_project(app: Project) -> Project needs { std.sys.Fs } fails { Diagnostic } {
+priv fn development_project(app: Project) -> Project needs { std.sys.Fs, std.sys.Env } fails { Diagnostic } {
     let candidate = local_example_project(app.root)?
     if candidate.root != app.root || candidate.workspace != app.workspace || candidate.name != app.name {
         fail Diagnostic { code: "VAMP_DEV_PROJECT", message: "Restart vamp dev after changing the application or workspace." }
