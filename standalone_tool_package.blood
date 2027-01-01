@@ -1,0 +1,138 @@
+namespace vamp
+
+priv fn standalone_paths(name: str) -> Vec<str> {
+    ["bin/$name", "completions/$name.bash", "completions/$name.fish", "completions/_$name"]
+}
+
+// Generate data-only word lists. Tool names and subcommands have already
+// been restricted to shell-safe ASCII and cannot introduce shell syntax.
+priv fn standalone_completions(name: str, commands: Vec<str>) -> Vec<str> {
+    let words = commands.clone()
+    words.push("--help")
+    words.push("--version")
+    let choices = std.text.join(words, " ")
+    let fish = "complete -c $name -f -l help\ncomplete -c $name -f -l version\n"
+    for word in commands { fish.push("complete -c $name -f -a '$word'\n") }
+    ["complete -W '$choices' $name\n", fish, "#compdef $name\n_arguments '1:command:($choices)'\n"]
+}
+
+priv fn standalone_files(root: str, name: str) -> Vec<ReleaseFile> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let files: Vec<ReleaseFile> = []
+    for path in standalone_paths(name) { files.push(digest_file(root, path)?) }
+    files
+}
+
+// Consumer machines need no LLVM tools. Only trust a pinned manifest with
+// the same GNU loader and library allowlist as the build-time ELF inspector.
+priv fn standalone_requirements(target: str, runtime: BundleRuntime) -> bool {
+    let spec = target_named(target) ?? return false
+    let loader = if target == "linux-x64" { "/lib64/ld-linux-x86-64.so.2" } else { "/lib/ld-linux-aarch64.so.1" }
+    if runtime.cpu != spec.cpu || runtime.abi != spec.abi || runtime.loader != loader ||
+       runtime.cpu_profile != "generic" || runtime.build != "built" || runtime.execution != "unverified" ||
+       !runtime.libraries.contains("libc.so.6") { return false }
+    for name in runtime.libraries {
+        if name != "libc.so.6" && name != "libm.so.6" && name != "libgcc_s.so.1" { return false }
+    }
+    for part in runtime.glibc.split(".") {
+        let component = part.parse_u64() ?? return false
+        if "$component" != part { return false }
+    }
+    !runtime.glibc.is_empty()
+}
+
+priv fn standalone_manifest(root: str) -> StandaloneReport
+    needs { std.sys.Fs } fails { Diagnostic } {
+    let invalid = standalone_invalid()
+    let text = manifest_text("$root/tool.json") ?? fail invalid
+    let tool = std.json.decode<ToolBundle>(text) ?? fail invalid
+    if tool.format != 1 || !standalone_name(tool.name) || !standalone_words(tool.commands) ||
+       !server_bundle(tool.target) || !vamp_distribution.valid_version(tool.version) ||
+       !vamp_distribution.valid_version(tool.blood) || !schema_hex(tool.lock) ||
+       text != "${std.json.encode(tool)}\n" { fail invalid }
+    if !standalone_requirements(tool.target, tool.runtime) { fail invalid }
+    StandaloneReport { directory: root.clone(), sha256: upgrade_digest(text), bundle: tool }
+}
+
+priv fn verify_standalone(root: str, report: StandaloneReport) needs { std.sys.Fs } fails { Diagnostic } {
+    let invalid = standalone_invalid()
+    let tool = report.bundle
+    let files = standalone_files(root, tool.name) ?? fail invalid
+    if files != tool.files || files[0].bytes == 0 { fail invalid }
+    let complete = standalone_completions(tool.name, tool.commands)
+    for i in 0..complete.len() {
+        if files[i + 1].sha256 != upgrade_digest(complete[i]) { fail invalid }
+    }
+}
+
+priv fn standalone_runtime(root: str, binary: str, target: str) -> BundleRuntime
+    needs { ToolRunner, std.sys.Env } fails { Diagnostic } {
+    let spec = target_named(target) ?? fail standalone_invalid()
+    let issue = Diagnostic { code: "VAMP_TOOL_TARGET", message: "Install llvm-readobj and llvm-readelf to verify this executable." }
+    let header = tool_stdout(root, "llvm-readobj", ["--file-headers", binary.clone()]) ?? fail issue
+    let elf = tool_stdout(root, "llvm-readelf", ["-l", "-d", "--version-info", binary.clone()]) ?? fail issue
+    let runtime = inspect_bundle(spec, header, elf)?
+    // RELR requires a newer loader even when the imported symbols are older.
+    if elf.contains("Name: GLIBC_ABI_DT_RELR") && !sdk_version_at_least(runtime.glibc, "2.36") {
+        runtime.glibc = "2.36"
+    }
+    runtime
+}
+
+@derive(std.Json, Copy)
+priv struct ToolBuilt { ok: bool }
+
+priv fn package_standalone(cwd: str, req: StandaloneRequest) -> StandaloneReport
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let app = tool_project(cwd)?
+    if !app.plain || app.entry.is_empty() || !standalone_name(app.name) || blood_project_pin(cwd)? is .None {
+        fail Diagnostic { code: "VAMP_TOOL_PACKAGE",
+            message: "Choose an executable Blood package with a compiler pin and a name other than vamp or blood." }
+    }
+    let target = if req.target.is_empty() { host_spelling() } else { req.target.clone() }
+    if !server_bundle(target) {
+        fail Diagnostic { code: "VAMP_TOOL_TARGET", message: "Choose linux-x64 or linux-arm64 with --target." }
+    }
+    let pin = blood_version(app.workspace, app.pin)?
+    let pkg = pkg_details(app.workspace, pin, app.name)?
+    if !vamp_distribution.valid_version(pkg.version) || pkg.source.kind != "workspace" {
+        fail Diagnostic { code: "VAMP_TOOL_VERSION", message: "Set an exact X.Y.Z version in the executable package." }
+    }
+    let lock = digest_file(app.workspace, "package.lock")?
+    let folder = "tmp/tools/${app.name}/${pkg.version}/$target"
+    let dest = "${app.root}/$folder"
+    if !inspect_path(app.root, folder, true)? { std.sys.Fs.make_dir_all(dest)? }
+    let stage = std.r#test.TempDir.new_in(dest, "build")?
+    defer stage.close_quiet()
+    let root = stage.join("bundle")?
+    std.sys.Fs.make_dir_all("$root/bin")?
+    std.sys.Fs.create_dir("$root/completions")?
+    let paths = standalone_paths(app.name)
+    let program = "$root/${paths[0]}"
+    let cmd = blood_command(app.workspace, ["--json", "build", app.entry.clone(), "--slot", "tool-$target",
+        "--release", "--frozen", "--target", target.clone(), "-o", program.clone()], pin)
+    let env = cmd.env ?? []
+    env.push("BLOOD_CPU=generic")
+    if std.sys.Env.var("BLOOD_CC") is .Some(cc) { env.push("BLOOD_CC=$cc") }
+    cmd.env = .Some(env)
+    let result = ToolRunner.run(cmd)?
+    let failed = Diagnostic { code: "VAMP_TOOL_BUILD", message: "The frozen release build failed.",
+        hint: .Some("Run vamp check and confirm the compiler and linker support $target.") }
+    if result.status != 0 || !(std.json.decode<ToolBuilt>(result.stdout) ?? fail failed).ok { fail failed }
+    let runtime = standalone_runtime(root, program, target)?
+    let completions = standalone_completions(app.name, req.commands)
+    for i in 0..completions.len() { exclusive("$root/${paths[i + 1]}", completions[i])? }
+    if digest_file(app.workspace, "package.lock")? != lock || pkg_details(app.workspace, pin, app.name)? != pkg ||
+       tool_project(cwd)?.entry != app.entry {
+        fail Diagnostic { code: "VAMP_TOOL_STALE", message: "The package changed during the build. Package it again." }
+    }
+    let bundle = ToolBundle { format: 1, name: app.name.clone(), version: pkg.version.clone(), target: target.clone(),
+        blood: pin, lock: lock.sha256, runtime, commands: req.commands.clone(), files: standalone_files(root, app.name)? }
+    exclusive("$root/tool.json", "${std.json.encode(bundle)}\n")?
+    let report = standalone_manifest(root)?
+    report.directory = "$folder/${report.sha256}"
+    let output = "${app.root}/${report.directory}"
+    if !inspect_path(app.root, report.directory, true)? { std.sys.Fs.rename(root, output)? }
+    if standalone_manifest(output)?.sha256 != report.sha256 { fail standalone_invalid() }
+    verify_standalone(output, report)?
+    report
+}

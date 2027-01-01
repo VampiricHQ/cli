@@ -1,0 +1,51 @@
+namespace vamp
+
+// Older templates call retry_job without an operator. The next Server
+// requires one. Add the Web deny layer at the generated seams and preserve
+// any existing job registrations and application-owned providers.
+priv fn upgrade_queue_sources(jobs: str, main: str) -> (str, str) fails { Diagnostic } {
+    let blocked = plan_problem("config/jobs.blood", "Review the custom queue operator and dispatch providers before upgrading")
+    if jobs.contains("vamp_web.QueueOperator,") && (main.contains("AppQueueOperator,") ||
+        main.contains("vamp_web.QueueOperator.Deny,")) { return (jobs.clone(), main.clone()) }
+    let needs_marker = "\n        // vamp:begin dispatch_needs\n"
+    let providers = "\n            // vamp:begin job_providers\n"
+    if jobs.count(needs_marker) != 1 || main.count(providers) != 1 ||
+        jobs.contains("QueueOperator") || main.contains("QueueOperator") { fail blocked }
+    (jobs.replace(needs_marker, "\n        vamp_web.QueueOperator,$needs_marker"),
+     main.replace(providers, "\n            vamp_web.QueueOperator.Deny,$providers"))
+}
+
+priv fn upgrade_effective(work: Prepared, path: str) -> str {
+    for edit in work.plan.edits { if edit.change.path == path { return edit.after.clone() ?? "" } }
+    for file in work.state.files { if file.path == path { return file.content.clone() ?? "" } }
+    ""
+}
+
+priv fn upgrade_queue(mut work: Prepared) fails { Diagnostic } {
+    let server = upgrade_effective(work, "framework/vamp_server/queue_control.blood")
+    if !server.contains("vamp_web.QueueOperator") { return }
+    let jobs = original(work.state, "config/jobs.blood")? ?? return
+    if !jobs.contains("vamp_server.retry_job(") { return }
+    let main = original(work.state, "main.blood")? ?? fail plan_problem("main.blood", "Restore the app entry")
+    let (next_jobs, next_main) = upgrade_queue_sources(jobs, main)?
+    if jobs == next_jobs && main == next_main { return }
+    let invalid = plan_problem(UPGRADE_RECEIPT, "Restore the app generation receipt")
+    let before = original(work.state, UPGRADE_RECEIPT)? ?? fail invalid
+    let receipt = std.json.decode<SourceVersion>(upgrade_effective(work, UPGRADE_RECEIPT)) ?? fail invalid
+    let plan = Plan {}
+    for edit in work.plan.edits {
+        if edit.change.path == "config/jobs.blood" || edit.change.path == "main.blood" { fail invalid }
+        if edit.change.path != UPGRADE_RECEIPT { plan.edits.push(edit.clone()) }
+    }
+    for path in ["config/jobs.blood", "main.blood"] {
+        let old = if path == "main.blood" { main.clone() } else { jobs.clone() }
+        let text = if path == "main.blood" { next_main.clone() } else { next_jobs.clone() }
+        let index = original_owner(receipt, path)?
+        if receipt.outputs[index].digest == upgrade_digest(old) { receipt.outputs[index].digest = upgrade_digest(text) }
+        plan.edits.push(.{ change: .{ path: path.clone(), operation: "replace", reason: "Deny queue operations until an operator is configured" },
+            before: .Some(old), after: .Some(text) })
+    }
+    plan.edits.push(.{ change: .{ path: UPGRADE_RECEIPT.clone(), operation: "replace", reason: "Record upgraded template ownership" },
+        before: .Some(before), after: .Some("${std.json.encode(receipt)}\n") })
+    work.plan = plan
+}

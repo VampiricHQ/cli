@@ -14,6 +14,8 @@ Vamp CLI 0.0.22 also [manages Blood versions](#manage-blood-toolchains), [starts
 
 **Development builds** also [set up Blood projects](#set-up-a-blood-project), [generate complete features](docs/features.md), [test account email](docs/offline-mail.md) and [rehearse Cloud releases](#connect-a-local-cloud-editor).
 
+For distribution and maintenance, development builds can [publish a library](docs/pkg-publish.md), [ship a project tool](docs/tools.md), [rehearse a Web release](docs/release-rehearsal.md) and [review an app upgrade](docs/upgrade.md).
+
 **[Hemocortex Studio](#open-hemocortex-studio)** — Run `vamp db studio` to open a local Hemocortex database in your browser. Edit records and connect your app to the same server.
 
 **[Static sites](STATIC.md)** — Build a static blog from Hemocortex or a
@@ -211,7 +213,18 @@ use `--github OWNER/REPO --tag vX.Y.Z`. Vamp pins the resolved commit.
 Before tagging a library, [rehearse the release](docs/pkg-rehearse.md) with
 `vamp pkg rehearse`. Review committed files and public signature changes,
 print Markdown with `--docs`, or pass `--consumer example/consumer_tests.blood`
-to test the commit from a fresh Blood package.
+to test the commit from a fresh Blood package. To [publish a reviewed Git
+tag](docs/pkg-publish.md), run the following preview and check the version,
+revision and destination before applying the approval digest.
+
+```sh
+vamp pkg publish --remote origin --consumer example/consumer_tests.blood
+```
+
+For a standalone executable, [package and pin a tool](docs/tools.md) with
+`vamp tool package` and `vamp tool install`. Commit `vamp.tools.json` to
+restore the same tool in CI. Use `vamp tool update` and `vamp tool rollback`
+to change the project pin.
 
 For a repeatable operation, declare [workspace tasks](docs/workspace-tasks.md)
 in each package’s `vamp.tasks.json`. Run `vamp tasks` to list them and
@@ -440,6 +453,22 @@ VAMP_TEST_SCHEMA_STUDIO=/path/to/development/hc_studio blood test --frozen --eng
 The compiler smoke test copies Blood 0.0.24 and 0.0.28 into a disposable
 home and runs offline. The separate install test downloads 0.0.28 into a disposable home to exercise interruption and concurrent installs. The database smoke test uses the matching Studio
 binary. Keep `VAMP_CLI` set to the build under test.
+
+For the distribution and upgrade tests, use the pinned compiler with a
+populated Git package cache. [Prepare the previous-release fixture](docs/upgrade.md#reproduce-the-previous-release-test)
+and set `VAMP_TEST_UPGRADE_FIXTURE` to its absolute path. The publication
+test pushes to a disposable local Git repository. The release and upgrade
+tests start temporary loopback servers.
+
+```sh
+export VAMP_TEST_BLOOD_STORE="$HOME/.blood/toolchains"
+export VAMP_TEST_BLOOD_MIRRORS="$HOME/.cache/blood/v1/pkgs/git"
+blood test --frozen --engine native test/pkg_rehearse_smoke_tests.blood \
+  test/pkg_publish_smoke_tests.blood test/pkg_tag_smoke_tests.blood \
+  test/standalone_tool_smoke_tests.blood
+blood test --frozen --engine native test/release_rehearsal_smoke_tests.blood \
+  test/upgrade_smoke_tests.blood
+```
 
 ## Work inside an application
 
@@ -2720,6 +2749,11 @@ package pins stay unchanged. The update leaves HTTP as the default.
 
 ## Upgrade a generated application
 
+In a development build, [`vamp upgrade`](docs/upgrade.md) previews
+project changes against your installed distribution. It can also stage
+a Blood rewrite and verify the candidate with frozen CI and a release
+rehearsal before applying edits.
+
 On Linux x64, run `vamp update` to install the
 [latest published release](https://github.com/VampiricHQ/cli/releases/latest).
 Inside a generated app this also updates its runtime and template. Commit
@@ -3016,6 +3050,17 @@ In a full-stack application with a `Post` scaffold that declares `title:str` and
 Review the proposal, apply without `--dry-run` and run `blood pkg lock`.
 The [native reader guide](NATIVE.md) covers platform libraries, local testing,
 public fields, keyboard navigation and cancellation.
+
+## Rehearse a release or project upgrade
+
+Run [`vamp release rehearse --json`](docs/release-rehearsal.md) in a Web
+project to verify static output or start a moved server and exercise
+shutdown. The report identifies the build inputs, settings and artifacts.
+
+Use [`vamp upgrade --json`](docs/upgrade.md) to review a project upgrade
+from the installed distribution or pass `--local WEB`. Include a Blood
+migration with `--rewrite PASS`. Applying the reviewed digest runs frozen
+CI and rehearses the staged release before changing project files.
 
 ## Package a native release
 

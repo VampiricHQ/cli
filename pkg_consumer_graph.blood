@@ -1,0 +1,105 @@
+namespace vamp
+
+// Blood resolves the graph. Keep its cache and URL fields private and only
+// copy the bare mirrors needed by the reachable runtime dependencies.
+@derive(std.Json, Eq)
+priv struct ConsumerOrigin {
+    url: str
+    path: str = ""
+    hash: str
+}
+
+@derive(std.Json)
+priv struct ConsumerResolved {
+    source: ConsumerOrigin
+    cache_path: str
+}
+
+priv struct ConsumerPin {
+    via: Vec<str>
+    package: PkgReview
+    origin: ConsumerOrigin
+    mirror: str
+}
+
+priv struct ConsumerGraph {
+    direct: Vec<str> = []
+    pins: Vec<ConsumerPin> = []
+}
+
+priv fn consumer_mirror(url: str) -> str {
+    // Blood's v1 Git cache is keyed by the source URL. Match the pinned
+    // compiler layout so even the first resolution can use --offline.
+    let key = std.enc.hex_str(std.hash.blake3_derive_key("blood.pkg.git-mirror.v1", url))
+    "git/$key.git"
+}
+
+priv fn graph_issue() -> Diagnostic {
+    consumer_issue("Cannot reproduce the locked dependency graph. Restore the exact Git mirrors and review transitive grants.")
+}
+
+priv fn consumer_graph(root: str, package: PkgReview) -> ConsumerGraph
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let graph = ConsumerGraph {}
+    let queue: Vec<Vec<str>> = []
+    let seen: Vec<str> = [package.name.clone()]
+    for name in package.deps {
+        queue.push([package.name.clone(), name.clone()])
+        seen.push(name.clone())
+    }
+    let i = 0u64
+    while i < queue.len() {
+        if queue.len() > 128 { fail consumer_issue("The consumer supports up to 128 runtime dependencies.") }
+        let via = queue[i].clone()
+        i += 1
+        let name = via[via.len() - 1]
+        let child = ToolRunner.run(blood_command(root, ["--json", "pkg", "info", name.clone(), "--frozen"], package.blood))?
+        let reply = pkg_report(child, "pkg info", name, package.blood)?
+        let item = reply.body.data.pkg_review ?? fail pkg_invalid()
+        if item.test_only { continue }
+        if item.source.kind != "git" || item.allow_ffi || !item.allow_callbacks.is_empty() {
+            fail consumer_issue("Use locked Git dependencies without native bindings or callbacks.")
+        }
+        let info = std.json.decode<ConsumerResolved>(child.stdout) ?? fail graph_issue()
+        let dir = std.path.parent(info.cache_path) ?? fail graph_issue()
+        if !std.path.is_abs(dir) || !info.source.url.starts_with("https://") { fail graph_issue() }
+        let mirror = std.path.join(dir, consumer_mirror(info.source.url))
+        if via.len() == 2 { graph.direct.push(item.name.clone()) }
+        for dep in item.deps {
+            if seen.contains(dep) { continue }
+            let path = via.clone()
+            path.push(dep.clone())
+            queue.push(path)
+            seen.push(dep.clone())
+        }
+        graph.pins.push(ConsumerPin { via, package: item, origin: info.source, mirror })
+    }
+    graph
+}
+
+priv fn consumer_seed(root: str, graph: ConsumerGraph)
+    needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic } {
+    let seeded: Vec<str> = []
+    for pin in graph.pins {
+        let key = consumer_mirror(pin.origin.url)
+        if seeded.contains(key) { continue }
+        if (std.sys.Fs.resolve(pin.mirror) ?? "") != pin.mirror { fail graph_issue() }
+        let args: Vec<str> = ["clone", "--quiet", "--bare", "--local", "--no-hardlinks", "--template=", "--",
+            pin.mirror.clone(), "$root/packages/$key"]
+        if (try consumer_git(root, args)) is .Err { fail graph_issue() }
+        seeded.push(key.clone())
+    }
+}
+
+priv fn verify_consumer_graph(root: str, spec: ConsumerSpec)
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    for pin in spec.graph.pins {
+        let expected = pin.package
+        let info: Vec<str> = ["--json", "pkg", "info", expected.name.clone(), "--frozen"]
+        let child = consumer_blood(root, "consumer", spec.pin, info)?
+        let reply = pkg_report(child, "pkg info", expected.name, spec.pin)?
+        let observed = reply.body.data.pkg_review ?? fail pkg_invalid()
+        let resolved = std.json.decode<ConsumerResolved>(child.stdout) ?? fail graph_issue()
+        if resolved.source != pin.origin || observed != expected { fail graph_issue() }
+    }
+}

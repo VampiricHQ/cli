@@ -47,9 +47,6 @@ priv fn recipes() -> Vec<Recipe> {
             summary: "Mount a read-only HTML page and typed API. Edit prefix in app/engines/reports/routes.blood to move both. Check for host collisions with vamp check.",
             example: "vamp generate engine Reports --dry-run --json",
             related: ["vamp context --route 'GET /reports'", "vamp test app/engines/reports/engine_tests.blood"] },
-        Recipe { name: "upgrade", command: "update",
-            summary: "Run vamp web update to update just the project runtime, or vamp web update --dry-run to preview it. On Linux x64, vamp update downloads the latest GitHub release with curl, verifies it and saves the previous launcher. In a generated app it also refreshes the runtime and applies template 1 to 2 changes after frozen checks, tests and a release build. Back up the app first. Use --cli-only to skip the app, --offline for the installed runtime or --local WEB for a checkout.",
-            example: "vamp update --dry-run --json", related: ["vamp update", "vamp web update", "vamp doctor", "vamp db status"] },
         Recipe { name: "compatibility", command: "doctor", summary: compatibility_summary(), example: "vamp doctor --json" },
         Recipe { name: "templates", command: "generate view",
             summary: "Set lib/templates/vamp/reader.index.json to {\"version\":1,\"heading\":\"All {{plural}}\"}. Use app, record, singular or plural inside double braces. Preview reader_template before applying. Restore the recorded template to replay a receipt.",
@@ -133,6 +130,10 @@ priv fn doc_index(commands: Vec<CommandInfo>, extra: Vec<Recipe>) -> Vec<DocTopi
         names.push(path.clone())
         let example = command.examples.get(0) ?? "vamp help $path"
         let page = DocTopic { name: path.clone(), version: version.clone(), summary: command.description.clone(), example }
+        if path == "upgrade" {
+            page.summary = "Review Web, Server, template 1 to 2 changes, extensions and Studio. Add --rewrite PASS for an app source migration. Repeat with --apply DIGEST to run frozen CI and rehearse a release before changing files. Keep the previous release and a separate data backup. Use vamp update --cli-only for the global launcher or vamp web update --dry-run for a runtime preview."
+            page.related = ["vamp rewrite --list", "vamp release rehearse", "vamp doctor", "vamp db status"]
+        }
         if path == "server" || path == "dev" {
             page.summary = "${command.description} Use HTTP by default. For HTTPS, pass --tls-cert PATH and --tls-key PATH together. The app must handle TLS and declare // vamp:server tls in config/boot.blood. Relative paths start at the app root. Keep PEM files out of source control."
         }

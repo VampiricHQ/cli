@@ -1,0 +1,170 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct UpgradeOptions {
+    local: Option<str> = .None
+    rewrite: Option<str> = .None
+    apply: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+priv struct UpgradeReport {
+    previous: str
+    framework: str
+    blood: str
+    previous_template: u64
+    template: u64
+    studio: str
+    extensions: Vec<str>
+    manual: Vec<str>
+    rewrite: str
+    rewritten: Vec<str> = []
+    approval: str = ""
+    applied: bool = false
+    verified: str = ""
+    recovery: str = "Keep the previous release and source revision. Revert the reviewed code changes to restore source. A code rollback cannot undo a database migration. Review backups and migrate forward or restore data separately."
+}
+
+priv fn upgrade_command() -> Command {
+    Command { handler: .Upgrade, info: .{
+        path: "upgrade", usage: "vamp upgrade [--local WEB] [--rewrite PASS] [--apply DIGEST]",
+        arguments: ["[--local WEB]", "[--rewrite PASS]", "[--apply DIGEST]"],
+        description: "Preview an app upgrade. Apply the reviewed plan after frozen CI and a staged release check.",
+        examples: ["vamp upgrade --json", "vamp upgrade --rewrite namespace-semicolon"],
+        mutating: true, requires_app: true,
+    } }
+}
+
+priv fn parse_upgrade(args: [str]) -> Action {
+    let bad = usage_error("upgrade", code: "VAMP_UPGRADE_ARGUMENTS",
+        message: "Choose a local Web directory, a built-in Blood pass and an optional approval digest.",
+        next: "vamp help upgrade")
+    let options = cli.parse<UpgradeOptions>(args.to_vec()) ?? return .Print(bad)
+    if (options.local is .Some(path) && path.is_empty()) ||
+       (options.apply is .Some(value) && !schema_hex(value)) ||
+       (options.rewrite is .Some(pass) && (!safe_token(pass) || pass.starts_with("-") || pass.contains("."))) {
+        return .Print(bad)
+    }
+    .Upgrade(options)
+}
+
+priv fn upgrade_studio(required: bool) -> str needs { std.sys.Fs, std.sys.Env } fails { Diagnostic } {
+    let invalid = Diagnostic { code: "VAMP_UPGRADE_STUDIO",
+        message: "Select the hc_studio binary from a matching Vamp ${vamp_web.version()} distribution.",
+        hint: .Some("Set VAMP_HC_STUDIO to the absolute path of the bundled binary.") }
+    let .Ok(path) = try studio_program() else {
+        if required || std.sys.Env.var("VAMP_HC_STUDIO") is .Some { fail invalid }
+        return "optional, absent"
+    }
+    let real = std.sys.Fs.resolve(path) ?? fail invalid
+    let root = real.strip_suffix("/bin/hc_studio") ?? fail invalid
+    vamp_distribution.studio_digest(root, vamp_web.version()) ?? fail invalid
+}
+
+// Any grant edit that installation would need must be reviewed separately.
+priv fn upgrade_grants(state: Snapshot, name: str, manifest: str) -> bool fails { Diagnostic } {
+    let plan = Plan {}
+    plan_companion_grants(state, name, manifest, mut plan)?
+    if !plan.edits.is_empty() { return false }
+    let workspace = original(state, "workspace.blood")? ?? return false
+    if name == "postgres" { return postgres_workspace(workspace)? == workspace }
+    if name == "hemocortex" { return hemocortex_workspace(workspace)? == workspace }
+    true
+}
+
+// Validate known extension sources, grants and lock entries with the same
+// rules used by installation. Bind plugins to the target Web descriptor.
+priv fn upgrade_extensions(app: Project, state: Snapshot) -> Vec<str> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let manifest = original(state, "package.blood")? ?? fail invalid_manifest("package.blood", "package")
+    let lock = original(state, "package.lock")? ?? fail invalid_manifest("package.lock", "lock")
+    let checked: Vec<str> = []
+    let catalog = extension_catalog()
+    catalog.push(find_extension("postgres") ?? fail invalid_manifest("package.blood", "Postgres driver"))
+    let image = false
+    for item in catalog {
+        let incompatible = Diagnostic { code: "VAMP_UPGRADE_EXTENSION", path: .Some("package.blood"),
+            message: "Review ${item.name} against ${extension_pin(item)} and its expected permissions before upgrading.",
+            hint: .Some("Check the source, grants and lockfile with vamp pkg info and vamp add ${item.name} --dry-run.") }
+        if !(installed_extension(item, manifest, lock) ?? fail incompatible) { continue }
+        if !(upgrade_grants(state, item.name, manifest) ?? false) {
+            incompatible.path = .Some("workspace.blood")
+            fail incompatible
+        }
+        checked.push("${item.name}@${extension_pin(item)}")
+        if item.name == "image" {
+            image = true
+            if !lock.contains("ref: \"refs/tags/${extension_pin(item)}\"\n      commit: \"32e47f9978097df45434ccab5a16849ffda48d57\"") {
+                fail incompatible
+            }
+            if original(state, IMAGE_RECEIPT)? is .Some(text) {
+                let record = std.json.decode<ImageReceipt>(text) ?? fail incompatible
+                let setup = bundled_setup("image") ?? fail incompatible
+                let files = image_files(app.name)
+                if record.schema != 1 || record.package != "vamp_image" || record.pin != extension_pin(item) ||
+                    record.blood != app.pin || record.grants != item.caps || record.setup != image_digest(setup.source) ||
+                    record.starters.len() != files.len() {
+                    fail incompatible
+                }
+                for i in 0..files.len() {
+                    if record.starters[i].path != files[i].path { fail incompatible }
+                }
+            }
+        }
+    }
+    if !image && original(state, IMAGE_RECEIPT)? is .Some {
+        fail plan_problem(IMAGE_RECEIPT, "Reconcile the Image installation with package.blood before upgrading")
+    }
+    if inspect_path(app.root, PLUGIN_REGISTRY, false)? {
+        for plugin in installed_plugins(app.root)? { checked.push("plugin/${plugin.slug}@${plugin.framework}") }
+    }
+    checked.sort_by { a, b => a.cmp(b) }
+    checked
+}
+
+priv fn upgrade_manual(record: SourceVersion, inputs: [ReleaseFile]) -> Vec<str> {
+    let edited: Vec<str> = []
+    for file in inputs {
+        for owner in record.outputs {
+            if owner.path == file.path && owner.digest != file.sha256 { edited.push(file.path.clone()) }
+        }
+    }
+    edited
+}
+
+priv fn reviewed_upgrade(app: Project, work: Prepared, inputs: [ReleaseFile], rewrite: str) -> UpgradeReport
+    needs { std.sys.Fs, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
+    let invalid = plan_problem(UPGRADE_RECEIPT, "Restore the original generator receipt")
+    let record = std.json.decode<SourceVersion>(original(work.state, UPGRADE_RECEIPT)? ?? fail invalid) ?? fail invalid
+    let web = original(work.state, "framework/vamp_web/package.blood")? ?? fail invalid
+    let extensions = upgrade_extensions(app, work.state)?
+    let studio = upgrade_studio(extensions.any({ entry => entry.starts_with("hemocortex@") }))?
+    UpgradeReport { previous: runtime_version(web, "vamp_web")?, framework: vamp_web.version(), blood: app.pin.clone(),
+        previous_template: record.template, template: APP_TEMPLATE, rewrite: rewrite.clone(), extensions,
+        studio, manual: upgrade_manual(record, inputs) }
+}
+
+priv fn upgrade_approval(root: str, work: Prepared, inputs: Vec<ReleaseFile>, report: UpgradeReport) -> str {
+    let parts: Vec<str> = ["vamp-upgrade-v1", root.clone(), std.json.encode(inputs), std.json.encode(report)]
+    for file in work.state.files {
+        parts.push(file.path.clone())
+        parts.push(if file.content is .Some(text) { upgrade_digest(text) } else { "absent" })
+    }
+    for edit in work.plan.edits {
+        parts.push(std.json.encode(edit.change))
+        parts.push(if edit.after is .Some(text) { upgrade_digest(text) } else { "absent" })
+    }
+    upgrade_digest(std.json.encode(parts))
+}
+
+priv fn upgrade_summary(report: UpgradeReport, current: bool) -> str {
+    let text = "Web and Server ${report.previous} → ${report.framework}  Template ${report.previous_template} → ${report.template}  Blood ${report.blood}"
+    text.push("\nStudio  ${report.studio}")
+    for extension in report.extensions { text.push("\nChecked  $extension") }
+    for path in report.manual { text.push("\nLocal edit  $path") }
+    if !report.rewrite.is_empty() { text.push("\nBlood rewrite  ${report.rewrite}  ${report.rewritten.len()} files") }
+    if current { text.push("\nAlready current.") }
+    else if report.applied { text.push("\nFrozen CI passed. ${report.verified}. Applied the reviewed changes.") }
+    else { text.push("\nRepeat with the same options and --apply ${report.approval}") }
+    text.push("\n${report.recovery}")
+    text
+}

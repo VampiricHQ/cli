@@ -20,6 +20,7 @@ priv struct PackageRehearsal {
     base_commit: str
     api: PackageApi
     checked_packages: Vec<str>
+    @std.Json(omit_empty) dependencies: Vec<PkgReview> = []
     @std.Json(omit_empty) consumer_passed: Option<u64> = .None
 }
 
@@ -120,12 +121,13 @@ priv fn package_summary(report: PackageRehearsal) -> str {
         for item in report.api.changed { text.push("\n  ~ $item") }
         for item in report.api.removed { text.push("\n  - $item") }
     } else { text.push("  no earlier release tag") }
+    for dependency in report.dependencies { text.push("\nDependency  ${pkg_summary(dependency)}") }
     if report.consumer_passed is .Some(count) { text.push("\nClean consumer  $count tests passed") }
     else { text.push("\nClean consumer  not requested") }
     text
 }
 
-priv fn rehearse_package(start: str, options: PackageOptions) -> PackageRehearsal
+priv fn rehearse_package(start: str, options: PackageOptions, publication: Option<PublicationCheck> = .None) -> PackageRehearsal
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let project = tool_project(start)?
     if !project.plain || project.name.is_empty() || !project.entry.is_empty() || project.member != "." {
@@ -156,14 +158,19 @@ priv fn rehearse_package(start: str, options: PackageOptions) -> PackageRehearsa
         previous = .Some(dir.clone())
     }
     let api = package_api(candidate, files, previous, previous_files, pin)?
-    let review = PackageRehearsal { name: project.name.clone(), version: pkg.version, blood: pin.clone(),
+    let review = PackageRehearsal { name: project.name.clone(), version: pkg.version.clone(), blood: pin.clone(),
         commit: head.clone(), files: files.clone(), license, base: tag, base_commit: prior, api, checked_packages: packages }
     if options.consumer is .Some(path) {
         if !files.contains(path) { fail consumer_issue("Choose a committed test file relative to the repository root.") }
         let source = context_source(candidate, path) ?? fail consumer_issue("Cannot read the selected consumer test.")
         let caps: Vec<str> = if options.caps is .Some(list) { list.split(",") } else { [] }
+        let graph = consumer_graph(candidate, pkg)?
+        for dep in graph.pins { review.dependencies.push(dep.package.clone()) }
+        if publication is .Some(check) {
+            let _ = publication_review(repo, check.url, check.options, review)?
+        }
         review.consumer_passed = .Some(package_consumer(repo, .{ commit: head.clone(), name: project.name.clone(),
-            pin: pin.clone(), test_source: source, caps })?)
+            pin: pin.clone(), test_source: source, caps, graph })?)
     }
     let (base, revision) = candidate_base(repo, head, options.base)?
     if candidate_revision(repo)? != head || base != review.base || revision != review.base_commit {

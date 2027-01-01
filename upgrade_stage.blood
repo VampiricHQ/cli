@@ -1,0 +1,179 @@
+namespace vamp
+
+@derive(std.Json)
+priv struct UpgradeRewrite { ok: bool, pass: str, files: Vec<RewriteFile> }
+@derive(std.Json)
+priv struct RewriteFile { path: str, edits: u64 }
+
+// Advance ownership only for generated files that were still pristine.
+// A compiler rewrite must never claim the user's changes or new sources.
+priv fn rewrite_ownership(mut work: Prepared, before: [ReleaseFile], after: [ReleaseFile]) -> Option<str>
+    fails { Diagnostic } {
+    let invalid = plan_problem(UPGRADE_RECEIPT, "Restore the original app generation receipt")
+    let receipt = std.json.decode<SourceVersion>(upgrade_effective(work, UPGRADE_RECEIPT)) ?? fail invalid
+    let changed = false
+    for i in 0..before.len() {
+        if before[i] == after[i] { continue }
+        for j in 0..receipt.outputs.len() {
+            if receipt.outputs[j].path == before[i].path && receipt.outputs[j].digest == before[i].sha256 {
+                receipt.outputs[j].digest = after[i].sha256.clone()
+                changed = true
+            }
+        }
+    }
+    if !changed { return .None }
+    let next = "${std.json.encode(receipt)}\n"
+    for i in 0..work.plan.edits.len() {
+        if work.plan.edits[i].change.path == UPGRADE_RECEIPT {
+            work.plan.edits[i].after = .Some(next.clone())
+            return .Some(next)
+        }
+    }
+    work.plan.edits.push(.{ change: .{ path: UPGRADE_RECEIPT, operation: "replace", reason: "Record rewritten template ownership" },
+        before: original(work.state, UPGRADE_RECEIPT)?, after: .Some(next.clone()) })
+    .Some(next)
+}
+
+// Blood owns syntax migrations. Accept only in-place changes to app sources
+// from the staged copy. Never run a user-supplied migration file at preview.
+priv fn upgrade_rewrite(staged: Project, pass: str, mut work: Prepared, mut report: UpgradeReport)
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let invalid = Diagnostic { code: "VAMP_UPGRADE_REWRITE",
+        message: "The pinned compiler could not safely rewrite the staged app sources.",
+        hint: .Some("Choose a built-in pass from vamp rewrite --list and preview it with --in app.") }
+    let before = upgrade_listing(staged.root)?
+    let cmd = blood_command(staged.root, ["--json", "rewrite", "--pass", pass.clone(), "--in", "app",
+        "--apply", "--allow-dirty"], staged.pin)
+    let child = ToolRunner.run(cmd)?
+    let result = std.json.decode<UpgradeRewrite>(child.stdout) ?? fail invalid
+    if child.status != 0 || !result.ok || result.pass != pass { fail invalid }
+    let after = upgrade_listing(staged.root)?
+    if before.len() != after.len() { fail invalid }
+    let plan = Plan {}
+    for i in 0..before.len() {
+        if before[i] == after[i] { continue }
+        let path = before[i].path
+        if after[i].path != path || !path.starts_with("app/") || !path.ends_with(".blood") ||
+            !result.files.any({ file => file.path == path && file.edits > 0 }) ||
+            work.plan.edits.any({ edit => edit.change.path == path }) { fail invalid }
+        let old = original(work.state, path)? ?? fail invalid
+        let text = context_source(staged.root, path) ?? fail invalid
+        if upgrade_digest(old) != before[i].sha256 || upgrade_digest(text) != after[i].sha256 { fail invalid }
+        plan.edits.push(Edit { change: .{ path: path.clone(), operation: "replace", reason: "Blood rewrite $pass" },
+            before: .Some(old), after: .Some(text) })
+        report.rewritten.push(path.clone())
+    }
+    if report.rewritten.len() != result.files.len() { fail invalid }
+    if rewrite_ownership(mut work, before, after)? is .Some(receipt) {
+        std.sys.write_text("${staged.root}/$UPGRADE_RECEIPT", receipt)?
+    }
+    for edit in work.plan.edits { plan.edits.push(edit.clone()) }
+    work.plan = plan
+}
+
+priv fn upgrade_inputs_changed() -> Diagnostic {
+    Diagnostic { code: "VAMP_UPGRADE_STALE", message: "The app, target or approval changed. Review a fresh vamp upgrade plan." }
+}
+
+priv fn upgrade_targets(work: Prepared, inputs: [ReleaseFile], rewrite: bool) -> Vec<str> {
+    let paths: Vec<str> = [IMAGE_RECEIPT.clone(), "config/jobs.blood", "main.blood"]
+    for file in work.state.files { paths.push(file.path.clone()) }
+    if rewrite {
+        for file in inputs {
+            if file.path.starts_with("app/") && file.path.ends_with(".blood") { paths.push(file.path.clone()) }
+        }
+    }
+    paths
+}
+
+priv fn check_staged_upgrade(staged: Project, mut reply: Reply) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client }
+    fails { Diagnostic, std.sys.IoError } {
+    let root = staged.root
+    let baseline = upgrade_listing(root)?
+    let receipts = snapshot(root, [IMAGE_RECEIPT.clone()])?
+    if mixed_mode(root)? is .Some {
+        // The staged source intentionally excludes storage and tmp. Give
+        // the mixed exporter a fresh schema without copying live data.
+        let build = build_app(staged, .{}, true)?
+        if !build.body.ok { fail upgrade_release_error(build) }
+        let db = "$root/storage/databases/development.sqlite3"
+        prepare_database_directory(root, db)?
+        let migrate = rehearsal_process(root, build.body.data.binary, ["db", "migrate", "--database", db.clone()], [])
+        if ToolRunner.run(migrate)?.status != 0 { fail rehearsal_schema_error() }
+    }
+    if inspect_path(root, STATIC_EXPORTER, false)? &&
+        (context_source(root, EXAMPLE_MARKER) ?? "").lines().contains(PUBLICATION_DATABASE) {
+        prepare_sample_publication(root)?
+    }
+    let ci = execute_ci(staged, 0)?
+    let run = ci.body.data.ci ?? fail plan_problem(".", "Could not read the staged CI result")
+    if !ci.body.ok {
+        fail Diagnostic { code: "VAMP_UPGRADE_CI", message: "Frozen CI stopped at ${run.stopped_at} in the staged copy.",
+            hint: .Some("Run vamp ci on a copy with the proposed changes. The previous release remains in place.") }
+    }
+    let verified = verify_upgrade_release(staged)?
+    if upgrade_listing(root)? != baseline || snapshot(root, [IMAGE_RECEIPT.clone()])? != receipts {
+        fail upgrade_inputs_changed()
+    }
+    reply.body.data.ci = .Some(run)
+    verified
+}
+
+priv fn run_upgrade(app: Project, options: UpgradeOptions) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client }
+    fails { Diagnostic, std.sys.IoError } {
+    let local = options.local.clone() ?? distribution_web() ?? fail plan_problem("--local", "Supply the matching Web package directory")
+    let work = plan_runtime(app, local, plan_upgrade(app, true)?)?
+    let inputs = upgrade_listing(app.root)?
+    let state = snapshot(app.root, upgrade_targets(work, inputs, options.rewrite is .Some))?
+    for file in work.state.files { if original(state, file.path)? != file.content { fail upgrade_inputs_changed() } }
+    if work.state.migrations != state.migrations { fail upgrade_inputs_changed() }
+    work.state = state
+    upgrade_queue(mut work)?
+    let report = reviewed_upgrade(app, work, inputs, options.rewrite ?? "")?
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let root = std.sys.Fs.resolve(temp.path())?
+    if root.starts_with("${app.root}/") || find_root(root, "workspace.blood")? is .Some {
+        fail plan_problem("TMPDIR", "Use a temporary directory outside the application and any Blood workspace")
+    }
+    copy_upgrade(app, root, work, inputs)?
+    let staged = compatible_project(root)?
+    if !report.rewrite.is_empty() {
+        let pass = report.rewrite.clone()
+        upgrade_rewrite(staged, pass, mut work, mut report)?
+    }
+    let current = work.plan.edits.is_empty()
+    if !current { report.approval = upgrade_approval(app.root, work, inputs, report) }
+    let reply = plan_reply("upgrade", work.plan)
+    if options.apply is .Some(digest) {
+        if current || digest != report.approval { fail upgrade_inputs_changed() }
+        report.verified = check_staged_upgrade(staged, mut reply)?
+        if upgrade_listing(app.root)? != inputs || upgrade_studio(report.studio != "optional, absent")? != report.studio {
+            fail upgrade_inputs_changed()
+        }
+        apply_plan(app.root, work)?
+        report.applied = true
+    }
+    reply.body.next = if report.applied { ["vamp doctor", "vamp db status"] } else { [] }
+    reply.body.data.summary = upgrade_summary(report, current)
+    reply.body.data.upgrade = .Some(report)
+    reply
+}
+
+priv fn execute_upgrade(options: UpgradeOptions) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
+    try {
+        run_upgrade(locate_project(std.sys.Fs.resolve(".")?)?, options)?
+    } catch {
+        std.sys.IoError { .. } => failure("upgrade", Diagnostic { code: "VAMP_UPGRADE_IO",
+            message: "Could not inspect the app or stage the candidate. Check the source and temporary directories." }),
+        issue => {
+            if issue.code == "VAMP_RELEASE_READY" || issue.code == "VAMP_RELEASE_SHUTDOWN" {
+                issue.hint = .Some("Keep serving the previous release. Check startup and shutdown in a rehearsal, then preview again. No source changes or live migrations were applied.")
+            }
+            plan_reply("upgrade", Plan { errors: [issue] })
+        },
+    }
+}

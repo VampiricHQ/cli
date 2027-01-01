@@ -1,0 +1,110 @@
+namespace vamp
+
+test "project upgrades are previewed by default and require exact approvals and built-in passes" {
+    let preview = dispatch(["upgrade", "--local", "/next/web", "--rewrite", "namespace-semicolon", "--json"])
+    let .Upgrade(options) = preview.action else { fail std.NotFound {} }
+    assert preview.json && options.apply is .None && options.local == .Some("/next/web")
+    assert options.rewrite == .Some("namespace-semicolon")
+    assert dispatch(["upgrade", "--apply", std.text.repeat("a", 64)]).action is .Upgrade
+    let invalid: Vec<Vec<str>> = [["--apply", "yes"], ["--force"], ["--local", ""],
+        ["--rewrite", "../fix.blood"], ["--rewrite", "custom.blood"], ["--rewrite", "--apply"]]
+    for args in invalid { assert parse_upgrade(args) is .Print(reply) && reply.status is .Usage }
+}
+
+test "upgrade approval covers the copy, compiler migration, studio, extension grants and incoming bytes" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let app = runtime_fixture(true)?
+        let work = refresh_preview(app)?
+        let inputs: Vec<ReleaseFile> = [.{ path: "main.blood", sha256: upgrade_digest("source"), bytes: 6 }]
+        work.state = snapshot(app.root, upgrade_targets(work, inputs, false))?
+        let report = reviewed_upgrade(app, work, inputs, "")?
+        assert report.previous_template == 1 && report.template == 2 && report.blood == VAMP_BLOOD
+        assert report.manual == ["main.blood"] && report.studio == "optional, absent"
+        let digest = upgrade_approval(app.root, work, inputs, report)
+        assert schema_hex(digest) && digest != upgrade_approval("/another", work, inputs, report)
+        for field in ["rewrite", "studio", "extensions"] {
+            let changed = report.clone()
+            if field == "rewrite" { changed.rewrite = "explicit-visibility" }
+            else if field == "studio" { changed.studio = "different" }
+            else { changed.extensions.push("example") }
+            assert digest != upgrade_approval(app.root, work, inputs, changed)
+        }
+        inputs[0].sha256 = upgrade_digest("local edit")
+        assert digest != upgrade_approval(app.root, work, inputs, report)
+        inputs[0].sha256 = upgrade_digest("source")
+        work.plan.edits[0].after = .Some("new target")
+        assert digest != upgrade_approval(app.root, work, inputs, report)
+        std.sys.Env.Test.set("VAMP_HC_STUDIO", "/absent")
+        assert (try upgrade_studio(false)) is .Err
+    }
+}
+
+test "new queue authority is denied by default and inserted only at unambiguous generated seams" {
+    let jobs = "needs {\n        // vamp:begin dispatch_needs\n        AppService,\n        // vamp:end dispatch_needs\n}"
+    let main = "provide {\n            // vamp:begin job_providers\n            MyProvider,\n            // vamp:end job_providers\n}"
+    let (updated, entry) = upgrade_queue_sources(jobs, main)?
+    assert entry.contains("vamp_web.QueueOperator.Deny,") && updated.contains("vamp_web.QueueOperator,")
+    assert entry.contains("MyProvider,") && updated.contains("AppService,")
+    assert upgrade_queue_sources(updated, entry)? == (updated.clone(), entry.clone())
+    assert (try upgrade_queue_sources("$jobs$jobs", main)) is .Err
+    assert (try upgrade_queue_sources(jobs, "custom")) is .Err
+    assert (try upgrade_queue_sources(jobs, "$main\n// CustomQueueOperator")) is .Err
+}
+
+test "project upgrade refuses a conflicting extension before running project code" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let app = runtime_fixture()?
+        std.sys.write_text("/garden/package.blood", "Package { name: \"garden\", deps: [Dep { name: \"vamp_image\" }] }")?
+        let state = snapshot(app.root, ["package.blood", "package.lock", IMAGE_RECEIPT.clone()])?
+        let result: Option<Vec<str>> = try upgrade_extensions(app, state)
+        assert result is .None
+        assert (try upgrade_studio(true)) is .Err
+    }
+}
+
+test "upgrade rejects missing, duplicate or overly broad extension workspace grants" {
+    let empty = "Workspace {\n    grants: [\n    ]\n}\n"
+    let state = Snapshot { files: [.{ path: "workspace.blood", content: .Some(empty.clone()) }], migrations: [] }
+    for name in ["hemocortex", "postgres", "media"] {
+        assert !upgrade_grants(state, name, "")?
+        let rows = std.text.join(extension_grants(name), ",\n        ")
+        let granted = empty.replace("grants: [\n", "grants: [\n        $rows,\n")
+        state.files[0].content = .Some(granted.clone())
+        assert upgrade_grants(state, name, "")?
+        state.files[0].content = .Some(granted.replace("caps: [", "caps: [.Env, "))
+        assert (try upgrade_grants(state, name, "")) is .Err
+        state.files[0].content = .Some("$granted$granted")
+        assert (try upgrade_grants(state, name, "")) is .Err
+        state.files[0].content = .Some(empty.clone())
+    }
+}
+
+test "upgrade validates Image starter ownership before staging a release" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let app = managed_fixture()?
+        let paths: Vec<str> = ["workspace.blood", "package.blood", "package.lock", IMAGE_RECEIPT.clone()]
+        let state = snapshot(app.root, paths)?
+        assert upgrade_extensions(app, state)?.contains("image@v0.0.7")
+        let record = std.json.decode<ImageReceipt>(std.sys.Fs.read_text("/garden/$IMAGE_RECEIPT")?)?
+        record.starters[0].path = "app/custom.blood"
+        std.sys.write_text("/garden/$IMAGE_RECEIPT", std.json.encode(record))?
+        let modified = snapshot(app.root, paths)?
+        let result: Option<Vec<str>> = try upgrade_extensions(app, modified)
+        assert result is .None
+    }
+}
+
+test "a rewrite updates only pristine generator digests and preserves prior template edits" {
+    let path = "app/model.blood"
+    let before: Vec<ReleaseFile> = [.{ path: path.clone(), sha256: upgrade_digest("before"), bytes: 6 }]
+    let after: Vec<ReleaseFile> = [.{ path: path.clone(), sha256: upgrade_digest("after"), bytes: 5 }]
+    let receipt = SourceVersion { version: 1, template: 2, app: "ledger",
+        outputs: [.{ path: path.clone(), digest: before[0].sha256.clone(), key: .None }] }
+    let state = Snapshot { files: [.{ path: UPGRADE_RECEIPT, content: .Some(std.json.encode(receipt)) }], migrations: [] }
+    let work = Prepared { state, plan: .{}, receipt: UPGRADE_RECEIPT }
+    assert rewrite_ownership(mut work, after, before)? is .None && work.plan.edits.is_empty()
+    let text = rewrite_ownership(mut work, before, after)? ?? fail std.NotFound {}
+    assert std.json.decode<SourceVersion>(text)?.outputs[0].digest == after[0].sha256
+    let _ = rewrite_ownership(mut work, after, before)?
+    assert work.plan.edits.len() == 1 && upgrade_effective(work, UPGRADE_RECEIPT).contains(before[0].sha256)
+}

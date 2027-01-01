@@ -6,6 +6,8 @@ priv struct ConsumerSpec {
     pin: str
     test_source: str
     caps: Vec<str> = []
+    graph: ConsumerGraph = ConsumerGraph {}
+    tag: str = ""
 }
 
 priv fn consumer_issue(message: str) -> Diagnostic {
@@ -39,8 +41,24 @@ priv fn consumer_manifest(root: str, spec: ConsumerSpec) -> str fails { Diagnost
     }
     let access = "[${std.text.join(grants, ", ")}]"
     let url = std.json.encode("file://$root/library.git")
+    let revision = if spec.tag.is_empty() { "rev: \"${spec.commit}\"" } else {
+        if !release_tag(spec.tag) { fail invalid }
+        "tag: \"${spec.tag}\""
+    }
     let text = "Package {\n    name: \"$consumer\"\n    version: \"0.1.0\"\n    toolchain: \"${spec.pin}\"\n    caps: $access\n"
-    text.push("    deps: [Dep { name: \"${spec.name}\", source: .Git { url: $url, rev: \"${spec.commit}\" }, caps: $access }]\n}\n")
+    text.push("    deps: [Dep { name: \"${spec.name}\", source: .Git { url: $url, $revision }, caps: $access }]\n")
+    let transitive: Vec<str> = []
+    for pin in spec.graph.pins {
+        if pin.package.caps.is_empty() { continue }
+        let needed: Vec<str> = []
+        for cap in pin.package.caps {
+            if !spec.caps.contains(cap) { fail consumer_issue("Review --caps for ${pin.package.name}. Missing $cap.") }
+            needed.push(".$cap")
+        }
+        transitive.push("Grant { via: ${std.json.encode(pin.via)}, caps: [${std.text.join(needed, ", ")}] }")
+    }
+    if !transitive.is_empty() { text.push("    grants: [${std.text.join(transitive, ", ")}]\n") }
+    text.push("}\n")
     text
 }
 
@@ -94,10 +112,10 @@ priv fn consumer_count(child: ChildReport) -> u64 fails { Diagnostic } {
     result.passed
 }
 
-priv fn verify_consumer_dep(dep: PkgReview, commit: str, caps: Vec<str>) fails { Diagnostic } {
+priv fn verify_consumer_dep(dep: PkgReview, commit: str, caps: Vec<str>, direct: Vec<str> = []) fails { Diagnostic } {
     let mismatch = consumer_issue("Blood did not resolve the exact local library commit with the requested permissions.")
     if dep.source.kind != "git" || dep.source.commit != commit || dep.test_only || dep.allow_ffi ||
-        !dep.allow_callbacks.is_empty() || !dep.deps.is_empty() { fail mismatch }
+        !dep.allow_callbacks.is_empty() || dep.deps != direct { fail mismatch }
     for cap in dep.caps { if !caps.contains(cap) { fail mismatch } }
 }
 
@@ -112,31 +130,25 @@ priv fn package_consumer(repo: str, spec: ConsumerSpec) -> u64
             fail consumer_issue("Set TMPDIR to a directory outside the workspace and checkout.")
         }
         let manifest = consumer_manifest(root, spec)?
-        let _ = consumer_git(root, ["init", "--bare", "--quiet", "--template=", "--initial-branch=main", "library.git"])?
-        let git = "$root/library.git"
+        let git = "$root/packages/${consumer_mirror("file://$root/library.git")}"
+        std.sys.Fs.make_dir_all("$root/packages/git")?
+        let _ = consumer_git(root, ["init", "--bare", "--quiet", "--template=", "--initial-branch=main", git.clone()])?
+        let refspec = if spec.tag.is_empty() { "${spec.commit}:refs/heads/main" }
+            else { "refs/tags/${spec.tag}:refs/tags/${spec.tag}" }
         let _ = consumer_git(git, ["fetch", "--quiet", "--no-tags", "--depth=1", "--no-recurse-submodules", "--",
-            repo.clone(), "${spec.commit}:refs/heads/main"])?
-
-        // Blood needs a first local fetch to populate the isolated mirror.
-        // First ask the pinned compiler about the exact root manifest without
-        // resolving dependencies. Never attempt to fetch transitive sources.
-        std.sys.Fs.create_dir("$root/review")?
-        std.sys.write_text("$root/review/package.blood", consumer_git(git, ["show", "HEAD:package.blood"])?)?
+            repo.clone(), refspec])?
+        consumer_seed(root, spec.graph)?
         let info: Vec<str> = ["--json", "pkg", "info", spec.name.clone(), "--frozen"]
-        let before = pkg_report(consumer_blood(root, "review", spec.pin, info)?, "pkg info", spec.name, spec.pin)?
-        let source = before.body.data.pkg_review ?? fail pkg_invalid()
-        if source.source.kind != "workspace" || !source.deps.is_empty() {
-            fail consumer_issue("The local consumer check currently requires a self-contained library.")
-        }
         std.sys.Fs.create_dir("$root/consumer")?
         std.sys.write_text("$root/consumer/package.blood", manifest)?
         std.sys.write_text("$root/consumer/consumer_tests.blood", spec.test_source)?
-        let locked = consumer_blood(root, "consumer", spec.pin, ["--json", "pkg", "lock"])?
+        let locked = consumer_blood(root, "consumer", spec.pin, ["--json", "pkg", "lock", "--offline"])?
         let lock_error = consumer_issue("Blood could not lock the local dependency. Check the requested capabilities.")
         let lock = std.json.decode<SetupFetchReport>(locked.stdout) ?? fail lock_error
-        if locked.status != 0 || !lock.ok || lock.command != "lock" || lock.count != .Some(1) { fail lock_error }
+        if locked.status != 0 || !lock.ok || lock.command != "lock" || lock.count != .Some(1 + spec.graph.pins.len()) { fail lock_error }
         let after = pkg_report(consumer_blood(root, "consumer", spec.pin, info)?, "pkg info", spec.name, spec.pin)?
-        verify_consumer_dep(after.body.data.pkg_review ?? fail pkg_invalid(), spec.commit, spec.caps)?
+        verify_consumer_dep(after.body.data.pkg_review ?? fail pkg_invalid(), spec.commit, spec.caps, spec.graph.direct)?
+        verify_consumer_graph(root, spec)?
         let tests: Vec<str> = ["--json", "test", "--frozen", "--engine", "native", "consumer_tests.blood"]
         consumer_count(consumer_blood(root, "consumer", spec.pin, tests)?)?
     } catch {

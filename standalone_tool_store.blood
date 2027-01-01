@@ -1,0 +1,184 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct ToolRevision { version: str, target: str, sha256: str }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct ToolPin {
+    name: str
+    current: ToolRevision
+    @std.Json(omit_empty) previous: Option<ToolRevision> = .None
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct ToolPins { format: u8, tools: Vec<ToolPin> }
+
+priv fn standalone_pin_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_TOOL_PIN", message: "Check the tool name and pinned revision in $TOOL_PINS.",
+        hint: .Some("Use vamp tool install DIR --sha256 DIGEST for a new tool or vamp tool update NAME DIR --sha256 DIGEST to upgrade.") }
+}
+
+priv fn standalone_revision(report: StandaloneReport) -> ToolRevision {
+    ToolRevision { version: report.bundle.version.clone(), target: report.bundle.target.clone(), sha256: report.sha256.clone() }
+}
+
+priv fn valid_tool_revision(revision: ToolRevision) -> bool {
+    vamp_distribution.valid_version(revision.version) && server_bundle(revision.target) && schema_hex(revision.sha256)
+}
+
+priv fn standalone_pins(root: str) -> ToolPins needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !inspect_path(root, TOOL_PINS, false)? { return ToolPins { format: 1, tools: [] } }
+    let invalid = standalone_pin_error()
+    let text = manifest_text("$root/$TOOL_PINS") ?? fail invalid
+    let pins = std.json.decode<ToolPins>(text) ?? fail invalid
+    if pins.format != 1 || pins.tools.len() > 128 || text != "${std.json.encode(pins)}\n" { fail invalid }
+    let seen: Vec<str> = []
+    for pin in pins.tools {
+        if !standalone_name(pin.name) || seen.contains(pin.name.lower()) || !valid_tool_revision(pin.current) { fail invalid }
+        if pin.previous is .Some(previous) &&
+            (!valid_tool_revision(previous) || previous.target != pin.current.target || previous.sha256 == pin.current.sha256) {
+            fail invalid
+        }
+        seen.push(pin.name.lower())
+    }
+    pins
+}
+
+priv fn standalone_host(root: str, report: StandaloneReport) needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let target = report.bundle.target
+    let runtime = report.bundle.runtime
+    let invalid = Diagnostic { code: "VAMP_TOOL_HOST",
+        message: "This tool requires $target with glibc ${runtime.glibc} or later and its GNU loader.",
+        hint: .Some("Check getconf GNU_LIBC_VERSION and use a matching package for this runner.") }
+    if target != host_spelling() || !(std.sys.Fs.exists(runtime.loader) ?? false) { fail invalid }
+    let libc = tool_stdout(root, "/usr/bin/getconf", ["GNU_LIBC_VERSION"]) ?? fail invalid
+    let version = libc.strip_prefix("glibc ") ?? fail invalid
+    if !sdk_version_at_least(version, runtime.glibc) { fail invalid }
+}
+
+priv fn standalone_cached(root: str, pin: ToolPin) -> StandaloneReport
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let folder = "$TOOL_STORE/${pin.current.sha256}"
+    if !inspect_path(root, folder, true)? {
+        fail Diagnostic { code: "VAMP_TOOL_MISSING", message: "The pinned tool is missing. Restore it with vamp tool install DIR." }
+    }
+    let path = "$root/$folder"
+    let report = standalone_manifest(path)?
+    if report.bundle.name != pin.name || standalone_revision(report) != pin.current { fail standalone_invalid() }
+    verify_standalone(path, report)?
+    let stat = std.sys.Fs.lstat("$path/bin/${pin.name}")?
+    // Require owner execute and forbid all write, setuid and setgid bits.
+    if (stat.mode & 64) == 0 || (stat.mode & (146 | 2048 | 1024)) != 0 { fail standalone_invalid() }
+    standalone_host(root, report)?
+    report.directory = folder
+    report.previous = pin.previous.clone()
+    report
+}
+
+priv fn installed_standalone(root: str, name: str) -> StandaloneReport
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let pins = standalone_pins(root)?
+    for pin in pins.tools {
+        if pin.name == name { return standalone_cached(root, pin)? }
+    }
+    fail standalone_pin_error()
+}
+
+// Copy only the enumerated files. The destination never inherits permissions,
+// links, filenames or extra payload from the incoming directory.
+priv fn stage_standalone(root: str, source: str, report: StandaloneReport)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let folder = "$TOOL_STORE/${report.sha256}"
+    if inspect_path(root, folder, true)? { return }
+    let stage = std.r#test.TempDir.new_in("$root/$TOOL_STORE", "install")?
+    defer stage.close_quiet()
+    let dir = stage.join("bundle")?
+    std.sys.Fs.make_dir_all("$dir/bin")?
+    std.sys.Fs.create_dir("$dir/completions")?
+    for item in report.bundle.files {
+        let data = std.sys.Fs.read_regular_bounded_nofollow("$source/${item.path}", 134_217_728)?
+        if data.len() != item.bytes || std.enc.hex_32(std.crypto.sha256(data.view_of())) != item.sha256 {
+            fail standalone_invalid()
+        }
+        let mode = if item.path.starts_with("bin/") { 320u32 } else { 256u32 }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/${item.path}"), .CreateNew, mode)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, data.view_of())?
+    }
+    exclusive("$dir/tool.json", "${std.json.encode(report.bundle)}\n")?
+    verify_standalone(dir, report)?
+    std.sys.Fs.rename(dir, "$root/$folder")?
+}
+
+priv fn select_standalone(req: StandaloneRequest, move pins: ToolPins, incoming: Option<StandaloneReport>)
+    -> (ToolPins, ToolPin) fails { Diagnostic } {
+    let invalid = standalone_pin_error()
+    let name = if req.command == "tool install" { (incoming ?? fail invalid).bundle.name.clone() } else { req.name.clone() }
+    let index = pins.tools.len()
+    for i in 0..pins.tools.len() {
+        if pins.tools[i].name.eq_ignore_ascii_case(name) {
+            if pins.tools[i].name != name { fail invalid }
+            index = i
+        }
+    }
+    let changing = index < pins.tools.len()
+    let next = if req.command == "tool rollback" {
+        if !changing { fail invalid }
+        let prior = pins.tools[index].previous.clone() ?? fail Diagnostic {
+            code: "VAMP_TOOL_PREVIOUS", message: "This tool has no previous release to restore." }
+        ToolPin { name: name.clone(), current: prior }
+    } else {
+        let bundle = incoming ?? fail invalid
+        let revision = standalone_revision(bundle)
+        if bundle.bundle.name != name || (!req.sha256.is_empty() && req.sha256 != revision.sha256) { fail standalone_invalid() }
+        if changing && pins.tools[index].current == revision { return (pins.clone(), pins.tools[index].clone()) }
+        if req.command == "tool install" {
+            if changing || req.sha256.is_empty() || pins.tools.len() >= 128 { fail invalid }
+            ToolPin { name: name.clone(), current: revision }
+        } else {
+            if !changing || req.sha256.is_empty() || revision.target != pins.tools[index].current.target { fail invalid }
+            let old = pins.tools[index].current
+            if revision.version == old.version || !sdk_version_at_least(revision.version, old.version) {
+                fail Diagnostic { code: "VAMP_TOOL_VERSION", message: "Update requires a newer version. To restore a prior pin, use vamp tool rollback NAME." }
+            }
+            ToolPin { name: name.clone(), current: revision, previous: .Some(old.clone()) }
+        }
+    }
+    if changing { pins.tools[index] = next.clone() } else { pins.tools.push(next.clone()) }
+    pins.tools.sort_by { left, right => left.name.cmp(right.name) }
+    (pins, next)
+}
+
+priv fn change_standalone(root: str, cwd: str, req: StandaloneRequest) -> StandaloneReport
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let incoming: Option<StandaloneReport> = .None
+    if req.command != "tool rollback" {
+        let dir = std.sys.Fs.resolve(std.path.join(cwd, req.directory)) ?? fail standalone_invalid()
+        incoming = .Some(standalone_manifest(dir)?)
+    }
+    let before = standalone_pins(root)?
+    let (after, selected) = select_standalone(req, before.clone(), incoming)?
+    let conflict = Diagnostic { code: "VAMP_TOOL_BUSY", message: "The project tool pins changed or another install is active. Retry." }
+    if incoming is .Some(bundle) {
+        verify_standalone(bundle.directory, bundle)?
+        standalone_host(root, bundle)?
+    }
+    if !inspect_path(root, TOOL_STORE, true)? { std.sys.Fs.make_dir_all("$root/$TOOL_STORE")? }
+    let lock = std.sys.Fs.open("$root/$TOOL_STORE/install.lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) ?? fail conflict
+    if standalone_pins(root)? != before { fail conflict }
+    if req.command == "tool update" && after != before {
+        let _ = installed_standalone(root, req.name)?
+    }
+    if incoming is .Some(bundle) { stage_standalone(root, bundle.directory, bundle)? }
+    let report = standalone_cached(root, selected)?
+    if after != before {
+        if standalone_pins(root)? != before { fail conflict }
+        std.sys.Fs.write_atomic("$root/$TOOL_PINS", "${std.json.encode(after)}\n")?
+    }
+    report
+}

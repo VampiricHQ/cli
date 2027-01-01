@@ -1,0 +1,73 @@
+namespace vamp_test
+
+priv fn publish_fixture(cli: str, root: str, approval: str, expected: u8 = 0) -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.NotFound, std.json.Bad } {
+    let args: Vec<str> = ["pkg", "publish", "--remote", "origin", "--consumer", "example/consumer_tests.blood",
+        "--caps", "Stdio", "--json"]
+    if !approval.is_empty() { args.push("--apply"); args.push(approval.clone()) }
+    let child = app_invoke(cli, root, args)?
+    std.r#test.assert_eq("${child.stdout}\n${child.stderr}", child.status, .Code(expected))
+    let reply = std.json.decode<CliResponse>(child.stdout)?
+    assert reply.command == "pkg publish" && reply.ok == (expected == 0)
+    if !reply.ok { return reply.errors[0].clone() }
+    let deps = reply.data.get("rehearsal")?.get("dependencies")?
+    assert deps.len() == 3 && std.json.encode(deps).contains("\"name\":\"jsonrpc\"")
+    reply.data.get("publication")?.clone()
+}
+
+@timeout(ms: 1_500_000)
+test "publish binds an exact tag to the remote and verifies the transitive graph from a fresh consumer" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("almanac")?
+        let remote = temp.join("public.git")?
+        rehearsal_checkout(root)?
+        fixture_git(root, ["init", "--bare", "--quiet", remote.clone()])?
+        fixture_git(root, ["remote", "add", "origin", remote.clone()])?
+        std.sys.write_text("$root/package.blood", r#"Package {
+    name: "almanac"
+    version: "0.2.0"
+    caps: [.Stdio]
+    deps: [Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }]
+}
+"#)?
+        std.sys.write_text("$root/example/package.blood", r#"Package {
+    name: "field_notes"
+    version: "0.1.0"
+    caps: [.Stdio]
+    deps: [Dep { name: "almanac", caps: [.Stdio] }]
+}
+"#)?
+        let lock = app_invoke("blood", root, ["pkg", "lock", "--offline"])?
+        std.r#test.assert_eq(lock.stderr, lock.status, .Code(0))
+        fixture_git(root, ["add", "."])?
+        fixture_git(root, ["commit", "-qm", "Prepare version 0.2.0"])?
+        let commit = app_invoke("git", root, ["rev-parse", "HEAD"])?.stdout.trim()
+        let preview = publish_fixture(cli, root, "")?
+        assert preview.get("tag")? == .Str("v0.2.0") && preview.get("version")? == .Str("0.2.0")
+        assert preview.get("commit")? == .Str(commit.clone()) && preview.get("remote")? == .Str("origin")
+        assert preview.get("applied")? == .Bool(false) && preview.get("published")? == .Bool(false)
+        let .Str(approval) = preview.get("approval")? else { fail std.NotFound {} }
+        assert approval.len() == 64 && !std.json.encode(preview).contains(remote)
+        let other = temp.join("other.git")?
+        fixture_git(root, ["remote", "set-url", "origin", other])?
+        assert publish_fixture(cli, root, approval, 3)?.get("code")? == .Str("VAMP_PKG_STALE")
+        fixture_git(root, ["remote", "set-url", "origin", remote.clone()])?
+        assert app_invoke("git", root, ["tag", "--list"])?.stdout == "v0.1.0\n"
+        assert app_invoke("git", remote, ["tag", "--list"])?.stdout.is_empty()
+        let applied = publish_fixture(cli, root, approval)?
+        assert applied.get("verified_tests")?.as_u64() == .Some(1)
+        assert applied.get("applied")? == .Bool(true) && applied.get("published")? == .Bool(true)
+        assert app_invoke("git", remote, ["tag", "--list"])?.stdout == "v0.2.0\n"
+        assert app_invoke("git", remote, ["rev-parse", "refs/tags/v0.2.0"])?.stdout.trim() == commit
+        let replay = publish_fixture(cli, root, approval)?
+        assert replay == applied
+        fixture_git(remote, ["update-ref", "refs/tags/v0.2.0", "refs/tags/v0.2.0^"])?
+        assert publish_fixture(cli, root, approval, 3)?.get("code")? == .Str("VAMP_PKG_TAG_CONFLICT")
+        assert app_invoke("git", remote, ["rev-parse", "refs/tags/v0.2.0"])?.stdout.trim() != commit
+        assert app_invoke("git", root, ["status", "--porcelain"])?.stdout.is_empty()
+    }
+}

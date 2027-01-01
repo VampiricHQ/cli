@@ -1,0 +1,103 @@
+namespace vamp
+
+priv fn tool_fixture_report(version: str, digest: str) -> StandaloneReport {
+    let runtime = BundleRuntime { cpu: "x86_64", abi: "gnu", loader: "/lib64/ld-linux-x86-64.so.2",
+        libraries: ["libc.so.6"], glibc: "2.34" }
+    let bundle = ToolBundle { format: 1, name: "olive", version: version.clone(), target: "linux-x64",
+        blood: "0.0.24", lock: std.text.repeat("c", 64), runtime, commands: ["check"], files: [] }
+    StandaloneReport { directory: "demo", sha256: digest.clone(), bundle }
+}
+
+test "standalone tools expose help, confine names and forward only payload arguments" {
+    for verb in ["package", "install", "info", "run", "update", "rollback"] {
+        assert immediate(["help", "tool", verb.clone()]).body.ok
+    }
+    let plan = dispatch(["tool", "run", "olive", "--json", "--", "--json", "--", "", "two words"])
+    let .StandaloneTool(req) = plan.action else { fail std.NotFound {} }
+    assert plan.json && req.args == ["--json", "--", "", "two words"]
+    let pack = dispatch(["tool", "package", "--target", "linux-arm64", "--commands", "check,report"])
+    assert pack.action is .StandaloneTool(spec) && spec.target == "linux-arm64" && spec.commands == ["check", "report"]
+    let invalid: Vec<Vec<str>> = [["tool", "package", "--target", "wasm32-unknown"], ["tool", "package", "--commands", "a,a"],
+        ["tool", "package", "--commands", "x,$(oops)"], ["tool", "info", "vamp"], ["tool", "run", "../bin/tool"],
+        ["tool", "run", "olive", "raw"], ["tool", "install", "./bundle", "--sha256", "untrusted"],
+        ["tool", "update", "olive", "./bundle"], ["tool", "rollback", "blood"], ["tool", "info", "olive", "extra"]]
+    for args in invalid { assert immediate(args).status is .Usage }
+}
+
+test "tool lock requires an exact first pin, rejects a downgrade and restores exactly one previous version" {
+    let a = tool_fixture_report("0.2.0", std.text.repeat("a", 64))
+    let b = tool_fixture_report("0.10.0", std.text.repeat("b", 64))
+    let empty = ToolPins { format: 1, tools: [] }
+    let install = StandaloneRequest { command: "tool install" }
+    assert (try select_standalone(install, empty.clone(), .Some(a.clone()))) is .Err
+    install.sha256 = b.sha256.clone()
+    assert (try select_standalone(install, empty.clone(), .Some(a.clone()))) is .Err
+    install.sha256 = a.sha256.clone()
+    let (first, pin) = select_standalone(install, empty.clone(), .Some(a.clone()))?
+    assert pin.current == standalone_revision(a) && pin.previous is .None
+    install.sha256 = ""
+    let (restored, exact) = select_standalone(install, first.clone(), .Some(a.clone()))?
+    assert restored == first && exact == pin
+    assert (try select_standalone(install, first.clone(), .Some(b.clone()))) is .Err
+    let update = StandaloneRequest { command: "tool update", name: "olive", sha256: b.sha256.clone() }
+    let (second, changed) = select_standalone(update, first.clone(), .Some(b.clone()))?
+    assert changed.previous == .Some(pin.current.clone()) && changed.current == standalone_revision(b)
+    let (same, unchanged) = select_standalone(update, second.clone(), .Some(b.clone()))?
+    assert same == second && unchanged == changed
+    update.sha256 = a.sha256.clone()
+    assert (try select_standalone(update, second.clone(), .Some(a.clone()))) is .Err
+    let rollback = StandaloneRequest { command: "tool rollback", name: "olive" }
+    let (reverted, prior) = select_standalone(rollback, second.clone(), .None)?
+    assert reverted == first && prior == pin
+    assert (try select_standalone(rollback, reverted.clone(), .None)) is .Err
+}
+
+test "tools reject symlinked pins, invalid JSON, noncanonical pins and duplicate package names" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/demo")?
+        let path = "/demo/$TOOL_PINS"
+        let pin = ToolPin { name: "olive", current: standalone_revision(tool_fixture_report("1.0.0", std.text.repeat("a", 64))) }
+        let broken = ToolPins { format: 1, tools: [pin.clone(), pin.clone()] }
+        for raw in ["bad", "{\"format\":1,\"tools\":[]}\n\n", "${std.json.encode(broken)}\n"] {
+            std.sys.write_text(path, raw)?
+            let bad: Option<ToolPins> = try standalone_pins("/demo")
+            assert bad is .None
+        }
+        std.sys.Fs.remove(path)?
+        std.sys.write_text("/demo/other", "${std.json.encode(ToolPins { format: 1, tools: [] })}\n")?
+        std.sys.Fs.symlink("/demo/other", path)?
+        let bad: Option<ToolPins> = try standalone_pins("/demo")
+        assert bad is .None
+    }
+}
+
+priv layer ToolRunner.ArmTool: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.program == "llvm-readobj" && cmd.args == ["--file-headers", "/bin/olive"] {
+            return ChildReport { status: 0, stdout: "Format: elf64-littleaarch64\nArch: aarch64\n" }
+        }
+        if cmd.program == "llvm-readelf" && cmd.args == ["-l", "-d", "--version-info", "/bin/olive"] {
+            return ChildReport { status: 0, stdout: r#"[Requesting program interpreter: /lib/ld-linux-aarch64.so.1]
+  (NEEDED) Shared library: [libc.so.6]
+  Name: GLIBC_2.17  Flags: none
+  Name: GLIBC_ABI_DT_RELR  Flags: none
+"# }
+        }
+        fail standalone_invalid()
+    }
+}
+
+test "cross-packaging checks the target and loader requirements without executing the foreign tool" {
+    provide { std.sys.Env.Test, ToolRunner.ArmTool } {
+        let runtime = standalone_runtime("/tmp", "/bin/olive", "linux-arm64")?
+        assert runtime.cpu == "aarch64" && runtime.glibc == "2.36" && runtime.execution == "unverified"
+        assert standalone_requirements("linux-arm64", runtime) && !standalone_requirements("linux-x64", runtime)
+        let unsafe = runtime.clone()
+        unsafe.loader = "/tmp/ld.so"
+        assert !standalone_requirements("linux-arm64", unsafe)
+        unsafe = runtime.clone()
+        unsafe.libraries.push("unexpected.so")
+        assert !standalone_requirements("linux-arm64", unsafe)
+        assert (try standalone_runtime("/tmp", "/bin/olive", "linux-x64")) is .Err
+    }
+}

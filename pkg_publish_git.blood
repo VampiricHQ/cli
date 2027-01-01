@@ -1,0 +1,104 @@
+namespace vamp
+
+priv fn publish_remote_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_PKG_REMOTE", message: "Cannot inspect the selected release remote.",
+        hint: .Some("Choose one named Git remote with a single HTTPS, SSH or absolute local destination. Keep credentials out of URLs.") }
+}
+
+priv fn publish_target(value: str) -> bool {
+    if value.is_empty() || value.len() > 2048 || value.contains("?") || value.contains("#") { return false }
+    for i in 0..value.len() {
+        if value.byte(i) < 32 || value.byte(i) == 127 { return false }
+    }
+    if std.path.is_abs(value) || value.starts_with("file:///") { return true }
+    if value.starts_with("https://") { return !value.contains("@") }
+    if value.starts_with("ssh://") { return !value.contains("@") || value.starts_with("ssh://git@") }
+    value.starts_with("git@") && value.contains(":") && value.count("@") == 1
+}
+
+// Bind approval to the effective URL as well as the remote name. Use that
+// exact destination for the single-ref push and the independent tag fetch.
+priv fn publish_destination(repo: str, remote: str) -> str needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let result = ToolRunner.run(package_git_command(repo, ["remote", "get-url", "--push", "--all", remote.clone()]))?
+    let url = result.stdout.strip_suffix("\n") ?? fail publish_remote_error()
+    if result.status != 0 || !publish_target(url) { fail publish_remote_error() }
+    url.clone()
+}
+
+priv fn publish_git(repo: str, args: Vec<str>) -> ChildReport needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let cmd = tool_command(repo, "git", args.clone())
+    let env = cmd.env ?? []
+    env.push("GIT_ALLOW_PROTOCOL=https:ssh:file")
+    env.push("GIT_NO_REPLACE_OBJECTS=1")
+    env.push("GIT_TERMINAL_PROMPT=0")
+    env.push("GIT_SSH_COMMAND=ssh -oBatchMode=yes")
+    if std.sys.Env.var("SSH_AUTH_SOCK") is .Some(socket) { env.push("SSH_AUTH_SOCK=$socket") }
+    cmd.env = .Some(env)
+    ToolRunner.run(cmd)?
+}
+
+priv fn publish_conflict() -> Diagnostic {
+    Diagnostic { code: "VAMP_PKG_TAG_CONFLICT", message: "The release tag already points elsewhere.",
+        hint: .Some("Choose a new version. Vamp will not move or overwrite an existing tag.") }
+}
+
+priv fn published_ref(repo: str, url: str, tag: str) -> str needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let result = publish_git(repo, ["ls-remote", "--tags", "--refs", "--", url.clone(), "refs/tags/$tag"])?
+    if result.status != 0 { fail publish_remote_error() }
+    if result.stdout.is_empty() { return "" }
+    let pair = result.stdout.trim_end().split_once("\t") ?? fail publish_remote_error()
+    if pair.after != "refs/tags/$tag" || !package_oid(pair.before) { fail publish_remote_error() }
+    pair.before.clone()
+}
+
+priv fn publish_local_ref(repo: str, tag: str) -> str needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let result = ToolRunner.run(package_git_command(repo, ["rev-parse", "--verify", "--quiet", "refs/tags/$tag"]))?
+    if result.status == 1 && result.stdout.is_empty() { return "" }
+    let oid = result.stdout.trim()
+    if result.status != 0 || !package_oid(oid) { fail candidate_git_error() }
+    oid
+}
+
+priv fn publish_tag(repo: str, url: str, release: PackagePublication)
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let tag = release.tag
+    let commit = release.commit
+    let local = publish_local_ref(repo, tag)?
+    if !local.is_empty() && local != commit { fail publish_conflict() }
+    if local.is_empty() {
+        // Compare-and-create fails if another writer placed the tag since the preview.
+        let created = ToolRunner.run(package_git_command(repo, ["update-ref", "refs/tags/$tag", commit.clone(), std.text.repeat("0", 40)]))?
+        if created.status != 0 { fail publish_conflict() }
+    }
+    if release.published { return }
+    let pushed = publish_git(repo, ["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
+        "--", url.clone(), "$commit:refs/tags/$tag"])?
+    if pushed.status != 0 {
+        fail Diagnostic { code: "VAMP_PKG_PUSH", message: "Could not confirm the tag push. The reviewed local tag remains.",
+            hint: .Some("Inspect the remote and retry with the same approval. Do not force-push the tag.") }
+    }
+}
+
+priv fn published_consumer(repo: str, url: str, release: PackagePublication)
+    -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let scratch = std.r#test.TempDir.new()?
+    defer scratch.close_quiet()
+    let root = std.sys.Fs.resolve(scratch.path())?
+    let tag = release.tag
+    let _ = consumer_git(root, ["init", "--bare", "--quiet", "--template="])?
+    let result = publish_git(root, ["fetch", "--quiet", "--no-tags", "--depth=1", "--no-recurse-submodules",
+        "--", url.clone(), "refs/tags/$tag:refs/tags/$tag"])?
+    if result.status != 0 || publish_local_ref(root, tag)? != release.commit { fail publish_conflict() }
+
+    // Read the lock and the test from the fetched tag, including on retry.
+    // A checkout edit made during the push cannot change either input.
+    let candidate = "$root/candidate"
+    let _ = stage_package(root, release.commit, candidate)?
+    let test_source = context_source(candidate, release.consumer) ?? fail publish_conflict()
+    let pkg = pkg_details(candidate, release.blood, release.name)?
+    let graph = consumer_graph(candidate, pkg)?
+    let count = package_consumer(root, .{ name: release.name.clone(), pin: release.blood.clone(), commit: release.commit.clone(),
+        tag: tag.clone(), caps: release.caps.clone(), test_source, graph })?
+    if published_ref(repo, url, tag)? != release.commit || publish_local_ref(repo, tag)? != release.commit { fail publish_conflict() }
+    count
+}

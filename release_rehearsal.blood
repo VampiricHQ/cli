@@ -1,0 +1,229 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct ReleaseOptions {
+    project: Option<str> = .None
+    environment: Option<str> = .None
+    feed: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+priv struct ReleaseRehearsal {
+    v: u8 = 1
+    plan: DeployPlan
+    revision: str
+    @std.Json(omit_empty) git_head: str = ""
+    vamp: str
+    settings: Vec<str> = []
+    database: str = ""
+    migrations: Vec<vamp_web.MigrationInfo> = []
+    artifacts: Vec<ReleaseFile> = []
+    digest: str = ""
+    probe: str = ""
+    shutdown: bool = false
+}
+
+priv fn release_rehearsal_command() -> Command {
+    Command { handler: .ReleaseRehearsal, info: .{
+        path: "release rehearse", usage: "vamp release rehearse [--project SLUG] [--environment preview|staging|production] [--feed FILE.json]",
+        arguments: ["[--project SLUG]", "[--environment preview|staging|production]", "[--feed FILE.json]"],
+        description: "Build a frozen Web release locally. Verify the export or probe and stop a moved server.",
+        mutating: true, requires_app: true, examples: ["vamp release rehearse --json", "vamp release rehearse --project garden --environment staging"],
+    } }
+}
+
+priv fn parse_release_rehearsal(args: [str]) -> Action {
+    let bad = usage_error("release rehearse", code: "VAMP_RELEASE_OPTIONS",
+        message: "Choose a project slug, preview, staging or production and an optional project-relative JSON feed.",
+        next: "vamp help release rehearse")
+    let options = cli.parse<ReleaseOptions>(args.to_vec()) ?? return .Print(bad)
+    if (options.project is .Some(slug) && !deploy_slug(slug)) ||
+       (options.environment is .Some(env) && env != "preview" && env != "staging" && env != "production") ||
+       (options.feed is .Some(path) && (!safe_relative(path) || !path.ends_with(".json") || path.starts_with("-"))) {
+        return .Print(bad)
+    }
+    .ReleaseRehearsal(options)
+}
+
+priv fn rehearsal_plan(app: Project, options: ReleaseOptions) -> DeployPlan
+    needs { std.sys.Fs, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
+    let selected = app.clone()
+    // A feed replaces the publication's development database input.
+    if options.feed is .Some && inspect_path(app.root, STATIC_EXPORTER, false)? { selected.example_targets = .None }
+    let plan = deploy_plan(selected, .{ project: options.project.clone() ?? "local",
+        environment: options.environment.clone() ?? "preview" }, host_spelling())?
+    // This command must execute the host build. Do not claim a cross-build
+    // was exercised or that Cloud has accepted the local evidence.
+    plan.build = ["vamp", "build", "--release"]
+    if options.feed is .Some(path) {
+        if plan.mode != "static" || !inspect_path(app.root, path, false)? {
+            fail release_error("Use --feed with a local JSON file in a static publication.")
+        }
+        plan.inputs.push(path.clone())
+        plan.build.push("--feed")
+        plan.build.push(path.clone())
+    }
+    plan
+}
+
+// A digest of the workspace sources applies to staged upgrades, uncommitted
+// apps and Git checkouts alike. HEAD is additional context, never the digest.
+priv fn rehearsal_head(root: str) -> str needs { std.sys.Env, ToolRunner } {
+    let head = candidate_git(root, ["rev-parse", "--verify", "HEAD^{commit}"]) ?? return ""
+    if package_oid(head.trim()) { head.trim().clone() } else { "" }
+}
+
+priv fn rehearsal_artifacts(root: str, mut report: ReleaseRehearsal, release: Option<Release>)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let inventory = SiteInventory {}
+    report.digest = site_digest(root, mut inventory)?
+    for file in inventory.entries {
+        if !file.path.ends_with("/") { report.artifacts.push(file.clone()) }
+    }
+    let invalid = release_error("The release files differ from their build receipt.")
+    if report.artifacts.is_empty() { fail invalid }
+    if release is .Some(native) {
+        let receipt = digest_file(root, "release.json")?
+        if native.app != report.plan.app || native.version != report.plan.version ||
+           native.lock != report.plan.lock_sha256 || native.target != report.plan.target ||
+           native.blood != report.plan.blood || native.framework != report.vamp ||
+           receipt.sha256 != std.enc.hex_32(std.crypto.sha256("${std.json.encode(native)}\n")) ||
+           report.artifacts.len() != native.files.len() + 1 || !valid_files(root, native.files) { fail invalid }
+    } else if report.plan.mode == "static" {
+        let stage = std.path.parent(root) ?? fail invalid
+        if manifest_text("$stage/tmp/static.sha256")? != report.digest || !inspect_path(root, "index.html", false)? {
+            fail invalid
+        }
+    } else {
+        let _ = vamp_web.read_mixed_bundle(root) ?? fail invalid
+    }
+}
+
+priv fn rehearsal_copy(root: str, moved: str, report: ReleaseRehearsal)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(moved, 448)?
+    for file in report.artifacts {
+        let target = "$moved/${file.path}"
+        std.sys.Fs.make_dir_all(std.path.parent(target) ?? moved)?
+        let _ = std.sys.Fs.copy_file_with("$root/${file.path}", target, .{ overwrite: .FailIfExists })?
+    }
+    if !valid_files(moved, report.artifacts) { fail release_error("The moved release did not match its receipt.") }
+}
+
+// Keep validated candidates under their own immutable path. An unsuccessful
+// rehearsal must never promote over the developer's dist/ or mixed release.
+priv fn keep_rehearsal(app: Project, output: str, mut report: ReleaseRehearsal)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let inventory = SiteInventory {}
+    if site_digest(output, mut inventory)? != report.digest { fail release_error("Release files changed during rehearsal.") }
+    if report.plan.mode == "native" { return }
+    let releases = "tmp/releases/rehearsals"
+    if !inspect_path(app.root, releases, true)? { std.sys.Fs.make_dir_all("${app.root}/$releases")? }
+    let relative = "$releases/${report.digest}"
+    let final = "${app.root}/$relative"
+    if inspect_path(app.root, relative, true)? {
+        let prior = SiteInventory {}
+        if site_digest(final, mut prior)? != report.digest { fail release_error("Refusing to replace an edited rehearsal.") }
+    } else { std.sys.Fs.rename(output, final)? }
+    report.plan.output = relative
+}
+
+priv fn rehearsal_build(app: Project, options: ReleaseOptions, stage: str, mut report: ReleaseRehearsal) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner, std.sys.Clock, std.sys.Net, std.sys.Poll }
+    fails { Diagnostic, std.sys.IoError } {
+    if report.plan.mode == "native" {
+        if inspect_path(app.root, "config/credentials.json", false)? { report.settings = credential_references(app.root)? }
+        report.database = if app.example_targets is .Some { "hcx" } else { "sqlite3" }
+        return release_app(app, .{})
+    }
+    std.sys.Fs.create_dir("$stage/tmp")?
+    if report.plan.mode == "mixed" {
+        report.database = "sqlite3"
+        let _ = seo_probe_source(app, stage)?
+        std.sys.Fs.rename("$stage/capture.sqlite3", "$stage/tmp/development.sqlite3")?
+        if std.sys.Fs.exists("$stage/capture.sqlite3-wal")? {
+            std.sys.Fs.rename("$stage/capture.sqlite3-wal", "$stage/tmp/development.sqlite3-wal")?
+        }
+        return build_mixed(app, .{}, report.plan.delivery, .Some(stage.clone()))?
+    }
+    let database: Option<str> = .None
+    if options.feed is .None && app.example_targets is .Some(targets) && targets.development == "storage/databases/development.hcx" {
+        let _ = seo_probe_source(app, stage)?
+        database = .Some("$stage/capture.hcx")
+    }
+    build_site(app, .{}, true, database, options.feed, .None, .Some(stage.clone()))?
+}
+
+priv fn rehearse_app_release(app: Project, options: ReleaseOptions) -> ReleaseRehearsal
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client }
+    fails { Diagnostic, std.sys.IoError } {
+    let plan = rehearsal_plan(app, options)?
+    let _ = blood_version(app.workspace, plan.blood)?
+    let report = ReleaseRehearsal { plan, vamp: vamp_web.version(), revision: staged_revision(app.workspace)?,
+        git_head: rehearsal_head(app.workspace) }
+    if !inspect_path(app.root, "tmp", true)? { std.sys.Fs.create_dir("${app.root}/tmp")? }
+    let temp = std.r#test.TempDir.new_in("${app.root}/tmp", "rehearse")?
+    defer temp.close_quiet()
+    let stage = temp.path()
+    let result = rehearsal_build(app, options, stage, mut report)?
+    if !result.body.ok { fail upgrade_release_error(result) }
+    let release = result.body.data.release
+    let output = if release is .Some {
+        let folder = result.body.data.binary.strip_suffix("/bin/${app.name}") ?? fail release_error("Missing server binary.")
+        report.plan.output = folder.clone()
+        "${app.root}/$folder"
+    } else { "$stage/${report.plan.output}" }
+    rehearsal_artifacts(output, mut report, release)?
+    if report.plan.mode != "static" {
+        let host = std.r#test.TempDir.new()?
+        defer host.close_quiet()
+        let moved = host.join("release")?
+        rehearsal_copy(output, moved, report)?
+        if release is .Some(native) { rehearse_native(moved, host.path(), native, mut report)? }
+        else { rehearse_mixed(moved, "$stage/tmp/development.sqlite3", mut report)? }
+        if !valid_files(moved, report.artifacts) { fail release_error("The server changed its release files.") }
+    }
+    if deploy_lock(app.workspace)? != report.plan.lock_sha256 || staged_revision(app.workspace)? != report.revision ||
+       rehearsal_head(app.workspace) != report.git_head { fail release_error("Release inputs changed. Repeat the rehearsal.") }
+    keep_rehearsal(app, output, mut report)?
+    report.plan.built = true
+    report.plan.dry_run = false
+    report
+}
+
+priv fn rehearsal_description(report: ReleaseRehearsal) -> str {
+    if report.plan.mode == "static" { return "Static files verified" }
+    if report.plan.mode == "mixed" { return "Mixed release reached readiness and stopped" }
+    "Server reached readiness and stopped"
+}
+
+priv fn verify_upgrade_release(app: Project) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client }
+    fails { Diagnostic, std.sys.IoError } {
+    rehearsal_description(rehearse_app_release(app, ReleaseOptions {})?)
+}
+
+priv fn rehearsal_summary(report: ReleaseRehearsal) -> str {
+    let plan = report.plan
+    let summary = "${plan.app} ${plan.version}  ${plan.mode}  ${plan.target}\n${rehearsal_description(report)}"
+    summary.push("\nRevision  ${report.revision}\nBlood  ${plan.blood}  Vamp  ${report.vamp}\nLock  ${plan.lock_sha256}")
+    for name in report.settings { summary.push("\nRequired  $name") }
+    if !report.database.is_empty() { summary.push("\nDatabase  ${report.database}") }
+    for change in report.migrations { summary.push("\nMigration  ${change.id}  ${change.name}") }
+    summary.push("\n${report.artifacts.len()} files  ${report.digest}\nOutput  ${plan.output}")
+    summary.push("\nNo deployment was performed.")
+    summary
+}
+
+priv fn execute_release_rehearsal(options: ReleaseOptions) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
+    let command = "release rehearse"
+    try {
+        let report = rehearse_app_release(locate_project(std.sys.Fs.resolve(".")?)?, options)?
+        let summary = rehearsal_summary(report)
+        success(command, Data { summary, release_rehearsal: .Some(report) })
+    } catch {
+        std.sys.IoError { .. } => failure(command, release_error("Could not stage or verify the release. Check the source files and local storage.")),
+        issue => failure(command, issue),
+    }
+}

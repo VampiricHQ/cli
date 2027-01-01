@@ -186,6 +186,18 @@ pub fn unpack(bytes: [u8], into: str, expected: str) needs { std.sys.Fs }
     }
 }
 
+/// A project upgrade can select Studio from a separate local distribution.
+/// Bind the exact executable, including same-size replacements, to that release.
+pub fn studio_digest(root: str, expected: str) -> Option<str> needs { std.sys.Fs } {
+    let source = std.sys.Fs.read_regular_bounded_nofollow("$root/manifest.json", MAX_MANIFEST) ?? return .None
+    let manifest = checked_manifest(source.to_str() ?? return .None) ?? return .None
+    if manifest.version != expected { return .None }
+    let file = manifest.files[1]
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/bin/hc_studio", file.size) ?? return .None
+    if artifact(file.name, bytes.view_of()) != file { return .None }
+    .Some(file.sha256.clone())
+}
+
 /// An incomplete or edited installation must not become the source of a
 /// generated app update. Check all inputs that vendor_files would copy.
 pub fn installed(root: str, expected: str) -> bool needs { std.sys.Fs } {

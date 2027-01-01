@@ -13,8 +13,8 @@ priv struct CommandInfo {
 
 @derive(Copy)
 priv enum Handler {
-    NativeBlood, Workspace, PkgReview, PkgChange, PkgRehearse, Performance, ProjectSetup, Cloud, DbService, Blood, Run, Preview, Explain,
-    Add, ExtensionChange, Settings, Install, Update, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview,
+    NativeBlood, Workspace, PkgReview, PkgChange, PkgRehearse, PkgPublish, StandaloneTool, Performance, ProjectSetup, Cloud, DbService, Blood, Run, Preview, Explain,
+    Add, ExtensionChange, Settings, Install, Update, Upgrade, ReleaseRehearsal, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview,
     Server, Database, DbBackup, DbRecovery, DbPg, DbHistory, DbProtection, DbContent, DbWorker, DbExplain, SchemaPush, SchemaPull, SchemaDiff, DbConnect, BackendSchema, Studio, Inspect, SeoAudit,
     Lighthouse, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials
 }
@@ -50,6 +50,8 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     for command in move pkg_review_commands() { entries.push(command) }
     for command in move pkg_change_commands() { entries.push(command) }
     entries.push(pkg_rehearse_command())
+    entries.push(pkg_publish_command())
+    for command in move standalone_commands() { entries.push(command) }
     for command in move performance_commands() { entries.push(command) }
     for command in move preview_commands() { entries.push(command) }
     for command in move tool_commands() { entries.push(command) }
@@ -78,6 +80,8 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     entries.push(explain_command())
     entries.push(install_command())
     entries.push(update_command("update"))
+    entries.push(upgrade_command())
+    entries.push(release_rehearsal_command())
     entries.push(update_command("app update"))
     entries.push(update_command("web update"))
     entries.push(docs_command())
@@ -138,7 +142,8 @@ priv struct HelpArgs {
 priv struct NoArgs {}
 
 priv enum Action {
-    NativeBlood(Vec<str>), CiReview(CiOptions), PkgRehearse(PackageOptions),
+    NativeBlood(Vec<str>), CiReview(CiOptions), PkgRehearse(PackageOptions), Upgrade(UpgradeOptions),
+    ReleaseRehearsal(ReleaseOptions), PkgPublish(PublishOptions), StandaloneTool(StandaloneRequest),
     Workspace(WorkspaceOptions), PkgReview(PkgReviewOptions), PkgChange(PkgChangeOptions), Performance(PerformanceRequest),
     ProjectSetup(ProjectSetupOptions), Cloud(CloudRequest), Deploy(DeployRequest), DbService(str), Blood(BloodRequest),
     Run(RunRequest), Add(AddOptions), ExtensionChange(str, ExtensionOptions), Settings(Option<bool>), Install, Update(UpdateRequest), Plugin(PluginRequest),
@@ -219,6 +224,8 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .PkgReview => parse_pkg_review(name, args),
             .PkgChange => parse_pkg_change(name, args),
             .PkgRehearse => parse_pkg_rehearse(args),
+            .PkgPublish => parse_pkg_publish(args),
+            .StandaloneTool => parse_standalone(name, args),
             .Performance => parse_performance(name, args),
             .Run => parse_run(args),
             .Cloud => parse_cloud(name, args),
@@ -272,6 +279,8 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 let _ = cli.parse<NoArgs>(args)?
                 .Install
             },
+            .Upgrade => parse_upgrade(args),
+            .ReleaseRehearsal => parse_release_rehearsal(args),
             .Update => {
                 let options = cli.parse<UpdateOptions>(args)?
                 if (options.cli_only && (name != "update" || options.offline || options.local is .Some)) ||

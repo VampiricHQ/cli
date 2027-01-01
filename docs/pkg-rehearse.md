@@ -41,8 +41,7 @@ file list, license path, checked packages and `api` details. Check
 
 ## Exercise a clean consumer
 
-For a self-contained library with no runtime dependencies, commit one
-standalone test file in a separate namespace. For example, the
+Commit a standalone test file in a separate namespace. For example, the
 [executable test](../dev/framework/test/pkg_rehearse_smoke_tests.blood)
 uses an `almanac` library and a `field_notes` example.
 
@@ -59,15 +58,20 @@ test "two weeks in the candidate library" {
 vamp pkg rehearse --consumer example/consumer_tests.blood --json
 ```
 
-Vamp copies just the selected test into a temporary package with a private
-package cache. It locks a local Git dependency at the reviewed commit, checks
-the resolved revision and grants, then runs the native tests with a frozen
-lock. At least one test must pass and none can fail, skip or be refused.
+Vamp copies just the selected test into a temporary package. Blood resolves
+the candidate commit and its runtime dependencies with `pkg lock --offline`
+in a fresh cache seeded from bare Git mirrors. Vamp compares each dependency's
+source, revision, content hash, permissions and dependency list with the
+candidate's frozen graph. It then runs the native tests with a frozen lock.
+At least one test must pass and none can fail, skip or be refused.
 `consumer_passed` is omitted when the test was not requested.
 
 Run only trusted code. The temporary package isolates dependencies but
 provides no OS sandbox. The manifest starts with no capability grants.
 For a library that needs them, add an explicit list such as `--caps Fs,Clock`.
+Vamp generates a grant for each transitive package that needs one. It refuses
+capabilities outside that list, native bindings and callbacks. Inspect
+`data.rehearsal.dependencies` to review each locked runtime package.
 The consumer cannot rely on other example files, workspace helpers or an
 uncommitted local copy of the library.
 
@@ -81,6 +85,11 @@ uncommitted local copy of the library.
 - API inspection covers up to 512 library source files, 1,024 public
   declarations and 256 KiB of API data. Test files and nested packages
   are excluded. Incomplete compiler output fails the rehearsal.
-- Rehearsal creates no tag and publishes nothing. After publishing a tag,
+- Restore the locked Git mirrors before testing a consumer. Blood 0.0.24
+  resolves `.Blood` and HTTPS Git packages from its v1 cache. This check
+  supports up to 128 runtime dependencies. If a mirror is missing, run
+  `vamp setup` or `blood pkg fetch` with network access and retry.
+- Rehearsal creates no tag and publishes nothing. To
+  [publish a reviewed tag](pkg-publish.md), use `vamp pkg publish`. Then
   [install it in a consumer](pkg-change.md#install-a-tagged-library) and
   verify that the resolved commit matches the rehearsal.
