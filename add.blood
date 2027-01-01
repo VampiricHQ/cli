@@ -147,8 +147,7 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
         fail plan_problem("framework/vamp_web", "Use a generated Vampiric app")
     }
     if (original(state, "config/api_only.blood")? ?? "").contains("priv const API_ONLY: bool = true") &&
-        (item.name == "admin" || item.name == "markdown" || item.name == "daisyui" || item.name == "image" ||
-         item.name == "seo" || item.name == "icons" || item.name == "theme" || item.name == "job_dashboard") {
+        (item.name == "admin" || starter.path.starts_with("app/pages/")) {
         fail plan_problem("config/api_only.blood", "This starter requires an HTML application")
     }
     let manifest = original(state, "package.blood")? ?? fail plan_problem("package.blood", "Restore the package")

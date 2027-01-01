@@ -5,11 +5,12 @@ priv fn extension_starter(name: str, app: str) -> Proposal {
     let place = match name {
         "admin" => "admin",
         "permissions" => "permissions",
-        "daisyui" | "markdown" | "image" | "seo" | "icons" | "theme" | "job_dashboard" => "pages",
+        "daisyui" | "markdown" | "docs" | "image" | "seo" | "icons" | "theme" | "job_dashboard" => "pages",
         _ => "services",
     }
     let body = match name {
         "auth" => AUTH_ADAPTER,
+        "docs" => DOCS_STARTER,
         "oidc" => r#"// Configure the issuer and trusted_origins on the server. Reuse one Client per
 // configuration so logins share the discovery metadata and rotating signing keys.
 priv fn extension_oidc_discover(config: vamp_oidc.Discovery, now: u64) -> vamp_oidc.Client
@@ -187,6 +188,44 @@ priv fn extension_chat(model: str, messages: [vamp_llm.Message]) -> vamp_llm.Mes
     }
     Proposal { path: "app/$place/vamp_$name.blood", content: "namespace $app\n\n$body" }
 }
+
+priv const DOCS_STARTER: str = r##"// In a fresh static app, return extension_docs_pages() from site_pages()
+// and extension_docs(page.path, stylesheet)? from render_site_page().
+// Include only pages the current reader can see. No routes are registered here.
+priv fn extension_docs_pages() -> Vec<vamp_docs.Page> {
+    [
+        .{ path: "/", group: "Guides", title: "Quickstart",
+            description: "Plan your first walk and save a trail log.", sections: [
+                .{ id: "pack", title: "Pack a bag", body: "Check the forecast before you leave.", blocks: [
+                    .Tip("Bring **water**. You can refill your bottle at the trailhead.")
+                ] },
+                .{ id: "log", title: "Save a trail log", body: "Choose a format for your first entry.", blocks: [
+                    .Tabs { title: "Log format", samples: [
+                        .{ label: "JSON", source: r#"{"trail": "Lake loop", "km": 4}"# },
+                        .{ label: "CSV", source: "trail,km\nLake loop,4" }
+                    ] },
+                    .Cards([.{ title: "Blue markers", path: "/signs#blue",
+                        description: "Learn how to spot the lake loop." }])
+                ] }
+            ] },
+        .{ path: "/signs", group: "Reference", title: "Trail signs",
+            description: "Read the markers on the lake loop.", sections: [
+                .{ id: "blue", title: "Blue markers", body: "Look for a **blue circle** on a white post.", blocks: [
+                    .Steps([
+                        .{ title: "Find the first post", body: "Start beside the boat launch." },
+                        .{ title: "Follow the circles", body: "At the bridge, turn toward the lake." }
+                    ]),
+                    .Details { title: "Where does the loop end?", body: "Back at the boat launch." }
+                ] }
+            ] }
+    ]
+}
+
+priv fn extension_docs(path: str, stylesheet: str = "") -> html.Html fails { vamp_docs.Error } {
+    let site = vamp_docs.Site { name: "Field Notes", pages: extension_docs_pages() }
+    vamp_docs.document(site, path, stylesheet)?
+}
+"##
 
 priv const S3_ADAPTER: str = r#"// Supply trusted configuration and server secrets explicitly. Start with http.Client.Stub.
 priv layer S3Storage(config: vamp_s3.Config, keys: vamp_s3.Credentials): vamp_server.BlobStorage

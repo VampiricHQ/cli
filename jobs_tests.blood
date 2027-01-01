@@ -62,6 +62,7 @@ priv layer ToolRunner.PriorWorker: ToolRunner needs { std.sys.Fs } {
 test "jobs work accepts the paired 0.0.20 worker API with settings and rejects mixed, missing or unsupported libraries" {
     for (web, server) in [("0.0.20", "0.0.20"), ("0.0.21", "0.0.21"), ("0.0.20", "0.0.21"), ("0.0.21", "0.0.20"),
                           ("0.0.22", "0.0.22"), ("0.0.21", "0.0.22"), ("0.0.22", "0.0.21"),
+                          ("0.0.23", "0.0.23"), ("0.0.22", "0.0.23"), ("0.0.23", "0.0.22"),
                           ("0.0.20", ""), ("", "0.0.20"), ("0.0.17", "0.0.17")] {
         provide { std.sys.MemFs, EngineProject, std.sys.Env.Test, std.sys.Process.Test, std.sys.Signals.Test, ToolRunner.PriorWorker } {
             component_root()?
@@ -79,10 +80,10 @@ test "jobs work accepts the paired 0.0.20 worker API with settings and rejects m
             let .Jobs(work) = dispatch(["jobs", "work", "--once", "--environment", "test", "--queue", "mail", "--json"]).action
                 else { fail std.NotFound {} }
             let reply = execute_jobs(work)
-            if web == server && (web == "0.0.22" || web == "0.0.21" || web == "0.0.20") {
+            if web == server && (web == "0.0.23" || web == "0.0.22" || web == "0.0.21" || web == "0.0.20") {
                 assert reply.body.ok && reply.body.data.jobs is .Some(report) && report.attempted == 1
                 assert std.sys.Fs.read_text("/project/tmp/bin/blog")? == "worker"
-                if web != "0.0.22" {
+                if web != "0.0.23" {
                     assert (try compatible_project("/project")) is .Err(Diagnostic { code: "VAMP_COMPAT_LIBRARY", .. })
                 }
             } else {

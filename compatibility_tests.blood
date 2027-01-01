@@ -3,7 +3,7 @@ namespace vamp
 test "offline compatibility docs scope the paired prior version to jobs" {
     let page = render(doc_result(["docs", "compatibility"]))
     assert page.contains("both libraries ${vamp_web.version()}") && page.contains("Blood $VAMP_BLOOD")
-    assert page.contains("For vamp jobs only, Web and Server may both use 0.0.20 or 0.0.21.")
+    assert page.contains("For vamp jobs only, Web and Server may both use 0.0.20 or 0.0.21 or 0.0.22.")
 }
 
 test "app workflows check the declared pin even when no compiler is invoked" {
