@@ -1,0 +1,69 @@
+namespace vamp
+
+priv fn settings_job(args: [str]) -> std.sys.Command needs { std.sys.Env } fails { Diagnostic } {
+    let .Jobs(request) = dispatch(args.to_vec()).action else { fail Diagnostic { code: "BAD_REQUEST", message: "Expected jobs" } }
+    jobs_command(context_app(), request, "tmp/bin/garden", "/app/jobs.sqlite3")?
+}
+
+priv fn check_settings(cmd: std.sys.Command, enabled: bool) needs { std.r#test.Asserts } {
+    let found: Vec<str> = []
+    for item in cmd.env ?? [] {
+        if item.starts_with("VAMP_APP_") { found.push(item.clone()) }
+        assert !item.starts_with("VAMP_SECRET_")
+    }
+    if enabled {
+        assert found == ["VAMP_APP_LABEL_2=sample", "VAMP_APP_DIRECTORY=/a folder/with=equals"]
+    } else { assert found.is_empty() }
+    let args = std.json.encode(cmd.args)
+    assert !args.contains("VAMP_APP_") && !args.contains("sample") && !args.contains("with=equals")
+}
+
+test "only explicitly named app settings reach server, editor and both jobs work processes" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let app = context_app()
+        std.sys.Fs.make_dir_all("/app/storage/databases")?
+        std.sys.write_text("/app/storage/databases/development.sqlite3", "fixture")?
+        let normal = cli.parse<ServerOptions>([])?
+        std.sys.Env.Test.set("VAMP_APP_LABEL_2", "sample")
+        std.sys.Env.Test.set("VAMP_APP_DIRECTORY", "/a folder/with=equals")
+        std.sys.Env.Test.set("VAMP_APP_OTHER", "extra")
+        std.sys.Env.Test.set("VAMP_SECRET_OTHER", "private")
+        check_settings(server_command(app, normal)?, false)
+        check_settings(settings_job(["jobs", "work", "--once"])?, false)
+        std.sys.Env.Test.set("VAMP_APP_SETTINGS", "VAMP_APP_LABEL_2,VAMP_APP_DIRECTORY")
+        check_settings(server_command(app, normal)?, true)
+        check_settings(server_command(app, cli.parse<ServerOptions>(["--editor"])?)?, true)
+        check_settings(settings_job(["jobs", "work"])?, true)
+        check_settings(settings_job(["jobs", "work", "--once", "--queue", "mail"])?, true)
+        check_settings(settings_job(["jobs", "list"])?, false)
+        check_settings(settings_job(["jobs", "tick"])?, false)
+        check_settings(settings_job(["jobs", "retry", "1"])?, false)
+        check_settings(server_command(app, normal, true)?, false)
+        check_settings(tool_command("/app", "blood", ["--json", "build", "garden.main"]), false)
+        check_settings(tool_command("/app", "/app/tmp/bin/garden", ["api", "schema"]), false)
+        check_settings(test_command(app, ["test"], 1, false), false)
+    }
+}
+
+test "bad app setting declarations stop selected launches without disclosing entries or affecting other commands" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/storage/databases")?
+        std.sys.write_text("/app/storage/databases/development.sqlite3", "fixture")?
+        let normal = cli.parse<ServerOptions>([])?
+        std.sys.Env.Test.set("VAMP_APP_LABEL_2", "fixture-value")
+        std.sys.Env.Test.set("VAMP_APP_EMPTY", "")
+        std.sys.Env.Test.set("VAMP_SECRET_OTHER", "private")
+        for invalid in ["", "VAMP_APP_", "VAMP_APP_SETTINGS", "VAMP_SECRET_OTHER", "PATH",
+            "VAMP_APP_NAME=fixture-value", "VAMP_APP_MISSING", "VAMP_APP_EMPTY", "VAMP_APP_é",
+            "VAMP_APP_Name", "VAMP_APP_X-Y", "VAMP_APP_LABEL_2,VAMP_APP_LABEL_2", "VAMP_APP_LABEL_2,",
+            ",VAMP_APP_LABEL_2", "VAMP_APP_LABEL_2, VAMP_APP_OTHER"] {
+            std.sys.Env.Test.set("VAMP_APP_SETTINGS", invalid)
+            let .Err(issue) = try settings_job(["jobs", "work", "--once"]) else { assert false; return }
+            assert issue.code == "VAMP_APP_SETTINGS"
+            let detail = render(failure("jobs work", issue))
+            assert !detail.contains("fixture-value") && !detail.contains("private")
+            assert (try server_command(context_app(), normal)) is .Err(Diagnostic { code: "VAMP_APP_SETTINGS", .. })
+            check_settings(settings_job(["jobs", "list"])?, false)
+        }
+    }
+}

@@ -5,7 +5,7 @@ namespace vamp
 priv fn watch_tests(tool: ToolRequest) -> Reply
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Signals, std.sys.Process, std.sys.Stdio } {
     try {
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let app = provide { ToolRunner.Local } { tool_project(std.sys.Fs.resolve(".")?)? }
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer signals.close()?
         let edits = EditWatch { snapshot: source_snapshot(app)? }

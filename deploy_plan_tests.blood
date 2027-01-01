@@ -1,0 +1,136 @@
+namespace vamp
+
+priv fn deployment_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/garden/config")?
+    std.sys.write_text("/garden/package.blood", "Package {\n name: \"garden\"\n version: \"0.1.2\"\n entry: \"garden.main\"\n}")?
+    std.sys.write_text("/garden/workspace.blood", "Workspace {\n members: [\".\"]\n toolchain: \"$VAMP_BLOOD\"\n}")?
+    std.sys.write_text("/garden/package.lock", "Lock {\n  deps: []\n}\n")?
+    std.sys.write_text("/garden/.env", "NEVER_PRINT")?
+}
+
+priv fn deployment_request() -> DeployRequest fails { std.NotFound } {
+    let action = dispatch(["deploy", "--dry-run", "--project", "garden-1"]).action
+    let .Deploy(request) = action else { fail std.NotFound {} }
+    request
+}
+
+test "only explicit deploy dry runs parse a project and never echo unknown options or values" {
+    for name in ["deploy", "cloud deploy"] {
+        let words = name.split(" ")
+        assert immediate(words).body.errors[0].code == "VAMP_COMING_SOON"
+        words.push("--dry-run")
+        let bad: Vec<Vec<str>> = [
+            [], ["--project", "other/private"], ["--project", "bad\nslug"], ["--project", "-app"], ["--project", "app-"],
+            ["--project", "a", "--token", "private"], ["--project", "a", "--project", "b"],
+            ["--project", "a", "--environment", "prod"], ["--project", "a", "--dry-run"],
+            ["--project", "a", "--target", "windows-x64"], ["--project", "a", "--target=linux-x64", "--target", "linux-arm64"],
+        ]
+        for invalid in bad {
+            let args = words.clone()
+            for arg in invalid { args.push(arg.clone()) }
+            let result = immediate(args)
+            assert result.status is .Usage && result.body.errors[0].code == "VAMP_DEPLOY_OPTIONS"
+            assert !render(result).contains("private")
+        }
+        words.push("--project")
+        words.push("garden-1")
+        words.push("--json")
+        let plan = dispatch(words)
+        assert plan.json && plan.action is .Deploy(request) && request.name == name && request.options.environment == "preview"
+    }
+}
+
+test "native deployment plan selects a real release folder and never builds or contacts Cloud" {
+    provide { std.sys.MemFs } {
+        deployment_fixture()?
+        std.sys.write_text("/garden/main.blood", "namespace garden")?
+        for name in ["vamp_web", "vamp_server"] {
+            let folder = "/garden/framework/$name"
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.write_text("$folder/package.blood", "Package {\n name: \"$name\"\n version: \"${vamp_web.version()}\"\n}")?
+        }
+        let action = dispatch(["cloud", "deploy", "--project", "garden-1", "--dry-run", "--environment", "production", "--target", "linux-arm64"])
+        let .Deploy(request) = action.action else { fail std.NotFound {} }
+        let reply = deploy_plan_at("/garden/config", request, "linux-x64")
+        assert reply.body.ok && reply.body.command == "cloud deploy"
+        let plan = reply.body.data.deployment ?? fail std.NotFound {}
+        assert plan.app == "garden" && plan.project == "garden-1" && plan.environment == "production"
+        assert plan.target == "linux-arm64" && plan.mode == "native" && plan.entry == "garden.main"
+        assert plan.build == ["vamp", "build", "--release", "--target", "linux-arm64"]
+        assert dispatch(plan.build.slice(1, plan.build.len())).action is .Tool(tool) && tool.package_release
+        assert plan.output == "tmp/releases/0.1.2/linux-arm64"
+        assert plan.lock_sha256 == digest_file("/garden", "package.lock")?.sha256
+        assert plan.dry_run && !plan.remote_verified && !plan.cloud_contacted && !plan.built && !plan.deployed
+        assert reply.body.next == ["vamp build --release --target linux-arm64"]
+        assert render(reply).contains("Nothing was built or deployed.")
+        reply.json = true
+        assert render(reply).contains("\"remote_verified\":false") && !render(reply).contains("NEVER_PRINT")
+        assert !std.sys.Fs.exists("/garden/tmp")?
+        let default = deploy_plan_at("/garden", deployment_request()?, "linux-x64")
+        assert (default.body.data.deployment ?? fail std.NotFound {}).target == "linux-x64"
+    }
+}
+
+test "static deployment plans inspect the publication database path without opening it" {
+    provide { std.sys.MemFs } {
+        deployment_fixture()?
+        std.sys.write_text("/garden/$STATIC_EXPORTER", "namespace garden.site")?
+        let request = deployment_request()?
+        let plan = deploy_plan_at("/garden", request, "macos-arm64").body.data.deployment ?? fail std.NotFound {}
+        assert plan.mode == "static" && plan.target == "static" && plan.output == "dist" && plan.entry == "garden.site.main"
+        assert plan.build == ["vamp", "build", "--release"]
+        assert plan.inputs == ["package.blood", "workspace.blood", "package.lock", STATIC_EXPORTER.clone()]
+        std.sys.write_text("/garden/$EXAMPLE_MARKER", "// vamp:database hemocortex\n$HEMOCORTEX_DEFAULT\n")?
+        assert deploy_plan_at("/garden", request, "linux-x64").body.errors[0].code == "VAMP_DEPLOY_INPUT"
+        std.sys.Fs.make_dir_all("/garden/storage/databases")?
+        let db = "storage/databases/development.hcx"
+        std.sys.write_text("/garden/$db", "NEVER_PRINT")?
+        let reply = deploy_plan_at("/garden", request, "linux-x64")
+        assert (reply.body.data.deployment ?? fail std.NotFound {}).inputs.contains(db)
+        assert !std.json.encode(reply.body).contains("NEVER_PRINT")
+        assert !std.sys.Fs.exists("/garden/dist")? && !std.sys.Fs.exists("/garden/tmp")?
+        request.options.target = .Some("linux-x64")
+        assert !deploy_plan_at("/garden", request, "linux-x64").body.ok
+    }
+}
+
+test "mixed delivery takes precedence over a static exporter and requires a local database and Linux host" {
+    provide { std.sys.MemFs } {
+        deployment_fixture()?
+        std.sys.write_text("/garden/$STATIC_EXPORTER", "namespace garden.site")?
+        std.sys.write_text("/garden/$MIXED_CONFIG", "// vamp:mixed v1 live\n")?
+        let request = deployment_request()?
+        assert !deploy_plan_at("/garden", request, "macos-arm64").body.ok
+        assert !deploy_plan_at("/garden", request, "linux-x64").body.ok
+        std.sys.Fs.make_dir_all("/garden/tmp")?
+        std.sys.write_text("/garden/tmp/development.sqlite3", "NEVER_PRINT")?
+        let plan = deploy_plan_at("/garden", request, "linux-arm64").body.data.deployment ?? fail std.NotFound {}
+        assert plan.mode == "mixed" && plan.delivery == "live" && plan.target == "linux-arm64"
+        assert plan.inputs.contains("tmp/development.sqlite3") && !plan.inputs.contains(STATIC_EXPORTER)
+        assert plan.output == MIXED_OUTPUT && plan.entry == "garden.mixed.main"
+        assert plan.build == ["vamp", "build", "--release"]
+        assert !std.sys.Fs.exists("/garden/tmp/releases")?
+        request.options.target = .Some("linux-arm64")
+        assert !deploy_plan_at("/garden", request, "linux-arm64").body.ok
+    }
+}
+
+test "deploy plans fail closed on missing, indirect or malformed locks and wrong pins" {
+    provide { std.sys.MemFs } {
+        let request = deployment_request()?
+        assert !deploy_plan_at("/", request, "linux-x64").body.ok
+        deployment_fixture()?
+        let path = "/garden/package.lock"
+        std.sys.write_text("/garden/$STATIC_EXPORTER", "namespace garden.site")?
+        std.sys.Fs.rename(path, "/lock")?
+        assert deploy_plan_at("/garden", request, "linux-x64").body.errors[0].code == "VAMP_LOCK"
+        std.sys.Fs.symlink("/lock", path)?
+        assert deploy_plan_at("/garden", request, "linux-x64").body.errors[0].code == "VAMP_LOCK"
+        std.sys.Fs.remove(path)?
+        std.sys.write_text(path, "NEVER_PRINT")?
+        assert deploy_plan_at("/garden", request, "linux-x64").body.errors[0].code == "VAMP_LOCK"
+        std.sys.write_text(path, "Lock {}")?
+        std.sys.write_text("/garden/workspace.blood", "Workspace {\n members: [\".\"]\n toolchain: \"9.9.9\"\n}")?
+        assert deploy_plan_at("/garden", request, "linux-x64").body.errors[0].code == "VAMP_COMPAT_BLOOD"
+    }
+}

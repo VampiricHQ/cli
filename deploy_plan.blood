@@ -1,0 +1,171 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct DeployOptions {
+    dry_run: bool = false
+    project: str
+    @cli.Command(default: "preview")
+    environment: str
+    target: Option<str> = .None
+}
+
+priv struct DeployRequest { name: str, options: DeployOptions }
+
+@derive(std.Json, Eq)
+priv struct DeployPlan {
+    project: str
+    environment: str
+    app: str
+    version: str
+    blood: str
+    mode: str
+    @std.Json(omit_empty) delivery: str = ""
+    target: str
+    entry: str
+    inputs: Vec<str>
+    lock_sha256: str
+    build: Vec<str> = ["vamp", "build", "--release"]
+    output: str
+    dry_run: bool = true
+    cloud_contacted: bool = false
+    remote_verified: bool = false
+    built: bool = false
+    deployed: bool = false
+}
+
+priv fn deploy_slug(value: str) -> bool {
+    if value.is_empty() || value.len() > 63 || value.starts_with("-") || value.ends_with("-") { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c != '-' && !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) { return false }
+    }
+    true
+}
+
+priv fn parse_deploy_plan(name: str, args: Vec<str>) -> Action {
+    // Never return a supplied value in a diagnostic. A mistyped option may
+    // contain a credential intended for a different CLI.
+    let invalid = usage_error(name, code: "VAMP_DEPLOY_OPTIONS",
+        message: "Use --dry-run and --project SLUG. Choose preview, staging or production and at most one Linux target.",
+        next: "vamp help $name")
+    for flag in ["--dry-run", "--project", "--environment", "--target"] {
+        let seen = false
+        for arg in args {
+            if arg == flag || arg.starts_with("$flag=") {
+                if seen { return .Print(invalid) }
+                seen = true
+            }
+        }
+    }
+    let options = cli.parse<DeployOptions>(args) ?? return .Print(invalid)
+    if !deploy_slug(options.project) {
+        return .Print(usage_error(name, code: "VAMP_DEPLOY_OPTIONS", next: "vamp help $name",
+            message: "Choose a project slug of 1–63 lowercase letters, digits or internal hyphens."))
+    }
+    if !options.dry_run ||
+        (options.environment != "preview" && options.environment != "staging" && options.environment != "production") ||
+        (options.target is .Some(target) && !server_bundle(target)) { return .Print(invalid) }
+    .Deploy(DeployRequest { name: name.clone(), options })
+}
+
+priv fn deploy_lock(workspace: str) -> str needs { std.sys.Fs } fails { Diagnostic } {
+    let invalid = Diagnostic { code: "VAMP_LOCK", path: .Some("package.lock"),
+        message: "Expected a local Blood lockfile. Review dependencies and run blood pkg lock." }
+    let lock = std.sys.Fs.read_regular_bounded_nofollow("$workspace/package.lock", 4_194_304) ?? fail invalid
+    let text = (lock.to_str() ?? fail invalid).trim()
+    if !text.starts_with("Lock {") || !text.ends_with("}") { fail invalid }
+    std.enc.hex_str(std.crypto.sha256(lock.view_of()))
+}
+
+// Check the input path without opening the database or running the app.
+priv fn deploy_database(root: str, name: str) -> str needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let path = development_file(root, name)?
+    if !inspect_path(root, path, false)? {
+        fail Diagnostic { code: "VAMP_DEPLOY_INPUT", path: .Some(path.clone()),
+            message: "The build needs a prepared local database.", hint: .Some("Review vamp help db prepare.") }
+    }
+    path
+}
+
+// Mirror build_project's precedence. Planning reads declarations only. The
+// frozen build must still check dependencies, compile sources and verify output.
+priv fn deploy_plan(app: Project, options: DeployOptions, host: str) -> DeployPlan
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if compatibility_issue(app) is .Some(issue) { fail issue }
+    let pin = blood_project_pin(app.root)? ?? fail invalid_manifest("package.blood", "toolchain")
+    if pin.version != app.pin { fail pin_conflict(pin.path, "Review the conflicting project pins.") }
+    let manifest = manifest_text("${app.root}/package.blood")?
+    let version = string_field(manifest, "package.blood", "version")?
+    if !safe_token(version) || version.starts_with(".") { fail release_error("Expected a plain app version.") }
+    let plan = DeployPlan {
+        app: app.name.clone(), version, blood: app.pin.clone(), project: options.project.clone(), environment: options.environment.clone(),
+        inputs: ["package.blood"], lock_sha256: deploy_lock(app.workspace)?,
+        mode: "native", target: host.clone(), entry: app.entry.clone(), output: "",
+    }
+    let relative = std.path.relative(app.root, pin.path)
+    if relative != "package.blood" { plan.inputs.push(relative) }
+    plan.inputs.push(std.path.relative(app.root, "${app.workspace}/package.lock"))
+    if mixed_mode(app.root)? is .Some(delivery) {
+        if options.target is .Some { fail site_error(MIXED_CONFIG, "Mixed builds use the local host. Omit --target.") }
+        if !server_bundle(host) { fail release_error("The local mixed release requires a Linux host.") }
+        plan.mode = "mixed"
+        plan.delivery = delivery.clone()
+        plan.entry = "${app.name}.mixed.main"
+        plan.inputs.push(MIXED_CONFIG.clone())
+        plan.inputs.push(deploy_database(app.root, "development.sqlite3")?)
+        plan.output = MIXED_OUTPUT.clone()
+    } else if inspect_path(app.root, STATIC_EXPORTER, false)? {
+        if options.target is .Some { fail site_error(STATIC_EXPORTER, "Static exports are portable. Omit --target.") }
+        plan.mode = "static"
+        plan.target = "static"
+        plan.entry = "${app.name}.site.main"
+        plan.inputs.push(STATIC_EXPORTER.clone())
+        if app.example_targets is .Some(targets) && targets.development == "storage/databases/development.hcx" {
+            plan.inputs.push(deploy_database(app.root, "development.hcx")?)
+        }
+        plan.output = "dist"
+    } else {
+        if !server_bundle(host) || app.member != "." {
+            fail release_error("Use a generated application workspace on a Linux x64 or arm64 host.")
+        }
+        for path in ["main.blood", "framework/vamp_web/package.blood", "framework/vamp_server/package.blood"] {
+            if !inspect_path(app.root, path, false)? {
+                fail Diagnostic { code: "VAMP_DEPLOY_INPUT", path: .Some(path.clone()), message: "Restore the native release input." }
+            }
+            plan.inputs.push(path.clone())
+        }
+        let _ = release_framework(app.root)?
+        plan.target = options.target.clone() ?? host.clone()
+        plan.build.push("--target")
+        plan.build.push(plan.target.clone())
+        plan.output = bundle_folder(plan.version, plan.target)?
+    }
+    plan
+}
+
+priv fn deploy_plan_at(root: str, request: DeployRequest, host: str) -> Reply needs { std.sys.Fs } {
+    let name = request.name
+    try {
+        let app = locate_project(root)?
+        let plan = deploy_plan(app, request.options, host)?
+        let build = std.text.join(plan.build, " ")
+        let inputs = std.text.join(plan.inputs, ", ")
+        let summary = "Dry run  ${plan.project} / ${plan.environment}\n${plan.app} ${plan.version}  ${plan.mode}  ${plan.target}  Blood ${plan.blood}"
+        if !plan.delivery.is_empty() { summary.push("\nDelivery  ${plan.delivery}") }
+        summary.push("\nInputs  $inputs\nLock SHA-256  ${plan.lock_sha256}\nBuild  $build\nOutput  ${plan.output}")
+        summary.push("\nCloud was not contacted. The remote target is unverified. Nothing was built or deployed.")
+        let reply = success(name, Data { summary, deployment: .Some(plan) })
+        reply.body.next = [build]
+        reply
+    } catch {
+        std.sys.IoError { path, .. } => failure(name, Diagnostic { code: "VAMP_DEPLOY_INPUT", path: .Some(path),
+            message: "Cannot inspect a local build input." }),
+        issue => failure(name, issue),
+    }
+}
+
+priv fn execute_deploy_plan(request: DeployRequest) -> Reply needs { std.sys.Fs, std.sys.Env } {
+    let root = std.sys.Fs.resolve(".") ?? return failure(request.name,
+        Diagnostic { code: "VAMP_DEPLOY_INPUT", message: "Cannot locate the project directory." })
+    deploy_plan_at(root, request, host_spelling())
+}

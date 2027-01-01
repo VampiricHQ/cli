@@ -1,5 +1,23 @@
 namespace vamp
 
+test "global JSON works before new, before the name or after choices without reading stdin" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("VAMP_WEB", "/release/web")
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("2\n")
+        for args in [["--json", "new", "blog"], ["new", "--json", "blog"], ["new", "blog", "--json"]] {
+            let invocation = startup(args.to_vec())
+            let .New(site) = invocation.action else { fail std.NotFound {} }
+            assert invocation.json && site.static && site.automatic && site.hemocortex && site.local == "/release/web"
+        }
+        let .New(api) = startup(["--json", "new", "blog", "--api", "--dry-run"]).action else { fail std.NotFound {} }
+        assert api.api && api.local == "/release/web"
+        let .Print(duplicate) = startup(["--json", "new", "blog", "--json"]).action else { fail std.NotFound {} }
+        assert duplicate.body.errors[0].code == "VAMP_DUPLICATE_OPTION"
+        assert std.sys.Stdio.Capture.stdin_left() == 2 && std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
 test "new uses the configured update source unless the caller requests a different checkout" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("VAMP_WEB", "/release/web")

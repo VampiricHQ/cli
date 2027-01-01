@@ -9,15 +9,8 @@ test "Cloud previews never claim success or echo arguments" {
     }
     assert immediate(["cloud", "login", "--help"]).body.ok
     assert immediate(["cloud", "unexpected"]).body.errors[0].code != "VAMP_COMING_SOON"
-}
-
-test "Blood version previews stay offline and separate from Cloud" {
-    let group = immediate(["blood"])
-    assert group.body.ok && group.body.data.commands.len() == 6
-    for action in ["list", "current", "install", "use", "pin", "remove"] {
-        let result = immediate(["blood", action.clone(), "0.0.24", "--json"])
-        assert result.json && !result.body.ok && result.body.errors[0].code == "VAMP_COMING_SOON"
-        assert !render(result).contains("\x1b")
-        assert immediate(["help", "blood", action.clone()]).body.ok
+    for args in [["deploy", "--dry-run", "--project", "private", "--help"], ["cloud", "deploy", "--token", "private", "--help"]] {
+        let help = immediate(args.to_vec())
+        assert help.body.ok && render(help).contains("--dry-run") && !render(help).contains("private")
     }
 }

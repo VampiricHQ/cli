@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Preview, Explain, Add, Settings, Install, Update, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview, Server, Database, Studio, Inspect, SeoAudit, Lighthouse, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials }
+priv enum Handler { DbService, Blood, Preview, Explain, Add, Settings, Install, Update, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview, Server, Database, SchemaPush, SchemaPull, BackendSchema, Studio, Inspect, SeoAudit, Lighthouse, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials }
 
 priv struct Command {
     info: CommandInfo
@@ -38,6 +38,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
             examples: ["vamp commands --json"],
         } },
     ]
+    for command in move blood_commands() { entries.push(command) }
     for command in move preview_commands() { entries.push(command) }
     for command in move tool_commands() { entries.push(command) }
     entries.push(system_command())
@@ -120,7 +121,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Add(AddOptions), Settings(Option<bool>), Install, Update(UpdateRequest), Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), StaticPreview(PreviewOptions), Server(ServerRequest), Database(DatabaseRequest), Studio(StudioOptions), Inspect(InspectRequest), SeoAudit(SeoOptions), Lighthouse(LighthouseOptions), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(AssetRequest), Credentials(str) }
+priv enum Action { Deploy(DeployRequest), DbService(str), Blood(BloodRequest), Add(AddOptions), Settings(Option<bool>), Install, Update(UpdateRequest), Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), StaticPreview(PreviewOptions), Server(ServerRequest), Database(DatabaseRequest), SchemaPush(SchemaPushOptions), SchemaPull(SchemaPullOptions), BackendSchema(str, BackendSchemaOptions), Studio(StudioOptions), Inspect(InspectRequest), SeoAudit(SeoOptions), Lighthouse(LighthouseOptions), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(AssetRequest), Credentials(str) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -168,7 +169,11 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
     let args = words.slice(name.split(" ").len(), words.len())
     try {
         match command.handler {
-            .Preview => .Print(command_preview(name, args)),
+            .DbService => { let _ = cli.parse<NoArgs>(args)?; .DbService(name.clone()) },
+            .Blood => parse_blood(name, args),
+            .Preview => if (name == "deploy" || name == "cloud deploy") && args.contains("--dry-run") {
+                parse_deploy_plan(name, args)
+            } else { .Print(command_preview(name, args)) },
             .Generate => parse_generation(name, args),
             .Credentials => {
                 if !args.is_empty() {
@@ -179,6 +184,9 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             },
             .StaticPreview => .StaticPreview(cli.parse<PreviewOptions>(args)?),
             .Server => parse_server(name, args, cli.parse<ServerOptions>(args)?),
+            .SchemaPush => .SchemaPush(cli.parse<SchemaPushOptions>(args)?),
+            .SchemaPull => .SchemaPull(cli.parse<SchemaPullOptions>(args)?),
+            .BackendSchema => .BackendSchema(name.clone(), cli.parse<BackendSchemaOptions>(args)?),
             .Studio => parse_studio(cli.parse<StudioOptions>(args)?),
             .Database => if name == "cache clear" {
                 let opts = cli.parse<CacheOptions>(args)?
@@ -186,7 +194,8 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             } else if name == "db fixtures load" {
                 let _ = cli.parse<NoArgs>(args)?
                 parse_database(name, DatabaseOptions { environment: "test", database: .None })
-            } else if name == "db rollback" { rollback_request(cli.parse<RollbackOptions>(args)?) } else {
+            } else if name == "db reset" { reset_request(cli.parse<ResetOptions>(args)?) }
+            else if name == "db rollback" { rollback_request(cli.parse<RollbackOptions>(args)?) } else {
                 parse_database(name, cli.parse<DatabaseOptions>(args)?)
             },
             .Assets => if name == "assets build" {
@@ -235,6 +244,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                     let options = cli.parse<RoutesOptions>(args)?
                     req.resource = options.resource
                     req.limit = options.limit
+                    req.offset = options.offset
                 } else {
                     let _ = cli.parse<NoArgs>(args)?
                 }
@@ -345,7 +355,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             let hint = "vamp help $name"
             let error = match usage.kind {
                 .Error(.UnknownFlag { flag, .. }) => UsageError { code: "VAMP_UNKNOWN_OPTION", message: "Unknown option ${std.json.encode(flag)}.", next: hint },
-                .Error(.UnexpectedArgument { token, .. }) => UsageError { code: "VAMP_INVALID_ARGUMENT", message: "Unexpected argument ${std.json.encode(token)}.", next: hint },
+                .Error(.UnexpectedArgument { .. }) => UsageError { code: "VAMP_INVALID_ARGUMENT", message: "Unexpected argument for $name.", next: hint },
                 .Error(.MissingValue { flag, .. }) => UsageError { code: "VAMP_MISSING_VALUE", message: "Missing value for $flag.", next: hint },
                 _ => UsageError { code: "VAMP_INVALID_ARGUMENT", message: "Unexpected argument for $name.", next: hint },
             }
@@ -382,9 +392,11 @@ priv fn dispatch_with(entries: Vec<Command>, argv: Vec<str>) -> Invocation {
     if words[0] == "--help" { words[0] = "help" }
     if words[words.len() - 1] == "--help" {
         let help: Vec<str> = ["help"]
-        if words[0] == "test" && test_env_flags(words) > 0 { help.push("test") }
-        else if (words[0] == "server" || words[0] == "dev") && tls_options(words) { help.push(words[0].clone()) }
-        else { for i in 0..(words.len() - 1) { help.push(words[i].clone()) } }
+        // The topic is a registry key. Positional payloads, connection
+        // strings and flag values must never end up in unknown-topic errors.
+        if words[0] != "plugin" && resolve(entries, words) is .Some(index) {
+            for part in entries[index].info.path.split(" ") { help.push(part.clone()) }
+        } else { for i in 0..(words.len() - 1) { help.push(words[i].clone()) } }
         words = help
     }
     if json && words == ["credentials", "edit"] {

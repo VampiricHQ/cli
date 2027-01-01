@@ -1,0 +1,131 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct SchemaResult { state: str, approval: str }
+
+priv fn schema_request(root: str, cli: str, origin: str, key: str, project: str, verb: str, extra: [str], status: u8)
+    -> CliResponse needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.args = ["db", "schema", verb.clone(), "--origin", origin.clone(), "--project", project.clone(), "--json"]
+    for arg in extra { cmd.args.push(arg.clone()) }
+    cmd.env = .Some(["VAMP_SCHEMA_KEY=$key"])
+    cmd.timeout_ns = 20_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    assert result.stderr.is_empty() && result.stdout.lines().len() == 1 && !result.stdout.contains(key)
+    if verb == "pull" && (!extra.is_empty() || status != 0) {
+        assert !result.stdout.contains("skyline") && !result.stdout.contains("hemocortex-schema")
+    }
+    let reply = std.json.decode<CliResponse>(result.stdout)?
+    std.r#test.assert_eq("schema CLI status for project $project", result.status, .Code(status))
+    assert reply.ok == (status == 0)
+    reply
+}
+
+priv fn schema_call(root: str, cli: str, origin: str, key: str, project: str, approval: str, status: u8)
+    -> SchemaResult needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let extra: Vec<str> = []
+    if !approval.is_empty() { extra.push("--apply"); extra.push(approval.clone()) }
+    let reply = schema_request(root, cli, origin, key, project, "push", extra, status)?
+    if !reply.ok {
+        assert reply.errors.len() == 1
+        return SchemaResult { state: "rejected", approval: "" }
+    }
+    std.json.decode<SchemaResult>(std.json.encode(reply.data.get("schema_push")?))?
+}
+
+// The launch notice is private. Extract its loopback origin and sign-in
+// credential without ever including the notice or either key in a diagnostic.
+priv fn schema_notice(mut child: std.sys.IoChild) -> (str, str)
+    fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let output = std.bytes.Bytes.new()
+    while output.len() < 4096 {
+        if child.read_stdout_within(mut output, 10_000_000_000)? == 0 { break }
+        let lines = output.to_str()?.split("\n")
+        if lines.len() < 4 { continue }
+        let url = lines[1].strip_prefix("Studio")?.trim()
+        let port = url.strip_prefix("http://127.0.0.1:")?.strip_suffix("/auth")?.parse_u64() ?? fail std.NotFound {}
+        if port == 0 || port > 65535 { fail std.NotFound {} }
+        let key = lines[2].strip_prefix("Studio key")?.trim().clone()
+        if key.is_empty() { fail std.NotFound {} }
+        return ("http://127.0.0.1:$port", key)
+    }
+    fail std.NotFound {}
+}
+
+priv fn schema_grant(origin: str, launch: str) -> str needs { http.Client, std.r#test.Asserts }
+    fails { http.ClientError, http.InvalidHeader, std.NotFound } {
+    let signin = http.ClientRequest.post("$origin/auth").with_text_body("key=$launch")
+        .with_header("Origin", origin)?.with_header("Content-Type", "application/x-www-form-urlencoded")?
+    let owner = http.Client.execute(signin)?
+    std.r#test.assert_eq("Studio owner sign-in", owner.status, 303)
+    let cookie = (owner.headers.get("Set-Cookie") ?? fail std.NotFound {}).split(";")[0].clone()
+    let settings = http.ClientRequest.get("$origin/local/schema").with_header("Cookie", cookie)?
+    let page = http.Client.execute(settings)?
+    std.r#test.assert_eq("local schema settings", page.status, 200)
+    let session = token(page.text()?)?
+    let grant = http.ClientRequest.post("$origin/local/schema").with_text_body("token=$session")
+        .with_header("Cookie", cookie)?.with_header("Origin", origin)?.with_header("Content-Type", "application/x-www-form-urlencoded")?
+    let issued = http.Client.execute(grant)?
+    std.r#test.assert_eq("schema grant", issued.status, 200)
+    let key = issued.text()?.split_once("readonly autocomplete=\"off\" value=\"")?.after.split_once("\"")?.before.clone()
+    assert key.len() == 64 && key != launch
+    key
+}
+
+@timeout(ms: 120_000)
+test "separate CLI processes review and apply changes to a disposable standalone Studio backend" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_SCHEMA_STUDIO to a Studio build supporting schema deployment") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cli = stage_studio(root, binary ?? fail std.NotFound {})?
+        std.sys.write_text("$root/package.blood", "Package {}")?
+        let child = studio_launch(cli, root, .None, true)?
+        defer child.abort()
+        let (origin, launch) = schema_notice(mut child)?
+        let key = schema_grant(origin, launch)?
+        let _ = schema_request(root, cli, origin, key, "1", "pull", [], 1)?
+        let baseline = schema_request(root, cli, origin, key, "2", "pull", [], 0)?
+        let .Str(before) = baseline.data.get("summary")? else { fail std.NotFound {} }
+        assert !before.contains("skyline")
+        std.sys.write_text("$root/before.json", before)?
+        let schema = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"skyline","kind":"number","columns":[{"name":"clear","kind":"boolean"}]}]}"#
+        let path = "$root/hemocortex.json"
+        std.sys.write_text(path, schema)?
+        let _ = schema_call(root, cli, origin, launch, "2", "", 1)?
+        let _ = schema_call(root, cli, origin, key, "1", "", 1)?
+        let review = schema_call(root, cli, origin, key, "2", "", 0)?
+        assert review.state == "review" && review.approval.len() == 64
+        std.sys.write_text(path, "$schema ")?
+        let _ = schema_call(root, cli, origin, key, "2", review.approval, 1)?
+        std.sys.write_text(path, schema)?
+        assert schema_call(root, cli, origin, key, "2", review.approval, 0)?.state == "applied"
+        assert schema_call(root, cli, origin, key, "2", review.approval, 0)?.state == "replayed"
+        assert schema_call(root, cli, origin, key, "2", "", 0)?.state == "current"
+        let drift = schema_request(root, cli, origin, key, "2", "pull", ["--check", "before.json"], 1)?
+        assert drift.errors[0].get("code")? == .Str("VAMP_SCHEMA_DRIFT")
+        let actual = schema_request(root, cli, origin, key, "2", "pull", [], 0)?
+        let .Str(after) = actual.data.get("summary")? else { fail std.NotFound {} }
+        assert after.contains("skyline") && after.contains("clear")
+        std.sys.write_text("$root/current.json", " $after\n")?
+        let _ = schema_request(root, cli, origin, key, "2", "pull", ["--check", "current.json"], 0)?
+        std.sys.write_text(path, schema.replace("number", "text"))?
+        let _ = schema_call(root, cli, origin, key, "2", "", 1)?
+        stop(mut child)?
+        let restarted = studio_launch(cli, root, .None, true)?
+        defer restarted.abort()
+        let (next, signin) = schema_notice(mut restarted)?
+        std.sys.write_text(path, schema)?
+        let _ = schema_call(root, cli, next, key, "2", "", 1)?
+        let _ = schema_request(root, cli, next, key, "2", "pull", [], 1)?
+        let fresh = schema_grant(next, signin)?
+        let _ = schema_request(root, cli, next, fresh, "2", "pull", ["--check", "current.json"], 0)?
+        assert std.sys.Fs.read_text("$root/before.json")? == before
+        stop(mut restarted)?
+    }
+}

@@ -1,0 +1,57 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct SchemaPullOptions {
+    origin: str
+    project: u64
+    check: Option<str>
+}
+
+priv fn schema_pull_command() -> Command {
+    Command { handler: .SchemaPull, info: CommandInfo {
+        path: "db schema pull",
+        usage: "vamp db schema pull --origin URL --project ID [--check PATH]",
+        description: "Print schema v1 including hidden definitions using VAMP_SCHEMA_KEY. With --check, fail on drift without printing definitions.",
+        arguments: ["--origin URL", "--project ID", "[--check PATH]"],
+        examples: ["vamp db schema pull --origin http://127.0.0.1:4181 --project 2 --check hemocortex.json"],
+    } }
+}
+
+priv fn schema_pull_error(message: str) -> Reply {
+    failure("db schema pull", Diagnostic { code: "VAMP_SCHEMA_PULL", message: message.clone() })
+}
+
+priv fn pulled_schema(project: u64, source: str, raw: str, expected: Option<str>) -> Reply {
+    if source != "$project" { return schema_pull_error("The schema service did not confirm the requested project.") }
+    let doc = hc_schema.parse(raw) ?? return schema_pull_error("Expected a schema v1 document.")
+    let canonical = hc_schema.encode(doc) ?? return schema_pull_error("Invalid schema document.")
+    if expected is .Some(file) {
+        if file != canonical {
+            return failure("db schema pull", Diagnostic { code: "VAMP_SCHEMA_DRIFT",
+                message: "Project $project differs from the supplied schema. Pull to a separate file to review the differences." })
+        }
+        return success("db schema pull", Data { summary: "Project $project matches the supplied schema." })
+    }
+    success("db schema pull", Data { summary: canonical })
+}
+
+priv fn run_schema_pull(options: SchemaPullOptions) -> Reply needs { std.sys.Fs, std.sys.Env, http.Client } {
+    let origin = schema_origin(options.origin) ?? return schema_pull_error("Use a trusted HTTPS origin or loopback HTTP.")
+    if options.project == 0 { return schema_pull_error("Supply a positive backend project ID.") }
+    let expected: Option<str> = .None
+    if options.check is .Some(path) {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, hc_schema.MAX_BYTES) ?? return failure("db schema pull", backend_schema_issue())
+        let doc = hc_schema.parse(bytes.to_str() ?? "") ?? return failure("db schema pull", backend_schema_issue())
+        expected = .Some(hc_schema.encode(doc) ?? return failure("db schema pull", backend_schema_issue()))
+    }
+    let key = std.sys.Env.var("VAMP_SCHEMA_KEY") ?? ""
+    if !schema_hex(key) { return schema_pull_error("Set VAMP_SCHEMA_KEY to a local schema key or Cloud schema reader key.") }
+    let request = http.ClientRequest.get("$origin/deploy/schema/${options.project}")
+        .with_max_response_bytes(hc_schema.MAX_BYTES).with_timeout(.{ total_ms: 15000 })
+    request.headers.append("Authorization", "Bearer $key") ?? return schema_pull_error("Invalid schema key.")
+    let response = http.Client.execute(request) ?? return schema_pull_error("The schema service did not reply.")
+    if response.status == 403 { return schema_pull_error("Read denied. Check the project and schema reader key.") }
+    if response.status != 200 { return schema_pull_error("The schema service returned HTTP ${response.status}.") }
+    let body = response.text() ?? return schema_pull_error("Expected a schema document.")
+    pulled_schema(options.project, response.headers.get("X-Schema-Project") ?? "", body, expected)
+}

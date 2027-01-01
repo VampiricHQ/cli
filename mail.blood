@@ -35,7 +35,7 @@ priv fn mail_reply(child: ChildReport) -> Reply {
 
 priv fn execute_mail(request: MailRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
     try {
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let app = compatible_project(std.sys.Fs.resolve(".")?)?
         let build = build_app(app)?
         if !build.body.ok {
             build.body.command = "mail preview"

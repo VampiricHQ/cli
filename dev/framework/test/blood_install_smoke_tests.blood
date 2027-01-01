@@ -1,0 +1,119 @@
+namespace vamp_test
+
+// Only these installer processes can download. All compilation, verification
+// and default selection run offline inside the disposable home.
+priv fn install_process(home: str, program: str, args: [str]) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.cwd = home.clone()
+    cmd.args = args.to_vec()
+    cmd.env = .Some(["HOME=$home", "PATH=$home/.blood/bin:/usr/bin:/bin", "TMPDIR=$home/tmp",
+        "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_JOBS=2"])
+    cmd.timeout_ns = 630_000_000_000
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+}
+
+priv fn downloading_compiler(tmp: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in std.sys.Fs.list(tmp)? {
+        if dir.kind != .Dir { continue }
+        let path = "$tmp/${dir.name}"
+        for file in std.sys.Fs.list(path)? {
+            if file.kind == .File && file.name.starts_with("blood-0.0.28-") &&
+                std.sys.Fs.stat("$path/${file.name}")?.len > 0 { return true }
+        }
+    }
+    false
+}
+
+priv fn interrupt_install(home: str, launcher: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    // Stop the installer itself. Killing just vamp could let its compiler
+    // subprocess finish publishing after the test has moved on.
+    // Blood takes its publication lock only after downloading and extracting
+    // the archive. Interrupt while the launcher is still staging the download.
+    let tmp = "$home/tmp"
+    assert std.sys.Fs.list(tmp)?.is_empty()
+    let child = install_process(home, launcher, ["--json", "toolchain", "install", "0.0.28"])?
+    defer child.abort()
+    let start = std.sys.Clock.now()
+    while !downloading_compiler(tmp)? {
+        assert child.try_wait()? is .None && std.sys.Clock.now() - start < 180_000_000_000
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    assert child.try_wait()? is .None && !std.sys.Fs.exists("$home/.blood/toolchains/v0.0.28")?
+}
+
+priv fn check_install_reply(mut child: std.sys.IoChild)
+    needs { std.r#test.Asserts } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    let status = child.wait_within(620_000_000_000)?
+    let bytes = std.bytes.Bytes.new()
+    while child.read_stdout_within(mut bytes, 1_000_000_000)? > 0 { assert bytes.len() <= 65536 }
+    let text = bytes.to_str()?
+    std.r#test.assert_eq(text, status, .Some(.Code(0)))
+    let reply = std.json.decode<CliResponse>(text)?
+    assert reply.ok && reply.command == "blood install" && reply.errors.is_empty()
+    let state = reply.data.get("toolchain")?
+    assert state.get("version")? == .Str("0.0.28") && state.get("default_version")? == .Str("0.0.24")
+}
+
+priv fn check_previous_compiler(home: str, cli: str, root: str, stage: str)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let launcher = "$home/.blood/bin/blood"
+    assert offline_blood(home, launcher, home, ["--version"])?.contains("0.0.24")
+    let active = offline_blood(home, cli, root, ["blood", "current", "--json"])?
+    let state = std.json.decode<CliResponse>(active)?.data.get("toolchain")?
+    assert state.get("version")? == .Str("0.0.24") && state.get("default_version")? == .Str("0.0.24")
+    let output = "$root/probe-$stage"
+    let _ = offline_blood(home, launcher, root, ["build", "garden.probe", "--frozen", "--slot", stage.clone(), "-o", output.clone()])?
+    let _ = offline_blood(home, output, root, [])?
+    let tests = offline_blood(home, cli, root, ["test", "--json"])?
+    let reply = std.json.decode<CliResponse>(tests)?
+    assert reply.ok && reply.data.get("count")?.as_u64() == .Some(1)
+}
+
+@timeout(ms: 1_500_000)
+test "interrupted and concurrent Blood installs preserve the previous compiler, project pin and shell" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
+        if std.sys.Env.var("VAMP_TEST_BLOOD_INSTALL") != .Some("1") || store.is_empty() {
+            std.r#test.skip("Set VAMP_TEST_BLOOD_STORE and VAMP_TEST_BLOOD_INSTALL=1 to download Blood 0.0.28 in a disposable home")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let home = temp.path()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let tools = "$home/.blood/toolchains"
+        let root = "$home/garden"
+        for folder in [tools.clone(), root.clone(), "$home/tmp"] { std.sys.Fs.make_dir_all(folder)? }
+        let old = std.sys.Fs.resolve("$store/v0.0.24")?
+        let expected = std.sys.Fs.read_text("$store/v0.0.28/.archive-sha256")?
+        let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", old, "$tools/v0.0.24"])?
+        let _ = offline_blood(home, cli, home, ["blood", "default", "0.0.24"])?
+        let pin = "Package {\n name: \"garden\"\n version: \"0.1.0\"\n toolchain: \"0.0.24\"\n}\n"
+        std.sys.write_text("$root/package.blood", pin)?
+        std.sys.write_text("$root/lib.blood", "namespace garden\npub fn probe() -> u8 { 0 }\ntest \"probe returns zero\" { assert probe() == 0 }\n")?
+        std.sys.write_text("$home/.profile", "# untouched\n")?
+        let previous = std.sys.Fs.stat("$tools/v0.0.24/blood")?
+        interrupt_install(home, "$home/.blood/bin/blood")?
+        assert !std.sys.Fs.exists("$tools/v0.0.28")?
+        let missing = offline_blood(home, cli, home, ["blood", "install", "0.0.28", "--offline", "--json"], 1)?
+        assert std.json.decode<CliResponse>(missing)?.errors[0].get("code")? == .Str("VAMP_BLOOD_MISSING")
+        check_previous_compiler(home, cli, root, "interrupted")?
+
+        let args = ["blood", "install", "0.0.28", "--json"]
+        let first = install_process(home, cli, args)?
+        defer first.abort()
+        let second = install_process(home, cli, args)?
+        defer second.abort()
+        assert first.try_wait()? is .None && second.try_wait()? is .None
+        check_install_reply(mut first)?
+        check_install_reply(mut second)?
+        assert std.sys.Fs.read_text("$tools/v0.0.28/.archive-sha256")? == expected
+        let verify = offline_blood(home, cli, home, ["blood", "install", "0.0.28", "--offline"])?
+        assert verify.contains("Already installed Blood 0.0.28")
+        check_previous_compiler(home, cli, root, "concurrent")?
+        assert std.sys.Fs.stat("$tools/v0.0.24/blood")? == previous
+        assert std.sys.Fs.read_text("$root/package.blood")? == pin && std.sys.Fs.read_text("$home/.profile")? == "# untouched\n"
+    }
+}

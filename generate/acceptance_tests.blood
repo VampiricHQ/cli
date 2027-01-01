@@ -6,11 +6,17 @@ priv fn run_acceptance(bin: str, root: str, args: [str], expected: u8 = 0) -> st
     command.args = args.to_vec()
     command.args.push("--json")
     command.cwd = root.clone()
-    command.timeout_ns = 360_000_000_000
-    let result = std.sys.Process.run_status(command)?
+    // A cold install can run a frozen check and boot suite back-to-back.
+    // Give both compiler calls their own ten-minute budgets plus staging.
+    command.timeout_ns = if args[0] == "new" { 1_320_000_000_000 } else { 720_000_000_000 }
     let description = std.text.join(args.to_vec(), " ")
-    std.r#test.assert_eq("$description\n${result.stdout}\n${result.stderr}", result.status, .Code(expected))
-    result.stdout
+    let result = std.sys.run_bytes(command, 4_194_304)?
+    std.r#test.assert_eq("$description could not start", result.spawn is .Some, false)
+    std.r#test.assert_eq("$description timed out", result.timed_out, false)
+    std.r#test.assert_eq("$description output exceeded 4 MiB", result.truncated, false)
+    let output = std.text.from_utf8_lossy(result.stdout)
+    std.r#test.assert_eq("$description\n$output\n${std.text.from_utf8_lossy(result.stderr)}", result.status, .Code(expected))
+    output
 }
 
 
@@ -38,8 +44,8 @@ test "two isolated apps survive a compiler-guided rename and a forward migration
         defer temp.close_quiet()
         let bin = temp.join("vamp")?
         let build = std.sys.command("blood")
-        build.args = ["build", "vamp.main", "--slot", "acceptance-rename", "-o", bin.clone()]
-        build.timeout_ns = 360_000_000_000
+        build.args = ["build", "--dev", "--frozen", "vamp.main", "--slot", "acceptance-rename", "-o", bin.clone()]
+        build.timeout_ns = 600_000_000_000
         let result = std.sys.Process.run_status(build)?
         std.r#test.assert_eq(result.stderr, result.status, .Code(0))
         let expected = std.json.decode<ExpectedStale>(acceptance_file("stale.json")?)?

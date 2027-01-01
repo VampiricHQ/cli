@@ -83,3 +83,69 @@ test "a failed runner build cleans up staging and never invokes a previous execu
         assert std.sys.Fs.read_text("/project/tmp/bin/blog")? == "previous build"
     }
 }
+
+test "task discovery is independent of conflicting development database filenames" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let app = locate_project("/project")?
+        std.sys.Fs.make_dir_all("/project/tmp")?
+        std.sys.Fs.make_dir_all("/project/storage/databases")?
+        std.sys.write_text("/project/tmp/development.sqlite3", "legacy")?
+        std.sys.write_text("/project/storage/databases/development.sqlite3", "current")?
+        let .Runner(list) = dispatch(["tasks", "--json"]).action else { fail std.NotFound {} }
+        let .Runner(run) = dispatch(["runner", "CountPosts"]).action else { fail std.NotFound {} }
+        assert task_database(app, list)?.is_empty()
+        let refused: Option<str> = try task_database(app, run)
+        assert refused is .None
+        assert std.sys.Fs.read_text("/project/tmp/development.sqlite3")? == "legacy"
+        assert std.sys.Fs.read_text("/project/storage/databases/development.sqlite3")? == "current"
+    }
+    let refusal = immediate(["dbconsole", "--database", "private.pg.json", "--json"])
+    assert exit_code(refusal.status) == 2 && !render(refusal).contains("private.pg.json")
+}
+
+priv layer ToolRunner.ConsoleMetadata(status: u8): ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.args != ["metadata"] { fail Diagnostic { code: "VAMP_UNEXPECTED", message: "Expected metadata only." } }
+        ChildReport { status, stdout: std.json.encode(sample_index()) }
+    }
+}
+
+test "console route inspection ignores failed child output and remains usable" {
+    for status in [0u8, 1u8] {
+        provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, ToolRunner.ConsoleMetadata(status) } {
+            let app = TaskApp { project: context_app(), binary: "/app/tmp/bin/garden", environment: "test", path: "/app/tmp/test.sqlite3" }
+            std.sys.Stdio.Capture.feed_text("routes\nhelp\nexit\n")
+            assert task_console(app)?.body.ok
+            let text = std.sys.Stdio.Capture.stdout_text()?
+            assert text.contains("/posts/{id}") == (status == 0)
+            assert text.contains("VAMP_METADATA") == (status != 0)
+            assert text.count("run NAME") == 2
+        }
+    }
+}
+
+test "app workflows reject an unsupported toolchain before building while standalone Hemocortex stays available" {
+    provide { std.sys.MemFs, EngineProject, std.sys.Env.Test, std.sys.Process.Test, std.sys.Signals.Test,
+              std.sys.Stdio.Capture, std.sys.Clock.Fixed, ToolRunner.NoTaskBuild } {
+        component_root()?
+        let manifest = "/project/package.blood"
+        std.sys.write_text(manifest, std.sys.Fs.read_text(manifest)?.replace(VAMP_BLOOD, "0.0.23"))?
+        let .Runner(list) = dispatch(["tasks", "--json"]).action else { fail std.NotFound {} }
+        let .Runner(run) = dispatch(["runner", "CountPosts", "--json"]).action else { fail std.NotFound {} }
+        let .Jobs(work) = dispatch(["jobs", "work", "--once", "--json"]).action else { fail std.NotFound {} }
+        let .Mail(preview) = dispatch(["mail", "preview", "Digest", "weekly", "--json"]).action else { fail std.NotFound {} }
+        let .Database(db) = dispatch(["db", "prepare", "--json"]).action else { fail std.NotFound {} }
+        let results: Vec<Reply> = [
+            execute_runner(list, true), execute_runner(run, true), execute_jobs(work), execute_mail(preview),
+            execute_credentials("credentials check"), execute_database(db),
+        ]
+        for result in results {
+            assert exit_code(result.status) == 1 && result.body.errors[0].code == "VAMP_COMPAT_BLOOD"
+            assert result.body.errors[0].path == .Some("package.blood") && result.body.errors[0].hint is .Some
+        }
+        assert !std.sys.Fs.exists("/project/tmp")?
+        assert service_target("/project")? == "/project/storage/databases/development.hcx"
+        assert studio_target("/project", .None)? == "/project/storage/databases/development.hcx"
+    }
+}

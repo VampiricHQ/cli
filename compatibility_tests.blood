@@ -1,5 +1,68 @@
 namespace vamp
 
+test "offline compatibility docs scope the paired prior version to jobs" {
+    let page = render(doc_result(["docs", "compatibility"]))
+    assert page.contains("both libraries ${vamp_web.version()}") && page.contains("Blood $VAMP_BLOOD")
+    assert page.contains("For vamp jobs only, Web and Server may both use 0.0.18.")
+}
+
+test "app workflows check the declared pin even when no compiler is invoked" {
+    provide { std.sys.MemFs, EngineProject, std.sys.Env.Empty, ToolRunner.NoImages } {
+        component_root()?
+        let manifest = "/project/package.blood"
+        let package = std.sys.Fs.read_text(manifest)?
+        assert compatible_project("/project/config")?.name == "blog"
+        std.sys.write_text(manifest, package.replace(VAMP_BLOOD, "0.0.23"))?
+        let .Err(issue) = try compatible_project("/project") else { fail std.NotFound {} }
+        assert issue.code == "VAMP_COMPAT_BLOOD" && issue.path == .Some("package.blood")
+        std.sys.write_text("/project/workspace.blood", "Workspace {\n members: [\".\"]\n toolchain: \"$VAMP_BLOOD\"\n}")?
+        assert (try compatible_project("/project/config")) is .Err(Diagnostic { code: "VAMP_BLOOD_CONFLICT", .. })
+        std.sys.write_text(manifest, package.replace(" toolchain: \"$VAMP_BLOOD\"\n", ""))?
+        assert compatible_project("/project")?.pin == VAMP_BLOOD
+        std.sys.Fs.make_dir_all("/project/framework/vamp_web")?
+        std.sys.write_text("/project/framework/vamp_web/package.blood", "Package {\n name: \"vamp_web\"\n version: \"9.9.9\"\n}")?
+        for name in ["assets build", "assets clean"] {
+            let result = execute_assets(.{ name: name.clone() })
+            assert !result.body.ok && result.body.errors[0].code == "VAMP_COMPAT_LIBRARY"
+            assert result.body.errors[0].path == .Some("framework/vamp_web/package.blood")
+        }
+        assert !std.sys.Fs.exists("/project/public")?
+        // The update path still needs to locate an incompatible application.
+        assert locate_project("/project")?.name == "blog"
+    }
+}
+
+test "a standalone directory exporter can use matching Web without Server or generator receipts" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/site/config")?
+        std.sys.Fs.make_dir_all("/site/framework/vamp_web")?
+        std.sys.write_text("/site/package.blood", "Package {\n name: \"ecosystem\"\n entry: \"ecosystem.main\"\n}")?
+        std.sys.write_text("/site/workspace.blood", "Workspace {\n members: [\".\", \"vendor/blood_highlight\", \"framework/vamp_web\"]\n toolchain: \"$VAMP_BLOOD\"\n}")?
+        std.sys.write_text("/site/config/static.blood", "namespace ecosystem.site\n$STATIC_DIRECTORY\n")?
+        let manifest = "/site/framework/vamp_web/package.blood"
+        let matching = "Package {\n name: \"vamp_web\"\n version: \"${vamp_web.version()}\"\n}"
+        std.sys.write_text(manifest, matching)?
+        assert compatible_project("/site")?.name == "ecosystem"
+        std.sys.write_text(manifest, matching.replace(vamp_web.version(), "9.9.9"))?
+        assert (try compatible_project("/site")) is .Err(Diagnostic { code: "VAMP_COMPAT_LIBRARY", .. })
+    }
+}
+
+test "release checks retain the doctor's specific mismatch before creating staging files" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, ToolRunner.NoImages } {
+        if !server_bundle(host_spelling()) { return }
+        component_root()?
+        let app = locate_project("/project")?
+        std.sys.Fs.make_dir_all("/project/framework")?
+        let result = release_app(app, .{})
+        assert !result.body.ok && result.body.command == "build"
+        let issue = result.body.errors[0]
+        assert issue.code == "VAMP_COMPAT_LIBRARY" && issue.path == .Some("framework/vamp_web/package.blood")
+        assert issue.hint is .Some
+        assert !std.sys.Fs.exists("/project/tmp")?
+    }
+}
+
 test "compatibility reports the failing component and a local correction" {
     provide { std.sys.MemFs } {
         let app = Project { root: "/garden", workspace: "/garden", member: ".", name: "garden", entry: "garden.main", pin: "0.0.24" }

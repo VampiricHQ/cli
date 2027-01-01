@@ -1,0 +1,283 @@
+namespace vamp
+
+priv struct BloodRequest {
+    name: str
+    version: str = ""
+    offline: bool = false
+}
+
+@derive(std.Json, Eq)
+priv struct BloodSelection {
+    installed: Vec<str> = []
+    @std.Json(omit_empty) default_version: str = ""
+    @std.Json(omit_empty) launcher: str = ""
+    @std.Json(omit_empty) version: str = ""
+    @std.Json(omit_empty) source: str = ""
+    @std.Json(omit_empty) manifest: str = ""
+    @std.Json(omit_empty) pin: str = ""
+    @std.Json(omit_empty) backup: str = ""
+}
+
+priv fn blood_commands() -> Vec<Command> {
+    let entries: Vec<Command> = []
+    for (verb, description) in [
+        ("", "Manage installed Blood compilers in any project."),
+        ("list", "List installed Blood toolchains and the default."),
+        ("current", "Explain the active Blood compiler and project pin."),
+        ("install", "Install an exact version with Blood or reuse an installed compiler offline."),
+        ("default", "Set the default for Blood's managed launcher without editing project pins or shell startup files."),
+        ("use", "Print the export command for this shell. No startup files are changed."),
+        ("pin", "Pin the installed compiler in the workspace or standalone package."),
+        ("remove", "Move an unused compiler out of the toolchain directory and keep a rollback copy."),
+    ] {
+        let path = if verb.is_empty() { "blood" } else { "blood $verb" }
+        let versioned = verb == "install" || verb == "default" || verb == "pin" || verb == "use" || verb == "remove"
+        let args: Vec<str> = if versioned { ["VERSION"] } else { [] }
+        if verb == "install" { args.push("[--offline]") }
+        let usage = if versioned { "vamp $path ${std.text.join(args, " ")}" } else { "vamp $path" }
+        let example = if versioned { "vamp $path $VAMP_BLOOD" } else { "vamp $path" }
+        entries.push(Command { handler: .Blood, info: CommandInfo {
+            path, usage, description: description.clone(), arguments: args,
+            mutating: versioned && verb != "use", examples: [example],
+        } })
+    }
+    entries
+}
+
+priv fn parse_blood(name: str, args: Vec<str>) -> Action {
+    if name == "blood" && args.is_empty() {
+        let entries: Vec<Command> = []
+        for entry in move blood_commands() {
+            if entry.info.path != "blood" { entries.push(entry) }
+        }
+        return .Print(success(name, Data { summary: "Blood toolchains", commands: discovery(entries) }))
+    }
+    if name == "blood list" || name == "blood current" {
+        if args.is_empty() { return .Blood(BloodRequest { name: name.clone() }) }
+    } else if name != "blood" {
+        let offline = name == "blood install" && args.len() == 2 && args.contains("--offline")
+        if args.len() == 1 || offline {
+            let version = if offline && args[0] == "--offline" { args[1] } else { args[0] }
+            if vamp_distribution.valid_version(version) {
+                return .Blood(BloodRequest { name: name.clone(), version: version.clone(), offline })
+            }
+        }
+        return .Print(usage_error(name, code: "VAMP_BLOOD_VERSION", message: "Supply one exact X.Y.Z version.", next: "vamp help $name"))
+    }
+    .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Unexpected arguments for vamp $name.", next: "vamp help $name"))
+}
+
+// Blood's management verbs operate on the launcher's store. Keep implicit
+// downloads off and forward only the selection this particular probe needs.
+priv fn blood_command(root: str, args: Vec<str>, selection: str) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = tool_command(root, "blood", args.clone(), "")
+    let env = cmd.env ?? []
+    if !selection.is_empty() { env.push("BLOOD_TOOLCHAIN=$selection") }
+    if std.sys.Env.var("BLOOD_OFFLINE") == .Some("1") { env.push("BLOOD_OFFLINE=1") }
+    cmd.env = .Some(env)
+    cmd
+}
+
+priv fn blood_issue(message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_BLOOD", message: message.clone() }
+}
+
+priv fn blood_missing(version: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_BLOOD_MISSING", message: "Blood $version is not installed.",
+        hint: .Some("Run vamp blood install $version with network access.") }
+}
+
+@derive(std.Json)
+priv struct BloodToolOutput { ok: bool, output: str }
+
+priv fn blood_inventory(root: str) -> BloodSelection needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let child = ToolRunner.run(blood_command(root, ["--json", "toolchain", "list"], ""))?
+    let invalid = blood_issue("Could not read the installed compilers. Check blood toolchain list.")
+    let report = std.json.decode<BloodToolOutput>(child.stdout) ?? fail invalid
+    if child.status != 0 || !report.ok { fail invalid }
+    let state = BloodSelection {}
+    if report.output.trim() == "no toolchains installed" { return state }
+    // Both 0.0.24 and 0.0.28 wrap the same text table in the JSON output.
+    for raw in report.output.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let value = line.strip_prefix("* ") ?? line
+        let version = value.strip_suffix(" (default)") ?? value
+        if !vamp_distribution.valid_version(version) || state.installed.contains(version) { fail invalid }
+        state.installed.push(version.clone())
+        if value != line {
+            if !state.launcher.is_empty() { fail invalid }
+            state.launcher = version.clone()
+        }
+        if value != version {
+            if !state.default_version.is_empty() { fail invalid }
+            state.default_version = version.clone()
+        }
+    }
+    if state.installed.is_empty() { fail invalid }
+    state
+}
+
+priv fn blood_version(root: str, selection: str) -> str needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let child = ToolRunner.run(blood_command(root, ["--json", "--version"], selection))?
+    let invalid = blood_issue("Could not verify the selected Blood compiler. Check blood --version.")
+    let report = std.json.decode<Version>(child.stdout) ?? fail invalid
+    if child.status != 0 || !vamp_distribution.valid_version(report.version) ||
+        (!selection.is_empty() && selection != "local" && report.version != selection) { fail invalid }
+    report.version
+}
+
+priv fn blood_list(state: BloodSelection) -> Reply {
+    let rows: Vec<str> = []
+    for version in state.installed {
+        let row = version.clone()
+        if version == state.default_version { row.push(" (default)") }
+        if version == state.launcher { row.push(" (PATH)") }
+        rows.push(row)
+    }
+    let summary = if rows.is_empty() { "No Blood toolchains installed." } else { std.text.join(rows, "\n") }
+    success("blood list", Data { summary, count: .Some(rows.len()), toolchain: .Some(state.clone()) })
+}
+
+priv fn blood_current(root: str, shell: str, move state: BloodSelection) -> Reply
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let selection = shell.clone()
+    let detail = ""
+    if !shell.is_empty() {
+        state.source = "BLOOD_TOOLCHAIN"
+        if shell == "local" { state.source.push("=local") }
+        if !state.pin.is_empty() && shell != state.pin { detail = "\nOverrides ${state.manifest} (${state.pin})" }
+    } else if !state.pin.is_empty() {
+        state.source = state.manifest.clone()
+        selection = state.pin.clone()
+        if !state.installed.contains(selection) && state.launcher != selection { fail blood_missing(selection) }
+        // --version alone skips project discovery. Ask the launcher to resolve
+        // the actual pin without compiling the project or downloading anything.
+        let probe = ToolRunner.run(blood_command(root, ["--json", "check", "--help"], ""))?
+        if probe.status != 0 {
+            fail Diagnostic { code: "VAMP_BLOOD_PIN", message: "Blood refused the project pin $selection.",
+                path: .Some(state.manifest.clone()), hint: .Some("If you trust this project, run vamp blood use $selection and apply its output.") }
+        }
+    } else {
+        state.source = "PATH"
+        if !state.launcher.is_empty() && state.launcher == state.default_version { state.source.push(" (default)") }
+    }
+    state.version = blood_version(root, selection)?
+    success("blood current", Data { summary: "Blood ${state.version}  ${state.source}$detail", toolchain: .Some(state) })
+}
+
+priv fn blood_conflict(message: str) -> Reply {
+    Reply { status: .Conflict, body: Envelope { ok: false, command: "", errors: [
+        Diagnostic { code: "VAMP_BLOOD_CONFLICT", message: message.clone() },
+    ] } }
+}
+
+priv fn install_blood(root: str, request: BloodRequest, move state: BloodSelection) -> Reply
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let version = request.version
+    let present = state.installed.contains(version)
+    if !present {
+        if request.offline || std.sys.Env.var("BLOOD_OFFLINE") == .Some("1") { fail blood_missing(version) }
+        let cmd = blood_command(root, ["--json", "toolchain", "install", version.clone()], "")
+        cmd.timeout_ns = 600_000_000_000
+        let result = ToolRunner.run(cmd)?
+        let invalid = blood_issue("Blood could not install $version. Check blood toolchain install $version.")
+        if result.status != 0 || !(std.json.decode<BloodToolOutput>(result.stdout) ?? fail invalid).ok { fail invalid }
+        state = blood_inventory(root)?
+        if !state.installed.contains(version) { fail invalid }
+    }
+    state.version = blood_version(root, version)?
+    let verb = if present { "Already installed" } else { "Installed" }
+    success(request.name, Data { summary: "$verb Blood $version", toolchain: .Some(state) })
+}
+
+priv fn default_blood(root: str, version: str, move state: BloodSelection) -> Reply
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    if !state.installed.contains(version) { fail blood_missing(version) }
+    let verified = blood_version(root, version)?
+    if state.default_version != verified {
+        let cmd = blood_command(root, ["--json", "toolchain", "default", verified.clone()], "")
+        let child = ToolRunner.run(cmd)?
+        let issue = blood_issue("Blood could not confirm the new default. Check blood toolchain list.")
+        if child.status != 0 || !(std.json.decode<BloodToolOutput>(child.stdout) ?? fail issue).ok { fail issue }
+        state = blood_inventory(root)?
+        if state.default_version != verified { fail issue }
+    }
+    state.version = verified.clone()
+    let summary = "Blood default  $verified\nUse ~/.blood/bin/blood for this default. An explicit compiler on PATH may differ."
+    success("blood default", Data { summary, toolchain: .Some(state) })
+}
+
+priv fn remove_blood(root: str, version: str, shell: str, move state: BloodSelection) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if version == state.default_version || version == state.launcher || version == shell || version == state.pin ||
+        version == blood_version(root, "local")? {
+        return blood_conflict("Blood $version is in use by PATH, the default, this shell or this project.")
+    }
+    let invalid = blood_issue("Expected a direct compiler directory in ~/.blood/toolchains.")
+    let home = std.sys.Env.var("HOME") ?? fail invalid
+    if !std.path.is_abs(home) { fail invalid }
+    let base = std.path.join(std.sys.Fs.resolve(home)?, ".blood")
+    let path = "$base/toolchains/v$version"
+    if std.sys.Fs.resolve(path)? != path || std.sys.Fs.lstat(path)?.kind != .Dir ||
+        std.sys.Fs.lstat("$path/blood")?.kind != .File { fail invalid }
+    // Retire one directory by rename. Do not recursively delete an installation
+    // or anything the user may have added to it.
+    let (pid, nonce) = std.sys.Fs.temp_seed("blood")
+    let backup = "$base/removed-$pid-$nonce"
+    std.sys.Fs.create_dir_mode(backup, 448)?
+    state.backup = "$backup/v$version"
+    std.sys.Fs.rename(path, state.backup)?
+    state.version = version.clone()
+    state.installed.retain { item => item != version }
+    success("blood remove", Data { summary: "Removed Blood $version. Backup at ${state.backup}", toolchain: .Some(state) })
+}
+
+priv fn manage_blood(root: str, request: BloodRequest) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let name = request.name
+    let version = request.version
+    let state = blood_inventory(root)?
+    if name == "blood list" { return blood_list(state) }
+    if name == "blood install" { return install_blood(root, request, move state)? }
+    if name == "blood default" { return default_blood(root, version, move state)? }
+    let shell = std.sys.Env.var("BLOOD_TOOLCHAIN") ?? ""
+    if !shell.is_empty() && shell != "local" && !vamp_distribution.valid_version(shell) {
+        fail blood_issue("Set BLOOD_TOOLCHAIN to an exact X.Y.Z version or local, or unset it.")
+    }
+    if name != "blood pin" && blood_project_pin(root)? is .Some(pin) {
+        state.pin = pin.version.clone()
+        state.manifest = pin.path.clone()
+    }
+    if name == "blood current" { return blood_current(root, shell, move state)? }
+    if !state.installed.contains(version) { fail blood_missing(version) }
+    if name == "blood remove" { return remove_blood(root, version, shell, move state)? }
+    if name == "blood pin" && !shell.is_empty() && shell != version {
+        return blood_conflict("Unset BLOOD_TOOLCHAIN before pinning a different compiler.")
+    }
+    if name == "blood use" && !state.pin.is_empty() && state.pin != version {
+        return blood_conflict("The project pins Blood ${state.pin}. Review ${state.manifest} before switching.")
+    }
+    state.version = blood_version(root, version)?
+    if name == "blood pin" {
+        let pinned = pin_blood(root, version)
+        if pinned.body.ok {
+            state.pin = version.clone()
+            state.manifest = pinned.body.data.files[0].clone()
+            pinned.body.data.toolchain = .Some(state)
+        }
+        return pinned
+    }
+    success(name, Data { summary: "export BLOOD_TOOLCHAIN=$version", toolchain: .Some(state) })
+}
+
+priv fn execute_blood(request: BloodRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    let result = try { manage_blood(std.sys.Fs.resolve(".")?, request)? } catch {
+        std.sys.IoError { path, .. } => failure(request.name, Diagnostic { code: "VAMP_BLOOD_IO",
+            message: "Cannot access the compiler store or project.", path: .Some(path) }),
+        issue => failure(request.name, issue),
+    }
+    result.body.command = request.name.clone()
+    if !result.body.errors.is_empty() && result.body.errors[0].code == "VAMP_BLOOD_CONFLICT" { result.status = .Conflict }
+    result
+}

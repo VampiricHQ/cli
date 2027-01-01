@@ -8,6 +8,7 @@ priv struct Project {
     name: str
     entry: str
     pin: str
+    plain: bool = false
     example_targets: Option<ExampleTargets> = .None
 }
 

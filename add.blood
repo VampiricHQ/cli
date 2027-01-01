@@ -84,7 +84,9 @@ priv fn installed_extension(item: Extension, manifest: str, lock: str) -> bool f
         for line in manifest.lines() {
             let row = line.trim()
             if (row.strip_suffix(",") ?? row) == expected && manifest.count("\"sql.pg\"") == 1 {
-                if !lock.contains(pinned) { fail plan_problem("package.lock", "Check the official driver with blood pkg why sql.pg") }
+                if lock.count("name: \"sql.pg\"\n") != 1 || !lock.contains(pinned) {
+                    fail plan_problem("package.lock", "Check the official driver with blood pkg why sql.pg")
+                }
                 return true
             }
         }
@@ -118,7 +120,9 @@ priv fn installed_extension(item: Extension, manifest: str, lock: str) -> bool f
             let resolution = if tagged { "ref: \"refs/tags/$tag\"\n      commit: \"$pin\"" }
                 else if item.revision.is_empty() { "ref: \"refs/tags/$pin\"" } else { "commit: \"$pin\"" }
             let entry = "name: $quoted\n      url: \"$url\"\n      version: \"${item.version}\"\n      $resolution"
-            if !lock.contains(entry) { fail plan_problem("package.lock", "Check the pinned $name resolution with blood pkg why $name") }
+            if lock.count("name: $quoted\n") != 1 || !lock.contains(entry) {
+                fail plan_problem("package.lock", "Check the pinned $name resolution with blood pkg why $name")
+            }
             return true
         }
     }
@@ -201,9 +205,12 @@ priv fn stage_add(app: Project, item: Extension, mut work: Prepared)
     let inputs: Vec<ReleaseFile> = []
     upgrade_inputs(app.root, "", mut inputs)?
     copy_upgrade(app, stage, work, inputs)?
-    let result = ToolRunner.run(tool_command(stage, "blood", extension_arguments(item)))?
-    if result.status != 0 {
-        fail plan_problem("package.blood", "Package resolution failed. Check Git access and the grants in vamp docs ${item.name}")
+    // Recreating a missing starter or grant must check the existing locked graph.
+    if work.plan.edits.any({ edit => edit.change.path == "package.blood" }) {
+        let result = ToolRunner.run(tool_command(stage, "blood", extension_arguments(item)))?
+        if result.status != 0 {
+            fail plan_problem("package.blood", "Package resolution failed. Check Git access and the grants in vamp docs ${item.name}")
+        }
     }
     let manifest = manifest_text("$stage/package.blood")?
     let lock = manifest_text("$stage/package.lock")?
@@ -258,7 +265,7 @@ priv fn add_to(app: Project, options: AddOptions, json: bool = false) -> Reply n
 
 priv fn execute_add(options: AddOptions, json: bool) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ToolRunner } {
     let cwd = std.sys.Fs.resolve(".") ?? return plan_reply("add", Plan { errors: [plan_problem(".", "Check app directory")] })
-    try { add_to(locate_project(cwd)?, options, json) } catch {
+    try { add_to(compatible_project(cwd)?, options, json) } catch {
         issue => plan_reply("add", Plan { errors: [issue] }),
     }
 }

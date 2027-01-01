@@ -16,7 +16,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.St
     let cmd = std.sys.command("blood")
     cmd.cwd = std.sys.Fs.resolve("../../framework")?
     cmd.args = ["run", "--frozen", "--slot", "vamp-packer", "vamp_pack.main", "--", options[0].clone(), options[1].clone()]
-    cmd.timeout_ns = 900_000_000_000
+    cmd.timeout_ns = if options[0] == "--out" { 1_500_000_000_000 } else { 900_000_000_000 }
     let result = std.sys.Process.run_status(cmd)?
     std.sys.Stdio.write_out_no_sigpipe(result.stdout)?
     std.sys.Stdio.write_err_bytes_no_sigpipe(result.stderr)?

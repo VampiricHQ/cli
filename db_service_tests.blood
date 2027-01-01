@@ -1,0 +1,63 @@
+namespace vamp
+
+test "managed database commands discoverable and scoped to development" {
+    for verb in ["start", "stop", "health", "logs"] {
+        let plan = dispatch(["db", verb.clone(), "--json"])
+        assert plan.json && plan.action is .DbService(name) && name == "db $verb"
+        let help = immediate(["help", "db", verb.clone()])
+        assert help.body.ok && help.body.data.commands[0].mutating == (verb == "start" || verb == "stop")
+        for flag in ["--environment", "--database", "--port"] {
+            assert exit_code(immediate(["db", verb.clone(), flag.clone(), "42"]).status) == 2
+        }
+    }
+}
+
+test "database readiness extracts only the loopback port and discards Studio session material" {
+    let port = db_notice_port("Hemocortex  hc://127.0.0.1:4949\nStudio      http://127.0.0.1:1234/#private\n")?
+    let state = DbServiceState { port, pid: 42, file: "/project/local.hcx" }
+    let result = db_ready_reply("db start", state)
+    assert result.body.data.address == "hc://127.0.0.1:4949" && result.body.data.database_path == state.file
+    assert !render(result).contains("private") && !std.json.encode(result.body).contains("1234")
+    for invalid in ["", "Hemocortex  hc://127.0.0.1:1", "Hemocortex  hc://localhost:7\n",
+                     "Hemocortex  hc://127.0.0.1:0\n", "Hemocortex  hc://127.0.0.1:65536\n",
+                     "Hemocortex  hc://127.0.0.1:4949/#private\n", "Studio  http://127.0.0.1:1234/#private\n"] {
+        assert (try db_notice_port(invalid)) is .Err(Diagnostic { code: "VAMP_DB_SERVICE", .. })
+    }
+}
+
+test "managed service refuses external servers and follows the example development file" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        std.sys.Fs.make_dir_all("/project/.vamp")?
+        std.sys.write_text("/project/$EXAMPLE_RECEIPT", "{}")?
+        std.sys.write_text("/project/$EXAMPLE_MARKER", "namespace demo\n// vamp:database hemocortex\n")?
+        let targets = ExampleTargets { development: "tmp/stories.hcx", testing: "tmp/test.hcx" }
+        std.sys.write_text("/project/$EXAMPLE_DATABASE", std.json.encode(targets))?
+        assert service_target("/project")? == "/project/tmp/stories.hcx"
+        targets.development = "hc://127.0.0.1:4949"
+        std.sys.write_text("/project/$EXAMPLE_DATABASE", std.json.encode(targets))?
+        let refused: Option<str> = try service_target("/project")
+        assert refused is .None
+    }
+}
+
+test "database logs bound history and never display unexpected fields, arbitrary text or symlinks" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.create_dir("/run")?
+        assert database_logs("/run")?.body.data.count == .Some(0)
+        for _ in 0..32 { record_db_event("/run", "started", 1234) }
+        record_db_event("/run", "stopped", 1234)
+        let log = database_logs("/run")?
+        assert log.body.data.count == .Some(32) && log.body.data.summary.count("started") == 31
+        assert log.body.data.summary.ends_with("stopped  hc://127.0.0.1:1234")
+        let path = "/run/events.json"
+        std.sys.write_text(path, r#"[{"at":123,"event":"private","port":1}]"#)?
+        assert (try database_logs("/run")) is .Err(Diagnostic { code: "VAMP_DB_LOG", .. })
+        std.sys.Fs.remove(path)?
+        std.sys.write_text("/other", "[]")?
+        std.sys.Fs.symlink("/other", path)?
+        record_db_event("/run", "startup failed", 0)
+        assert std.sys.Fs.read_text("/other")? == "[]"
+        assert (try database_logs("/run")) is .Err(_)
+    }
+}

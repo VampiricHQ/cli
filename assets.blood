@@ -128,7 +128,7 @@ priv fn update_assets(root: str, clean: bool, client: [u8] = []) -> vamp_web.Ass
 priv fn execute_assets(request: AssetRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
     let name = request.name
     try {
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let app = compatible_project(std.sys.Fs.resolve(".")?)?
         if request.wasm || (name == "assets build" && starter_wasm(app.root)?) {
             let client = compile_client(app)?
             return execute_assets_at(name, app.root, client.view_of())

@@ -1,0 +1,218 @@
+namespace vamp
+
+priv const DB_SERVICE: str = "tmp/vamp-db"
+
+priv fn db_service_commands() -> Vec<Command> {
+    let commands: Vec<Command> = []
+    for (verb, description) in [
+        ("start", "Start the project's development Hemocortex database on loopback and print its hc:// address."),
+        ("health", "Check the running project's Hemocortex listener and show its address and data file."),
+        ("logs", "Show the latest 32 Hemocortex lifecycle events without Studio links or application data."),
+        ("stop", "Stop the project's managed Hemocortex listener and keep the development database."),
+    ] {
+        commands.push(Command { handler: .DbService, info: CommandInfo {
+            path: "db $verb", usage: "vamp db $verb", description: description.clone(),
+            mutating: verb == "start" || verb == "stop", examples: ["vamp db $verb", "vamp db $verb --json"],
+        } })
+    }
+    commands
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct DbServiceState { port: u16, pid: u32, file: str }
+
+priv fn db_address(port: u16) -> str { "hc://127.0.0.1:$port" }
+
+priv fn service_issue() -> Diagnostic {
+    Diagnostic { code: "VAMP_DB_SERVICE", message: "Cannot verify the project's Hemocortex listener.",
+        hint: .Some("Run vamp db stop, then vamp db start. Check that no other process owns the database.") }
+}
+
+priv fn service_target(root: str) -> str needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let target = studio_target(root, .None)?
+    if target.starts_with("hc://") {
+        fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "This project already specifies a server. Use vamp db studio to attach to it." }
+    }
+    target
+}
+
+// The private Studio link can share a read with the public database address.
+// Only the validated first line is ever used or persisted.
+priv fn db_notice_port(notice: str) -> u16 fails { Diagnostic } {
+    let line = notice.split_once("\n") ?? fail service_issue()
+    let address = line.before.strip_prefix("Hemocortex") ?? fail service_issue()
+    let number = address.trim().strip_prefix("hc://127.0.0.1:") ?? fail service_issue()
+    let port = std.num.parse_u16(number) ?? fail service_issue()
+    if port == 0 || db_address(port) != address.trim() { fail service_issue() }
+    port
+}
+
+priv fn service_ready(mut child: std.sys.IoChild) -> u16 fails { Diagnostic } {
+    let output = std.bytes.Bytes.new()
+    let started = std.perf.now_ns()
+    while output.len() < 4096 {
+        let elapsed = std.perf.now_ns() - started
+        if elapsed >= 15_000_000_000 { break }
+        let count = child.read_stdout_within(mut output, 15_000_000_000 - elapsed) ?? fail service_issue()
+        if count == 0 { break }
+        let notice = output.to_str() ?? fail service_issue()
+        if notice.contains("\n") { return db_notice_port(notice)? }
+    }
+    fail service_issue()
+}
+
+priv fn service_owned(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let guard = std.sys.Fs.try_lock_path("$dir/owner")? ?? return true
+    guard.release()
+    false
+}
+
+priv fn active_db_service(root: str) -> Option<DbServiceState>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, Diagnostic } {
+    let dir = "$root/$DB_SERVICE"
+    if !inspect_path(root, DB_SERVICE, true)? || !service_owned(dir)? { return .None }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("$dir/ready.json", 8192) ?? fail service_issue()
+    let state = std.json.decode<DbServiceState>(data.to_str() ?? fail service_issue()) ?? fail service_issue()
+    if state.port == 0 || state.pid == 0 || state.file != service_target(root)? { fail service_issue() }
+    let owner = hc_client.identity(state.port) ?? fail service_issue()
+    if owner.pid != state.pid { fail service_issue() }
+    .Some(state)
+}
+
+// The detached supervisor holds the owner lock and only signals its own
+// child. No PID from a project file ever becomes the target of a signal.
+priv fn supervise_database(root: str, dir: str) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Diagnostic, std.sys.IoError } {
+    let guard = std.sys.Fs.try_lock_path("$dir/owner")? ?? fail service_issue()
+    defer guard.release()
+    let phase = "startup failed"
+    let bound = 0u16
+    errdefer record_db_event(dir, phase, bound)
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close()?
+    let file = service_target(root)?
+    let cmd = tool_command(root, studio_program()?, ["--database", file.clone(), "--no-open"])
+    cmd.timeout_ns = 0
+    let child = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true)?
+    defer child.abort()
+    let port = service_ready(mut child)?
+    let owner = hc_client.identity(port) ?? fail service_issue()
+    if owner.pid != child.pid() { fail service_issue() }
+    let state = DbServiceState { port, pid: owner.pid, file }
+    let path = "$dir/ready.json"
+    std.sys.Fs.write_atomic(path, std.json.encode(state))?
+    defer { let _ = try std.sys.Fs.remove(path) }
+    bound = port
+    phase = "listener exited"
+    record_db_event(dir, "started", port)
+    loop {
+        if child.try_wait()? is .Some(_) { fail service_issue() }
+        if std.sys.Signals.wait(signals, .Some(100_000_000))? is .Some(_) || !std.sys.Fs.exists(path)? {
+            phase = "shutdown failed"
+            if drain(mut child, .Term, 5_000)? != .Code(0) { fail service_issue() }
+            record_db_event(dir, "stopped", port)
+            return success("db stop", Data {})
+        }
+    }
+}
+
+priv fn db_ready_reply(name: str, state: DbServiceState) -> Reply {
+    let address = db_address(state.port)
+    success(name, Data { address: address.clone(), database_path: state.file.clone(), environment: "development",
+        summary: "Hemocortex  $address\nDevelopment  ${state.file}\nKeep this unauthenticated port on loopback. Run vamp db stop when finished." })
+}
+
+priv fn wait_for_service(root: str, dir: str, mut child: std.sys.IoChild) -> DbServiceState
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Diagnostic, std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    loop {
+        if child.try_wait()? is .Some(_) || std.sys.Clock.now() - started >= 25_000_000_000 { fail service_issue() }
+        if std.sys.Fs.exists("$dir/ready.json")? { break }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    active_db_service(root)? ?? fail service_issue()
+}
+
+priv fn launch_database(root: str, dir: str, detached: bool) -> (std.sys.IoChild, DbServiceState)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Diagnostic, std.sys.IoError } {
+    let _ = service_target(root)?
+    let program = studio_program()?
+    let cmd = tool_command(root, std.sys.Process.self_path()?, ["db", "start"])
+    cmd.env = .Some(["VAMP_DB_SUPERVISOR=1", "VAMP_HC_STUDIO=$program"])
+    cmd.timeout_ns = 0
+    if inspect_path(dir, "ready.json", false)? { std.sys.Fs.remove("$dir/ready.json")? }
+    let child = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: detached)?
+    let state = try { wait_for_service(root, dir, mut child)? } catch {
+        issue => {
+            child.abort()
+            fail issue
+        }
+    }
+    (child, state)
+}
+
+priv fn start_database(root: str, dir: str) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Diagnostic, std.sys.IoError } {
+    let (child, state) = launch_database(root, dir, true)?
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => db_ready_reply("db start", state),
+        .Err(problem) => {
+            let std.sys.IoDetachError { child: worker, error } = move problem
+            worker.abort()
+            fail error
+        }
+    }
+}
+
+priv fn stop_database(dir: str) -> Reply needs { std.sys.Fs, std.sys.Clock } fails { Diagnostic, std.sys.IoError } {
+    if service_owned(dir)? {
+        if inspect_path(dir, "ready.json", false)? { std.sys.Fs.remove("$dir/ready.json")? }
+        let started = std.sys.Clock.now()
+        while service_owned(dir)? {
+            if std.sys.Clock.now() - started >= 7_000_000_000 {
+                fail Diagnostic { code: "VAMP_DB_TIMEOUT", message: "Hemocortex has not finished stopping. Retry vamp db stop." }
+            }
+            std.sys.Clock.sleep(std.time.millis(25))
+        }
+    }
+    success("db stop", Data { summary: "Hemocortex stopped. Development data preserved." })
+}
+
+priv fn prepare_service_directory(root: str) needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    for path in ["tmp", DB_SERVICE] {
+        if !inspect_path(root, path, true)? { std.sys.Fs.create_dir_mode("$root/$path", 448)? }
+    }
+}
+
+priv fn run_db_service(name: str) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let cwd = std.sys.Fs.resolve(".")?
+        let root = find_root(cwd, "package.blood")? ?? cwd
+        let dir = "$root/$DB_SERVICE"
+        if name == "db start" {
+            prepare_service_directory(root)?
+            if std.sys.Env.var("VAMP_DB_SUPERVISOR") == .Some("1") { return supervise_database(root, dir)? }
+        }
+        let present = inspect_path(root, DB_SERVICE, true)?
+        if name == "db logs" { return database_logs(dir)? }
+        if present {
+            let guard = std.sys.Fs.try_lock_path("$dir/command")? ?? fail Diagnostic {
+                code: "VAMP_DB_BUSY", message: "Another database command is in progress. Retry shortly." }
+            defer guard.release()
+            if name == "db stop" { return stop_database(dir)? }
+            if active_db_service(root)? is .Some(state) { return db_ready_reply(name, state) }
+            if name == "db start" { return start_database(root, dir)? }
+        }
+        if name == "db stop" { return success(name, Data { summary: "Hemocortex is already stopped." }) }
+        failure(name, Diagnostic { code: "VAMP_DB_STOPPED", message: "No managed Hemocortex listener. Run vamp db start." })
+    } catch {
+        std.sys.IoError { path, .. } => failure(name, Diagnostic { code: "VAMP_DB_IO", message: "Cannot manage the local database at $path." }),
+        diagnostic => failure(name, diagnostic),
+    }
+}

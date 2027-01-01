@@ -11,7 +11,7 @@ priv fn local_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("/source/web")?
     std.sys.Fs.make_dir_all("/source/server")?
     for folder in ["web", "server"] {
-        std.sys.write_text("/source/$folder/package.blood", "Package {\n    name: \"vamp_$folder\"\n}")?
+        std.sys.write_text("/source/$folder/package.blood", "Package {\n    name: \"vamp_$folder\"\n    version: \"${vamp_web.version()}\"\n}")?
         std.sys.write_text("/source/$folder/lib.blood", "namespace vamp_$folder\n")?
         std.sys.write_text("/source/$folder/lib_tests.blood", "private compiler tests")?
         std.sys.write_text("/source/$folder/.env", "secret")?
@@ -38,6 +38,24 @@ test "new previews a portable project and skill without reading unrelated depend
         let failed = create_app("/work", request)
         assert !failed.body.ok && failed.body.errors[0].code == "MISSING"
         assert std.sys.Fs.list("/work")?.is_empty()
+    }
+}
+
+test "new requires the matching Web and Server source pair before preview, staging or compilation" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.MemFs, std.sys.Env.Test, ToolRunner.NoCompiler } {
+        for member in ["web", "server"] {
+            local_fixture()?
+            let path = "/source/$member/package.blood"
+            let original = std.sys.Fs.read_text(path)?
+            std.sys.write_text(path, original.replace(vamp_web.version(), "99.0.0"))?
+            for dry_run in [true, false] {
+                let reply = create_app("/work", .{ app: "journal", local: "/source/web", dry_run })
+                assert !reply.body.ok && reply.body.errors[0].path == .Some("--local")
+                assert reply.body.errors[0].message.contains("vamp_$member")
+                assert std.sys.Fs.list("/work")?.is_empty()
+            }
+        }
     }
 }
 

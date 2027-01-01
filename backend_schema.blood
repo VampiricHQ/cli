@@ -1,0 +1,64 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct BackendSchemaOptions {
+    @cli.Command(default: "hemocortex.json")
+    file: str
+}
+
+priv fn backend_schema_commands() -> Vec<Command> {
+    let entries: Vec<Command> = []
+    entries.push(schema_push_command())
+    entries.push(schema_pull_command())
+    for (verb, description) in [
+        ("check", "Validate a Hemocortex schema before reviewing additions in Studio or Cloud."),
+        ("types", "Print TypeScript definitions from a Hemocortex schema, including hidden columns."),
+    ] {
+        let path = "db schema $verb"
+        entries.push(Command { handler: .BackendSchema, info: CommandInfo {
+            path, usage: "vamp $path [--file PATH]", description: description.clone(),
+            arguments: ["[--file PATH]"], examples: ["vamp $path --file hemocortex.json"],
+        } })
+    }
+    entries
+}
+
+priv fn backend_schema_issue() -> Diagnostic {
+    Diagnostic { code: "VAMP_BACKEND_SCHEMA", message: "Expected a regular UTF-8 Hemocortex schema v1 file up to 40 KiB.",
+        hint: .Some("Download schema from Studio. Check names, types, duplicate definitions and table limits.") }
+}
+
+priv fn backend_ts(kind: str) -> str {
+    if kind == "text" { "string" } else { kind.clone() }
+}
+
+priv fn backend_schema_result(name: str, raw: str) -> str fails { Diagnostic } {
+    let file = hc_schema.parse(raw) ?? fail backend_schema_issue()
+    if name == "db schema check" {
+        return "Valid Hemocortex schema with ${file.tables.len()} tables. Review the file under Schema in the destination Studio project."
+    }
+    let result = "export type Database = {\n"
+    for table in file.tables {
+        result.push("  ${table.name}: { title: string, body: ${backend_ts(table.kind)}")
+        if !table.columns.is_empty() {
+            result.push(", fields?: {")
+            for field in table.columns {
+                result.push(" ${field.name}?: ${backend_ts(field.kind)} | null,")
+            }
+            result.push(" }")
+        }
+        result.push(" }\n")
+    }
+    result.push("}")
+    result
+}
+
+priv fn run_backend_schema(name: str, options: BackendSchemaOptions) -> Reply needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(options.file, hc_schema.MAX_BYTES) ?? return failure(name, backend_schema_issue())
+    let raw = bytes.to_str() ?? return failure(name, backend_schema_issue())
+    try {
+        success(name, Data { summary: backend_schema_result(name, raw)? })
+    } catch {
+        issue => failure(name, issue),
+    }
+}

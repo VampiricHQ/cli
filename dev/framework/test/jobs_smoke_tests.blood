@@ -1,0 +1,69 @@
+namespace vamp_test
+
+// Freeze the worker process contract without requiring a second distribution.
+// Only the two work modes should receive the explicitly named app setting.
+priv const JOBS_PROBE: str = r#"namespace worker
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let words = std.os.args()
+    if words.len() != 5 || words[0] != "jobs" || words[4] != "0" { return 2 }
+    let working = words[1] == "once" || words[1] == "work"
+    if (std.sys.Env.var("VAMP_APP_LABEL") == .Some("sample-value")) != working ||
+       std.sys.Env.var("VAMP_APP_SETTINGS") is .Some || std.sys.Env.var("VAMP_APP_OTHER") is .Some ||
+       std.sys.Env.var("VAMP_SECRET_OTHER") is .Some { return 1 }
+    if words[3] == "broken" {
+        std.sys.Stdio.write_out_no_sigpipe("private-child-output")?
+        return 1
+    }
+    std.sys.Stdio.write_out_no_sigpipe("{\"jobs\":[],\"attempted\":1,\"retried\":0,\"enqueued\":0,\"skipped\":0}\n")?
+    0
+}
+"#
+
+@timeout(ms: 180000)
+test "jobs accepts matching worker versions, isolates settings and keeps failures out of JSON" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("project")?
+        std.sys.Fs.make_dir_all("$root/framework/vamp_web")?
+        std.sys.Fs.make_dir_all("$root/framework/vamp_server")?
+        std.sys.write_text("$root/package.blood", "Package {\n name: \"worker\"\n entry: \"worker.main\"\n toolchain: \"0.0.24\"\n caps: [.Env, .Stdio]\n}")?
+        std.sys.write_text("$root/main.blood", JOBS_PROBE)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 60_000_000_000
+        let env: Vec<str> = ["VAMP_APP_SETTINGS=VAMP_APP_LABEL", "VAMP_APP_LABEL=sample-value",
+            "VAMP_APP_OTHER=private-unlisted", "VAMP_SECRET_OTHER=private-secret"]
+        for key in ["HOME", "PATH", "TMPDIR", "BLOOD_HOME", "XDG_CACHE_HOME", "LD_LIBRARY_PATH"] {
+            if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+        }
+        cmd.env = .Some(env)
+        for (web, server) in [("0.0.18", "0.0.19"), ("0.0.18", "0.0.18"), ("0.0.19", "0.0.19")] {
+            for (name, version) in [("vamp_web", web.clone()), ("vamp_server", server.clone())] {
+                std.sys.write_text("$root/framework/$name/package.blood", "Package {\n name: \"$name\"\n version: \"$version\"\n}")?
+            }
+            for operation in ["once", "work", "list", "broken"] {
+                let verb = if operation == "list" { "list" } else { "work" }
+                let queue = if operation == "broken" { "broken" } else { "mail" }
+                cmd.args = ["jobs", verb, "--queue", queue, "--json"]
+                if operation == "once" || operation == "broken" { cmd.args.push("--once") }
+                let output = std.sys.Process.run_status(cmd)?
+                assert output.stderr.is_empty() && !output.stdout.contains("private-") && !output.stdout.contains("sample-value")
+                let reply = std.json.decode<CliResponse>(output.stdout)?
+                if web != server {
+                    assert output.status == .Code(1) && !reply.ok && reply.errors[0].get("code")? == .Str("VAMP_COMPAT_LIBRARY")
+                    assert !std.sys.Fs.exists("$root/tmp")?
+                    break
+                }
+                if operation == "broken" {
+                    assert output.status == .Code(1) && !reply.ok && reply.errors[0].get("code")? == .Str("VAMP_JOB_REPORT")
+                } else {
+                    std.r#test.assert_eq(output.stdout, output.status, .Code(0))
+                    assert reply.ok && reply.data.get("jobs")?.get("attempted")?.as_u64() == .Some(1)
+                }
+            }
+        }
+    }
+}

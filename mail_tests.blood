@@ -50,3 +50,17 @@ test "mailers and record jobs compose one shared queue regardless of installatio
         }
     }
 }
+
+test "mail preview treats a missing weekly action as usage and keeps non-fictional envelopes private" {
+    let missing = mail_reply(.{ status: 2, stdout: "" })
+    assert exit_code(missing.status) == 2 && missing.body.errors[0].code == "VAMP_MAIL_MISSING"
+    for sender in [true, false] {
+        let safe = "digest@example.invalid"
+        let real = "private@example.com"
+        let letter = vamp_web.mail_envelope(.{ sender: if sender { real.clone() } else { safe.clone() },
+            recipient: if sender { safe.clone() } else { real.clone() }, subject: "private", text: "private", html: "<p>private</p>" })?
+        let reply = mail_reply(.{ status: 0, stdout: std.json.encode(letter) })
+        assert exit_code(reply.status) == 1 && reply.body.errors[0].code == "VAMP_MAIL_REPORT"
+        assert !render(reply).contains("private") && !std.json.encode(reply.body).contains("private")
+    }
+}

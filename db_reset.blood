@@ -1,0 +1,148 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct ResetOptions { environment: str, confirm: Option<str> }
+
+priv fn reset_command() -> Command {
+    Command { handler: .Database, info: CommandInfo {
+        path: "db reset", usage: "vamp db reset --environment test [--confirm ABSOLUTE_PATH]",
+        description: "Preview rebuilding tmp/test.sqlite3 from migrations and seeds. Confirm the exact printed path to apply and retain the previous database.",
+        requires_app: true, mutating: true, arguments: ["--environment test", "[--confirm ABSOLUTE_PATH]"],
+        examples: ["vamp db reset --environment test --json"],
+    } }
+}
+
+priv fn reset_request(options: ResetOptions) -> Action {
+    if options.environment != "test" {
+        return .Print(usage_error("db reset", code: "VAMP_RESET_ENVIRONMENT",
+            message: "Only the disposable SQLite test database can be reset.", next: "vamp db reset --environment test"))
+    }
+    .Database(DatabaseRequest { name: "db reset", options: .{ environment: "test", database: .None },
+        confirm: options.confirm.clone() })
+}
+
+priv fn reset_unsafe() -> Diagnostic {
+    Diagnostic { code: "VAMP_RESET_TARGET", message: "Expected a direct, unaliased SQLite test database at tmp/test.sqlite3." }
+}
+
+priv fn reset_busy() -> Diagnostic {
+    Diagnostic { code: "VAMP_RESET_BUSY", message: "The test database is busy, has journal files or changed. Close all users and retry." }
+}
+
+// Check every component, including dangling links and case aliases. A
+// development symlink could otherwise point into a currently absent target.
+priv fn reset_target(app: Project, path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let provider = Diagnostic { code: "VAMP_DATABASE_PROVIDER", message: "Reset supports the local SQLite test writer only." }
+    if app.example_targets is .Some || path != "${app.root}/tmp/test.sqlite3" { fail provider }
+    if inspect_path(app.root, "config/database.blood", false)? {
+        let source = context_source(app.root, "config/database.blood") ?? fail provider
+        if source.lines().contains("// vamp:database hemocortex") { fail provider }
+    }
+    let exists = inspect_path(app.root, "tmp/test.sqlite3", false) ?? fail reset_unsafe()
+    for name in ["storage/databases/development.sqlite3", "tmp/development.sqlite3", "tmp/.test.sqlite3.lock"] {
+        let _ = inspect_path(app.root, name, false) ?? fail reset_unsafe()
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        if inspect_path(app.root, "tmp/test.sqlite3$suffix", false) ?? true { fail reset_busy() }
+    }
+    if !exists { return .None }
+    let info = std.sys.Fs.lstat(path)?
+    if info.kind != .File || info.nlink != 1 || std.sys.Fs.resolve(path)? != path { fail reset_unsafe() }
+    .Some(info)
+}
+
+priv fn reset_step(app: Project, exe: str, group: vamp_web.DatabaseGroup, path: str, verb: str)
+    -> vamp_web.DatabaseReport needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let problem = Diagnostic { code: "VAMP_RESET_FAILED", message: "The staged db $verb failed. The original database was not replaced." }
+    let child = ToolRunner.run(tool_command(app.root, exe, database_args(verb, path, group))) ?? fail problem
+    let report = database_reply("db $verb", "test", path, child).body.data.database ?? fail problem
+    if !report.exists { fail problem }
+    for entry in report.migrations { if entry.state != "applied" { fail problem } }
+    report
+}
+
+// Only checkpoint the isolated replacement. Never open the original through
+// SQLite, which could recover a journal or create sidecars on a refused reset.
+priv fn checkpoint_reset(path: str) needs { std.sys.Fs, std.sys.Clock } fails { Diagnostic, std.sys.IoError } {
+    let bad = Diagnostic { code: "VAMP_RESET_FAILED", message: "The staged SQLite database could not be verified." }
+    let info = std.sys.Fs.lstat(path) ?? fail bad
+    if info.kind != .File || info.nlink != 1 || info.len < 100 || std.sys.Fs.resolve(path)? != path { fail bad }
+    try {
+        provide { sql.sqlite.Open(path, .{}) } {
+            let _ = sql"SELECT COUNT(*) FROM sqlite_master".scalar<i64>()?
+            if sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?.busy != 0 { fail sql.Error.Busy }
+        }
+    } catch { _ => fail bad }
+    if std.sys.Fs.exists("$path-wal")? && std.sys.Fs.lstat("$path-wal")?.len != 0 { fail bad }
+}
+
+priv fn rebuild_test_database(app: Project, path: str, original: Option<std.sys.Stat>) -> Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let build = build_app(app)?
+    if !build.body.ok {
+        build.body.command = "db reset"
+        return build
+    }
+    let exe = "${app.root}/${build.body.data.binary}"
+    let group = database_group_for(app, exe, "primary")?
+    let work = std.r#test.TempDir.new_in("${app.root}/tmp", "vamp-reset")?
+    let retained = false
+    defer { if retained { let _ = work.keep() } else { work.close_quiet() } }
+    let stage = work.join("staged.sqlite3")?
+    let prepared = reset_step(app, exe, group, stage, "prepare")?
+    let seeded = reset_step(app, exe, group, stage, "seed")?
+    if prepared.migrations != seeded.migrations { fail reset_busy() }
+    checkpoint_reset(stage)?
+    let data = Data { environment: "test", database_path: path.clone(), database: .Some(prepared),
+        summary: "Rebuilt and seeded $path" }
+    if reset_target(app, path)? != original { fail reset_busy() }
+    if original is .Some {
+        // Keep the displaced file under a distinct name, away from all of
+        // the staged database's journal files. Exchange is the commit point.
+        let backup = work.join("previous.sqlite3")?
+        std.sys.Fs.rename(stage, backup)?
+        data.summary.push("\nPrevious database  $backup")
+        data.files = [backup.clone()]
+        std.sys.Fs.exchange(backup, path)?
+        retained = true
+    } else {
+        publish_new(stage, path)?
+    }
+    success("db reset", data)
+}
+
+priv fn reset_database(app: Project, request: DatabaseRequest) -> Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let path = database_target(app, request.options)?
+    let original = reset_target(app, path)?
+    if request.confirm is .None {
+        let quoted = path.replace("'", "'\\''")
+        let next = "vamp db reset --environment test --confirm '$quoted'"
+        let reply = success("db reset", Data { database_path: path.clone(), environment: "test",
+            summary: "Preview  Rebuild and seed $path. Keep the previous database if present.\n$next" })
+        reply.body.next = [next]
+        return reply
+    }
+    if request.confirm != .Some(path.clone()) {
+        return usage_error("db reset", code: "VAMP_RESET_CONFIRM", message: "Confirm the exact test database path from the preview.",
+            next: "vamp db reset --environment test --json")
+    }
+    if !inspect_path(app.root, "tmp", true)? { std.sys.Fs.create_dir_mode("${app.root}/tmp", 448)? }
+    let guard = std.sys.Fs.try_lock_path(path)? ?? fail reset_busy()
+    defer guard.release()
+    if reset_target(app, path)? != original { fail reset_busy() }
+    if original is .Some(info) {
+        let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        // SQLite's pending, reserved and shared locking bytes use fcntl.
+        // A sibling migration sentinel or a whole-file flock alone misses them.
+        std.sys.Fs.lock(fd, .RangeExclusive { start: 1_073_741_824, len: 512 }) ?? fail reset_busy()
+        if std.sys.Fs.stat_fd(fd)? != info { fail reset_busy() }
+        let header = std.bytes.Bytes.new()
+        if std.sys.Fs.read_at(fd, 0, 16, mut header)? != 16 || (header.to_str() ?? "") != "SQLite format 3\0" {
+            fail reset_unsafe()
+        }
+        return rebuild_test_database(app, path, original)?
+    }
+    rebuild_test_database(app, path, original)?
+}

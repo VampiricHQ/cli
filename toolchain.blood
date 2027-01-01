@@ -29,7 +29,7 @@ priv fn child_report(output: std.sys.BytesOutput) -> ChildReport fails { Diagnos
     ChildReport { status, stdout: std.text.from_utf8_lossy(output.stdout) }
 }
 
-priv fn tool_command(cwd: str, program: str, move args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+priv fn tool_command(cwd: str, program: str, move args: Vec<str>, compiler: str = VAMP_BLOOD) -> std.sys.Command needs { std.sys.Env } {
     let cmd = std.sys.command(program)
     cmd.cwd = cwd.clone()
     cmd.args = args
@@ -42,9 +42,10 @@ priv fn tool_command(cwd: str, program: str, move args: Vec<str>) -> std.sys.Com
         cmd.timeout_ns = 600_000_000_000
     }
     let env: Vec<str> = ["BLOOD_TOOLCHAIN_AUTO=0"]
-    // Lock and build helpers also run outside the project directory.
-    if program == "blood" {
-        env.push("BLOOD_TOOLCHAIN=$VAMP_BLOOD")
+    // Web helpers, including staged lock and target probes, use the CLI's
+    // supported compiler even when launched outside the app workspace.
+    if program == "blood" && vamp_distribution.valid_version(compiler) {
+        env.push("BLOOD_TOOLCHAIN=$compiler")
     }
     if program == "blood" && std.sys.Env.var("BLOOD_JOBS") is .Some(value) {
         let n = value.parse_u64() ?? 0
@@ -65,7 +66,7 @@ priv fn tool_command(cwd: str, program: str, move args: Vec<str>) -> std.sys.Com
 priv fn run_blood(app: Project, args: Vec<str>) -> ChildReport needs { ToolRunner, std.sys.Env } fails { Diagnostic } {
     let argv: Vec<str> = ["--json"]
     for arg in args { argv.push(arg.clone()) }
-    ToolRunner.run(tool_command(app.workspace, "blood", move argv))?
+    ToolRunner.run(tool_command(app.workspace, "blood", move argv, app.pin))?
 }
 
 @derive(cli.Command)
@@ -159,7 +160,7 @@ priv fn failure(name: str, move error: Diagnostic) -> Reply {
 }
 
 priv fn doctor(app: Project) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
-    if compatibility_issue(app) is .Some(problem) { return failure("doctor", problem) }
+    if !app.plain && compatibility_issue(app) is .Some(problem) { return failure("doctor", problem) }
     let compiler = try {
         let output = run_blood(app, ["--version"])?
         std.json.decode<Version>(output.stdout)?.version
@@ -176,7 +177,7 @@ priv fn doctor(app: Project) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunne
         failure("doctor", Diagnostic { code: "VAMP_TOOLCHAIN", message: "Install Blood ${app.pin} and Clang on PATH." })
     }
     result.body.data.doctor = .Some(Doctor { root: app.root.clone(), pin: app.pin.clone(), compiler, clang, lockfile })
-    if ok && route_issue(app.root) is .Some(issue) {
+    if ok && !app.plain && route_issue(app.root) is .Some(issue) {
         let broken = failure("doctor", issue)
         broken.body.data.doctor = result.body.data.doctor
         return broken
@@ -374,6 +375,16 @@ priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = fal
 priv fn build_project(app: Project, options: ReportOptions, frozen: bool = false, release: bool = false,
                       target: Option<str> = .None, database: Option<str> = .None, feed: Option<str> = .None) -> Reply
     needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if app.plain {
+        if release || target is .Some || database is .Some || feed is .Some {
+            fail blood_issue("Web packaging options require a Web project. Use vamp build for a Blood executable.")
+        }
+        if app.entry.is_empty() {
+            fail Diagnostic { code: "VAMP_BLOOD_LIBRARY", message: "This Blood package has no executable entry.",
+                hint: .Some("Use vamp check or vamp test for a library, or declare an entry in package.blood.") }
+        }
+        return build_app(app, options, frozen)?
+    }
     if mixed_mode(app.root)? is .Some(mode) {
         if target is .Some || database is .Some || feed is .Some {
             fail site_error(MIXED_CONFIG, "Mixed builds use the local host and development database.")
@@ -428,7 +439,7 @@ priv fn check_project(app: Project, tool: ToolRequest, options: ReportOptions) -
     let result = adapt_report(app, "check", child, options)
     result.body.data.impact = impact
     if !result.body.ok { return result }
-    check_app_bindings(app.root, mut result)?
+    if !app.plain { check_app_bindings(app.root, mut result)? }
     if tool.lint {
         let lint = adapt_report(app, "lint", run_blood(app, ["lint", app.member.clone()])?, options)
         if !lint.body.ok {
@@ -445,7 +456,10 @@ priv fn check_project(app: Project, tool: ToolRequest, options: ReportOptions) -
 
 priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, ToolRunner } {
     try {
-        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let app = tool_project(std.sys.Fs.resolve(".")?)?
+        if app.plain && (tool.name == "targets" || tool.target is .Some || tool.options.route is .Some) {
+            fail blood_issue("Target probes and route selection require a Web app. Use vamp doctor or vamp test.")
+        }
         if tool.name == "targets" || (tool.name == "doctor" && tool.target is .Some) {
             return target_doctor(app, tool.target, tool.browser)?
         }

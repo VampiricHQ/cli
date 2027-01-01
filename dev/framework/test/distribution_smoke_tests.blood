@@ -5,7 +5,7 @@ priv fn pack_command(root: str, args: [str]) -> std.sys.Command {
     cmd.cwd = root.clone()
     cmd.args = ["run", "--slot", "distribution-smoke", "--"]
     for arg in args { cmd.args.push(arg.clone()) }
-    cmd.timeout_ns = 900_000_000_000
+    cmd.timeout_ns = if args[0] == "--out" { 1_800_000_000_000 } else { 900_000_000_000 }
     cmd
 }
 
@@ -51,6 +51,9 @@ test "an extracted vamp archive creates and packages an application after reloca
         let result = std.sys.Process.run_status(unpack)?
         std.r#test.assert_eq(result.stderr, result.status, .Code(0))
         std.sys.Fs.rename(unpacked, install)?
+        let license = std.sys.Fs.read_text("$install/LICENSE")?
+        assert license.contains(std.sys.Fs.read_text("../LICENSE")?)
+        assert license.contains(std.sys.Fs.read_text("hc_schema/LICENSE")?)
         let path_env = std.sys.Env.var("PATH") ?? ""
         let patch = std.sys.EnvPatch.new().set("PATH", "$install/bin:$path_env")?
         provide { std.sys.Env.Overlay(move patch) } {

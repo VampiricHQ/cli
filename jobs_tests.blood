@@ -29,3 +29,65 @@ test "job commands render a compact bounded report and reject malformed applicat
     let retry = job_reply("jobs retry", .{ status: 1, stdout: "\"not_parked\"" })
     assert !retry.body.ok && retry.body.errors[0].code == "VAMP_JOB_NOT_PARKED"
 }
+
+test "continuous job workers outlive the ordinary tool deadline while one-shot commands remain bounded" {
+    provide { std.sys.Env.Test } {
+        let commands: Vec<Vec<str>> = [
+            ["jobs", "work"], ["jobs", "work", "--once"], ["jobs", "tick"], ["jobs", "list"], ["jobs", "retry", "7"]
+        ]
+        for words in commands {
+            let .Jobs(request) = dispatch(words).action else { fail std.NotFound {} }
+            let cmd = jobs_command(context_app(), request, "tmp/bin/app", "/app/tmp/test.sqlite3")?
+            assert (cmd.timeout_ns == 0) == (request.operation == "work")
+        }
+    }
+}
+
+priv layer ToolRunner.PriorWorker: ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let bad = Diagnostic { code: "BAD_WORKER", message: "Unexpected worker or build invocation." }
+        let env = cmd.env ?? []
+        if cmd.program == "blood" {
+            if cmd.args.len() != 5 || cmd.args[1] != "build" || cmd.args[2] != "blog.main" ||
+                std.json.encode(env).contains("VAMP_APP_") { fail bad }
+            std.sys.write_text(cmd.args[4], "worker") ?? fail bad
+            return ChildReport { status: 0, stdout: r#"{"ok":true}"# }
+        }
+        if cmd.program != "/project/tmp/bin/blog" || cmd.args != ["jobs", "once", "/project/tmp/test.sqlite3", "mail", "0"] ||
+            !env.contains("VAMP_APP_LABEL=sample") || env.contains("VAMP_APP_OTHER=unlisted") { fail bad }
+        ChildReport { status: 0, stdout: r#"{"jobs":[],"attempted":1,"retried":0,"enqueued":0,"skipped":0}"# }
+    }
+}
+
+test "jobs work accepts the paired 0.0.18 worker API with settings and rejects mixed, missing or unsupported libraries" {
+    for (web, server) in [("0.0.18", "0.0.18"), ("0.0.19", "0.0.19"), ("0.0.18", "0.0.19"), ("0.0.19", "0.0.18"),
+                          ("0.0.18", ""), ("", "0.0.18"), ("0.0.17", "0.0.17")] {
+        provide { std.sys.MemFs, EngineProject, std.sys.Env.Test, std.sys.Process.Test, std.sys.Signals.Test, ToolRunner.PriorWorker } {
+            component_root()?
+            std.sys.Fs.make_dir_all("/project/.vamp/generators")?
+            std.sys.write_text("/project/.vamp/generators/new.json", std.json.encode(AppReceipt { app: "blog", outputs: [] }))?
+            for (name, version) in [("vamp_web", web.clone()), ("vamp_server", server.clone())] {
+                if version.is_empty() { continue }
+                let directory = "/project/framework/$name"
+                std.sys.Fs.make_dir_all(directory)?
+                std.sys.write_text("$directory/package.blood", "Package {\n name: \"$name\"\n version: \"$version\"\n}")?
+            }
+            std.sys.Env.Test.set("VAMP_APP_SETTINGS", "VAMP_APP_LABEL")
+            std.sys.Env.Test.set("VAMP_APP_LABEL", "sample")
+            std.sys.Env.Test.set("VAMP_APP_OTHER", "unlisted")
+            let .Jobs(work) = dispatch(["jobs", "work", "--once", "--environment", "test", "--queue", "mail", "--json"]).action
+                else { fail std.NotFound {} }
+            let reply = execute_jobs(work)
+            if web == server && (web == "0.0.19" || web == "0.0.18") {
+                assert reply.body.ok && reply.body.data.jobs is .Some(report) && report.attempted == 1
+                assert std.sys.Fs.read_text("/project/tmp/bin/blog")? == "worker"
+                if web == "0.0.18" {
+                    assert (try compatible_project("/project")) is .Err(Diagnostic { code: "VAMP_COMPAT_LIBRARY", .. })
+                }
+            } else {
+                assert exit_code(reply.status) == 1 && reply.body.errors[0].code == "VAMP_COMPAT_LIBRARY"
+                assert reply.body.errors[0].hint is .Some && !std.sys.Fs.exists("/project/tmp")?
+            }
+        }
+    }
+}

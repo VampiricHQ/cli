@@ -1,0 +1,52 @@
+namespace vamp
+
+priv fn check_dev_port(port: u16) needs { std.sys.Net } fails { Diagnostic } {
+    if port == 0 { return }
+    let bad = Diagnostic { code: "VAMP_DEV_PORT", message: "Web cannot bind to 127.0.0.1:$port.",
+        hint: .Some("Choose another Web port with --port or use --port 0.") }
+    let ip = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail bad
+    let fd = std.sys.Net.listen(.V4 { ip, port }, .{}) ?? fail bad
+    std.sys.Net.close(move fd) ?? fail bad
+}
+
+// Serialize discovery and launch with db start/stop, then release the command
+// lock before compiling. Only the caller that started a supervisor owns it.
+priv fn acquire_dev_database(root: str) -> (Option<std.sys.IoChild>, DbServiceState)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll }
+    fails { Diagnostic, std.sys.IoError } {
+    let file = service_target(root)?
+    if !std.sys.Fs.exists(file)? {
+        fail Diagnostic { code: "VAMP_DATABASE_MISSING", message: "Missing development database $file.",
+            hint: .Some("Prepare the Hemocortex database before running vamp dev --with-db.") }
+    }
+    prepare_service_directory(root)?
+    let dir = "$root/$DB_SERVICE"
+    let guard = std.sys.Fs.try_lock_path("$dir/command")? ?? fail Diagnostic {
+        code: "VAMP_DB_BUSY", message: "Another database command is in progress. Retry shortly." }
+    defer guard.release()
+    if active_db_service(root)? is .Some(existing) { return (.None, existing.clone()) }
+    let (child, state) = launch_database(root, dir, false)?
+    (.Some(move child), state)
+}
+
+priv fn dev_with_database(app: Project, request: ServerRequest, json: bool, signals: std.sys.SignalWatcher) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock,
+            std.sys.Net, std.sys.Poll, http.Client } fails { Diagnostic, std.sys.IoError } {
+    if (std.sys.Env.var("VAMP_PROFILE") ?? "development") != "development" {
+        fail Diagnostic { code: "VAMP_DEV_DATABASE", message: "Use --with-db only in the development profile." }
+    }
+    // Require the application's provider opt-in before touching any files.
+    let _ = standalone_database(app, "development.hcx")?
+    check_dev_port(request.options.port)?
+    let (owned, state) = acquire_dev_database(app.root)?
+    let attached = request.clone()
+    attached.options.database = .Some(db_address(state.port))
+    let .Some(child) = move owned else { return supervise(app, attached, json, signals)? }
+    defer child.abort()
+    // Signal the live child handle, never a PID loaded from project state.
+    // Always give the supervisor a chance to flush the journal on an error.
+    errdefer { let _ = drain(mut child, .Term, 8_000) ?? std.sys.Exit.Code(1) }
+    let result = supervise(app, attached, json, signals)?
+    if drain(mut child, .Term, 8_000)? != .Code(0) { fail service_issue() }
+    result
+}

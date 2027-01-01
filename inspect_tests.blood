@@ -47,6 +47,32 @@ test "focused Post answers stay stable as unrelated resources grow" {
     assert !render(typo).contains("Page")
 }
 
+test "routes page past one hundred after filtering without gaps, duplicates or offset overflow" {
+    let index = sample_index()
+    for i in 0..107 {
+        index.routes.push(vamp_web.RouteInfo {
+            method: "GET", pattern: "/pages/$i", name: "other_$i", handler: "pages_show",
+            resource: "Page", origin: "config/routes.blood",
+        })
+    }
+    let first = inspect_reply(InspectRequest { name: "routes", limit: 100 }, index)
+    assert first.body.data.routes.len() == 100 && first.body.data.truncated == .Some(8)
+    assert first.body.next == ["vamp routes --limit 100 --offset 100"]
+    assert render(first).contains(first.body.next[0])
+    let .Inspect(query) = dispatch(["routes", "--limit", "100", "--offset", "100", "--json"]).action else { fail std.NotFound {} }
+    let rest = inspect_reply(query, index)
+    assert rest.body.data.routes == index.routes.slice(100, 108)
+    assert rest.body.data.truncated is .None && rest.body.next.is_empty()
+    let page = InspectRequest { name: "routes", resource: .Some("Page"), offset: 100, limit: 5 }
+    let matches = inspect_reply(page, index)
+    assert matches.body.data.routes == index.routes.slice(101, 106)
+    assert matches.body.next == ["vamp routes --limit 5 --offset 105 --resource Page"]
+    page.offset = 18_446_744_073_709_551_615u64
+    let empty = inspect_reply(page, index)
+    assert empty.body.data.routes.is_empty() && empty.body.data.truncated is .None && empty.body.next.is_empty()
+    assert immediate(["routes", "--offset", "-1"]).status is .Usage
+}
+
 test "context declines invalid combinations before looking for an app" {
     let cases: Vec<Vec<str>> = [
         ["context"], ["context", "Post", "--route", "GET /posts/42"], ["context", "--route", "bad"],
