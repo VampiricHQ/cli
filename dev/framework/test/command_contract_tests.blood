@@ -61,20 +61,15 @@ test "the installed executable documents every command and fails safely without 
             ["routes", "--offset", "-1", "--json"],
             ["cloud", "login", "fixture-payload", "--json"], ["cloud", "whoami", "--token", "fixture-payload", "--json"],
             ["cloud", "link", "--project", "0", "--json"], ["cloud", "logs", "fixture-payload", "--json"],
+            ["cloud", "promote", "fixture-payload", "--json"], ["deploy", "fixture-payload", "--json"],
+            ["cloud", "deploy", "--token", "fixture-payload", "--json"], ["restart", "--apply", "fixture-payload", "--json"],
+            ["cloud", "domains", "add", "fixture-payload", "--json"], ["cloud", "domains", "verify", "--json"],
             ["cloud", "canvas", "review", "--key", "fixture-payload", "--json"],
             ["cloud", "canvas", "publish", "--project", "1", "--origin", "http://127.0.0.1:4181", "--json"],
             ["cloud", "canvas", "publish", "--origin", "http://127.0.0.1:4181", "--project", "1", "--apply", "fixture-payload", "--json"],
             ["deploy", "--dry-run", "--json"], ["--json", "test", "--parallel", "0"],
         ]
         for args in invalid { let _ = machine_call(cli, root, args, 2)? }
-        let rejected: Vec<Vec<str>> = [
-            ["cloud", "promote", "fixture-payload", "--json"], ["deploy", "fixture-payload", "--json"],
-            ["cloud", "deploy", "--token", "fixture-payload", "--json"],
-        ]
-        for args in rejected {
-            let result = machine_call(cli, root, args, 1)?
-            assert result.errors[0].get("code")? == .Str("VAMP_COMING_SOON")
-        }
         let payloads: Vec<Vec<str>> = [
             ["runner", "CountPosts", "fixture-payload", "--help", "--json"],
             ["mail", "preview", "Digest", "weekly", "fixture-payload", "--help", "--json"],

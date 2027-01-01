@@ -182,11 +182,12 @@ test "a log tail deduplicates state changes and preserves the last selected rele
     assert follow.changes[0].state == "running" && follow.changes[1].state == "failed"
     cloud_select_release(mut project, 7)?
     let reply = success(request.name, Data { cloud: .Some(project.clone()) })
-    for state in ["failed", "cancelled", "superseded", "parked", "timeout"] {
+    for state in ["failed", "cancelled", "superseded", "parked", "timeout", "disconnected"] {
         let result = cloud_follow_result(request, reply, follow, state)
         assert !result.body.ok && result.body.data.cloud == .Some(project.clone())
         assert result.body.data.cloud_follow is .Some(info) && info.outcome == state
         if state == "timeout" { assert result.body.errors[0].code == "VAMP_CLOUD_TIMEOUT" }
+        else if state == "disconnected" { assert result.body.errors[0].code == "VAMP_CLOUD_CONNECT" }
         else { assert result.body.errors[0].code == "VAMP_CLOUD_CHECK" }
     }
 }

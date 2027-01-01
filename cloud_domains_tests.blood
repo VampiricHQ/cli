@@ -1,0 +1,75 @@
+namespace vamp
+
+test "domain actions accept a hostname and require production confirmation only for a reviewed addition" {
+    let proof = std.text.repeat("f", 64)
+    for verb in ["add", "verify", "status"] {
+        let args: Vec<str> = ["cloud", "domains", verb.clone(), "--domain", "app.field.test"]
+        assert dispatch(args).action is .Cloud(request) && request.domain == "app.field.test" && request.operation == verb
+        args.push("--apply")
+        args.push(proof.clone())
+        assert immediate(args).status is .Usage
+        args.push("--confirm-production")
+        if verb == "add" {
+            assert dispatch(args).action is .Cloud(write) && write.confirm_production && write.apply == proof
+        } else { assert immediate(args).status is .Usage }
+    }
+    for host in ["field.test", "app.field.test.", "A.field.test", "app.@field.test", "x..field.test", "app.field.local",
+        "https://app.field.test", "app.field.test:443", "app.vampiric.cloud", "127.0.0.1", "a.b.invalid", "a.b.internal"] {
+        let rejected = immediate(["cloud", "domains", "add", "--domain", host.clone()])
+        assert rejected.status is .Usage && !render(rejected).contains(host)
+    }
+}
+
+test "the domain challenge is scoped to the production project and verification requires both DNS and a current certificate" {
+    let link = CloudLink { actor: 11, project: 3, origin: CLI_ORIGIN.clone(), app: "garden", managed: true,
+        environment: "production", lock_sha256: std.text.repeat("a", 64) }
+    let request = CloudRequest { name: "cloud domains status", operation: "status", domain: "app.field.test" }
+    let report = CloudDomain { actor: 11, project: 3, environment: "production", domain: "app.field.test", state: "missing" }
+    assert domain_report(request, link, report)?.body.ok
+    report.state = "pending"
+    report.record = "_vampiric.app.field.test"
+    report.value = std.text.repeat("b", 64)
+    report.expires = 500
+    assert domain_report(request, link, report)?.body.data.summary.contains("TXT _vampiric.app.field.test")
+    request.operation = "verify"
+    request.name = "cloud domains verify"
+    let pending = domain_report(request, link, report)?
+    assert !pending.body.ok && pending.body.data.cloud_domain == .Some(report.clone())
+    report.state = "verified"
+    report.checked = 400
+    assert (try domain_report(request, link, report)) is .Err
+    report.tls = true
+    assert domain_report(request, link, report)?.body.ok
+    report.checked = 500
+    assert (try domain_report(request, link, report)) is .Err
+    report.checked = 400
+    report.project = 2
+    assert (try domain_report(request, link, report)) is .Err
+    report.project = 3
+    report.record = "_vampiric.other.field.test"
+    assert (try domain_report(request, link, report)) is .Err
+    report.record = ""
+    report.value = ""
+    report.checked = 0
+    report.tls = false
+    report.state = "expired"
+    assert !domain_report(request, link, report)?.body.ok
+}
+
+test "domain review refuses a nonproduction link without sending account credentials" {
+    provide { http.Client.Stub(.{}) } {
+        let session = CloudSession { actor: 11, token: std.text.repeat("d", 64), origin: CLI_ORIGIN.clone() }
+        let link = CloudLink { actor: 11, project: 3, origin: CLI_ORIGIN.clone(), app: "garden", managed: true,
+            environment: "staging", lock_sha256: std.text.repeat("a", 64) }
+        let request = CloudRequest { name: "cloud domains add", operation: "add", domain: "app.field.test" }
+        assert (try cloud_domain(request, session, link)) is .Err(Diagnostic { code: "VAMP_CLOUD_MODE", .. })
+        assert http.ClientStubCtrl.request_count() == 0
+        link.environment = "production"
+        let review = CloudDomain { actor: 11, project: 3, environment: "production", domain: "app.field.test",
+            state: "review", approval: std.text.repeat("f", 64) }
+        http.ClientStubCtrl.on_post("/cli/v1/apps/3/domains", 200, std.json.encode(review))
+        let reply = cloud_domain(request, session, link)?
+        assert reply.body.ok && reply.body.data.summary.contains("--confirm-production")
+        assert !std.json.encode(reply.body).contains(session.token) && http.ClientStubCtrl.request_count() == 1
+    }
+}

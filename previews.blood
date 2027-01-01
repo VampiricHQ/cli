@@ -2,33 +2,27 @@ namespace vamp
 
 priv fn preview_commands() -> Vec<Command> {
     let commands = cloud_commands()
+    for command in move target_commands() { commands.push(command) }
     commands.push(canvas_command())
     for command in move canvas_release_commands() { commands.push(command) }
-    for (path, purpose) in [
-        ("cloud", "Explore Vampiric Cloud commands."),
-        ("cloud promote", "Promote a preview to production."),
-        ("cloud domains add", "Connect a domain."),
-    ] {
-        let description = if path == "cloud" { purpose.clone() } else { "Coming soon · $purpose" }
-        commands.push(Command { handler: .Preview, info: CommandInfo {
-            path: path.clone(), usage: "vamp $path", description, examples: ["vamp $path"],
-        } })
-    }
+    commands.push(.{ handler: .Preview, info: .{ path: "cloud", usage: "vamp cloud",
+        description: "Explore Vampiric Cloud commands.", examples: ["vamp cloud"] } })
     commands.push(.{ handler: .Preview, info: .{
-        path: "cloud rollback", usage: "vamp cloud rollback --rehearse --release ID [--apply CODE] [--package NAME]",
-        description: "Review a previous verified edition in the local Cloud editor. No public traffic changes.",
-        arguments: ["--rehearse", "--release ID", "[--apply CODE]", "[--package NAME]"],
-        examples: ["vamp cloud rollback --rehearse --release 1"], requires_app: true, mutating: true,
+        path: "cloud rollback", usage: "vamp cloud rollback [--rehearse] --release ID [--apply CODE] [--wait] [--package NAME]",
+        description: "Review a verified release in the linked environment. Add --rehearse for the local editor. Database state is unchanged.",
+        arguments: ["[--rehearse]", "--release ID", "[--apply CODE [--confirm-production]]", "[--wait [--timeout SECONDS]]", "[--package NAME]"],
+        examples: ["vamp cloud rollback --release 1", "vamp cloud rollback --rehearse --release 1"], requires_app: true, mutating: true,
     } })
     for path in ["deploy", "cloud deploy"] {
         commands.push(Command { handler: .Preview, info: CommandInfo {
-            path: path.clone(), usage: "vamp $path --dry-run --project SLUG [--environment NAME] [--target TARGET] [--package NAME --mode static|server]",
-            description: "Preview a build offline or rehearse a fixed local Cloud edition. Rehearsals never upload your app or serve public traffic.",
+            path: path.clone(), usage: "vamp $path (--edition 1|2 | --retry ID) [--apply CODE] [--wait] or vamp $path --dry-run --project SLUG [OPTIONS]",
+            description: "Review a pinned preview edition, plan offline with --dry-run or rehearse locally. No local source is uploaded.",
             arguments: ["--dry-run --project SLUG [--environment preview|staging|production] [--target linux-x64|linux-arm64]",
                 "--package NAME --mode static --assets DIR",
                 "--package NAME --mode server --port PORT --ready PATH --storage stateless [--assets DIR]",
+                "(--edition 1|2 | --retry ID) [--apply CODE [--confirm-production] [--wait [--timeout SECONDS]]] [--package NAME]",
                 "--rehearse (--edition 1|2 | --retry ID) [--apply CODE] [--package NAME]"],
-            examples: ["vamp $path --dry-run --project garden --json", "vamp $path --rehearse --edition 1"], requires_app: true, mutating: true,
+            examples: ["vamp $path --edition 1", "vamp $path --dry-run --project garden --json", "vamp $path --rehearse --edition 1"], requires_app: true, mutating: true,
         } })
     }
     for alias in move cloud_aliases(commands) { commands.push(alias) }
@@ -36,25 +30,12 @@ priv fn preview_commands() -> Vec<Command> {
 }
 
 priv fn command_preview(name: str, args: Vec<str>) -> Reply {
-    if name == "cloud" {
-        if !args.is_empty() {
-            return usage_error(name, code: "VAMP_UNKNOWN_COMMAND", message: "Unknown $name command.", next: "vamp $name")
-        }
-        let group: Vec<Command> = []
-        for item in move preview_commands() {
-            if item.info.path.starts_with("$name ") || item.info.path == "deploy" { group.push(item) }
-        }
-        return success(name, Data { summary: "Vampiric Cloud", commands: discovery(group) })
+    if !args.is_empty() {
+        return usage_error(name, code: "VAMP_UNKNOWN_COMMAND", message: "Unknown $name command.", next: "vamp $name")
     }
-    failure(name, Diagnostic { code: "VAMP_COMING_SOON",
-        message: "Coming soon · vamp $name", hint: .Some("No changes made. See vamp commands for the full toolkit.") })
-}
-
-priv fn coming_soon(columns: u64) needs { std.sys.Stdio, std.sys.Clock } {
-    for tick in 0..10 {
-        let frame = progress_line(tick, "Coming soon", columns)
-        std.sys.Stdio.write_err_bytes_no_sigpipe(frame) ?? return
-        std.sys.Clock.sleep(std.time.millis(95))
+    let group: Vec<Command> = []
+    for item in move preview_commands() {
+        if item.info.path.starts_with("$name ") || item.info.path == "deploy" { group.push(item) }
     }
-    std.sys.Stdio.write_err_bytes_no_sigpipe(CLEAR_LINE) ?? return
+    success(name, Data { summary: "Vampiric Cloud", commands: discovery(group) })
 }

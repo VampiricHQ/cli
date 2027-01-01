@@ -1,0 +1,113 @@
+namespace vamp_test
+
+// A disposable journal answers exactly one restart. After its acknowledgement
+// every request must be a read, including the first one after a disconnect.
+priv layer ProcessStream(script: std.sync.Channel<str>, token: str): http.Exchange {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/cli/v1/apps/3", 1, .Discard)?
+        router.add_with_plan(.Post, "/cli/v1/apps/3/releases", 2, .Buffer { max_bytes: .Some(1024) })?
+    }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if req.header("Authorization") != .Some("Bearer $token") { return .Reply(http.Response.status(403)) }
+        let .Ok(step) = script.try_recv() else { return .Reply(http.Response.status(500)) }
+        let write = step == "submit"
+        if (meta.route_id == 2) != write { return .Reply(http.Response.status(409)) }
+        let pin = std.enc.hex_32(std.crypto.sha256("Lock { deps: [] }\n"))
+        if write {
+            let input = std.json.decode_bytes<ReviewInput>(req.body_bytes()) ?? return .Reply(http.Response.status(400))
+            if input.operation != "restart" || input.target != 7 || input.approval != std.text.repeat("b", 64) ||
+                input.lock_sha256 != pin { return .Reply(http.Response.status(409)) }
+        }
+        if step == "offline" { return .Reply(http.Response.text(503, "fixture-private")) }
+        if step == "revoked" { return .Reply(http.Response.text(403, "fixture-private")) }
+        let logs = step == "logs" || step == "tail"
+        let query = if logs { "release=7&stream=runtime" } else { "" }
+        if (std.bytes.to_str(req.query()) ?? "") != query { return .Reply(http.Response.status(400)) }
+        let state = if write { "queued" } else { "configured" }
+        let generation = if step == "link" { 4u64 } else if step == "stale" { 6 } else { 5 }
+        let health = if write { "restarting" } else if step == "failed" { "failed" } else { "ready" }
+        let ready = health == "ready"
+        let serving = if ready { 7u64 } else { 0 }
+        let raw = r#"{"actor":11,"project":3,"role":"owner","name":"Garden","environment":"preview","managed":true,"#
+        raw.push("\"lock_sha256\":\"$pin\",\"state\":\"$state\",\"selected\":7,\"pending\":0,")
+        raw.push(r#""history":[{"id":7,"edition":2,"operation":"verify","state":"verified","previous":0,"attempts":1}],"#)
+        raw.push("\"process\":{\"generation\":$generation,\"desired\":\"running\",\"health\":\"$health\",")
+        raw.push("\"target\":7,\"serving\":$serving,\"ready\":$ready,\"failures\":0}")
+        if logs {
+            raw.push(r#","events":[{"id":3,"stream":"runtime","release":7,"generation":5,"operation":"readiness","state":"ready","at":300},"#)
+            raw.push(r#"{"id":2,"stream":"runtime","release":7,"generation":5,"operation":"restart","state":"restarting","at":200}]"#)
+        }
+        raw.push("}")
+        .Reply(http.Response.text(200, raw).with_content_type("application/json"))
+    }
+}
+
+@timeout(ms: 45_000)
+test "a managed restart never resubmits, detects stale generations and stops streaming after revocation" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.tasks.PoolTasks, http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let home = temp.path()
+        let token = std.text.repeat("a", 64)
+        let script = std.sync.Channel.new<str>(9)
+        defer script.release()
+        for step in ["link", "submit", "offline", "ready", "failed", "stale", "logs", "tail", "revoked"] {
+            assert script.try_send(step.clone()) is .Ok
+        }
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let origin = "http://127.0.0.1:${handle.port()}"
+        let results = provide { ProcessStream(script, token) } {
+            scope {
+                let driver = fork {
+                    defer handle.shutdown()
+                    let out = Vec.new<std.sys.Output>()
+                    let calls: Vec<Vec<str>> = [
+                        ["cloud", "link", "--project", "3", "--replace"],
+                        ["restart", "--release", "7", "--apply", std.text.repeat("b", 64), "--wait", "--timeout", "9"],
+                        ["cloud", "status", "--release", "7", "--generation", "5", "--wait", "--timeout", "4"],
+                        ["cloud", "status", "--release", "7", "--generation", "5"],
+                        ["logs", "--release", "7", "--stream", "runtime", "--limit", "1"],
+                        ["cloud", "logs", "--release", "7", "--stream", "runtime", "--tail", "--timeout", "8"],
+                    ]
+                    if (try follow_fixture(home, origin, token)) is .Ok {
+                        for call in calls {
+                            let result = observe_cli(cli, home, call) ?? break
+                            out.push(move result)
+                        }
+                    }
+                    out
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move driver)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move driver)
+            }
+        }
+        assert results.len() == 6
+        for result in results {
+            assert result.stderr.is_empty() && result.stdout.lines().len() == 1
+            assert !result.stdout.contains(token) && !result.stdout.contains("fixture-private")
+        }
+        assert results[0].status == .Code(0) && results[0].stdout.contains("preview")
+        let receipt = std.json.decode<CliResponse>(results[1].stdout)?
+        assert results[1].status == .Code(0) && receipt.ok && receipt.command == "restart"
+        let follow = receipt.data.get("cloud_follow")?
+        assert follow.get("polls")?.as_u64() == .Some(2) && follow.get("reconnects")?.as_u64() == .Some(1)
+        assert follow.get("outcome")? == .Str("ready")
+        let process = receipt.data.get("cloud")?.get("process")?
+        assert process.get("generation")?.as_u64() == .Some(5) && process.get("serving")?.as_u64() == .Some(7)
+        assert results[2].status == .Code(1) && results[2].stdout.contains("failed")
+        assert results[3].status == .Code(1) && results[3].stdout.contains("VAMP_CLOUD_STALE")
+        assert results[4].status == .Code(0) && results[4].stdout.contains("readiness") && !results[4].stdout.contains("restarting")
+        assert results[5].status == .Code(1) && results[5].stdout.contains("VAMP_CLOUD_DENIED")
+        assert !std.sys.Fs.exists("$home/config/vamp/cloud.json")? && script.try_recv() is .Err
+    }
+}

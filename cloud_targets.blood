@@ -1,0 +1,131 @@
+namespace vamp
+
+priv fn target_command(name: str) -> bool {
+    name == "cloud promote" || name == "cloud destroy"
+}
+
+priv fn target_commands() -> Vec<Command> {
+    let commands: Vec<Command> = []
+    commands.push(.{ handler: .Cloud, info: .{ path: "cloud promote",
+        usage: "vamp cloud promote --release ID --to-project ID --environment staging|production [--apply CODE] [--confirm-production] [--package NAME]",
+        description: "Review the serving artifact and queue it in a separate staging or production project.",
+        arguments: ["--release ID", "--to-project ID", "--environment staging|production", "[--apply CODE]",
+            "[--confirm-production]", "[--package NAME]"],
+        examples: ["vamp cloud promote --release 7 --to-project 4 --environment staging"],
+        requires_app: true, mutating: true } })
+    commands.push(.{ handler: .Cloud, info: .{ path: "cloud destroy",
+        usage: "vamp cloud destroy --project ID [--apply CODE] [--package NAME]",
+        description: "Review removal of a stopped managed preview. Keep the audit trail and promoted projects.",
+        arguments: ["--project ID", "[--apply CODE]", "[--package NAME]"],
+        examples: ["vamp cloud destroy --project 3"], requires_app: true, mutating: true } })
+    commands
+}
+
+priv fn parse_cloud_target(name: str, args: Vec<str>) -> Action {
+    let promote = name == "cloud promote"
+    let request = CloudRequest { name: name.clone(), operation: if promote { "promote" } else { "destroy" },
+        target_environment: if promote { "" } else { "preview" } }
+    let i = 0u64
+    while i < args.len() {
+        let key = args[i]
+        i += 1
+        if key == "--confirm-production" && !request.confirm_production {
+            request.confirm_production = true
+            continue
+        }
+        if i == args.len() { return cloud_options_error(name) }
+        let value = args[i]
+        i += 1
+        if key == "--package" && request.package.is_empty() && pkg_label(value) {
+            request.package = value.clone()
+        } else if key == "--apply" && request.apply.is_empty() && schema_hex(value) {
+            request.apply = value.clone()
+        } else if key == "--environment" && request.target_environment.is_empty() &&
+            (value == "staging" || value == "production") {
+            request.target_environment = value.clone()
+        } else {
+            let id = std.num.parse_u64(value) ?? return cloud_options_error(name)
+            if id == 0 || id > 9_223_372_036_854_775_807 || "$id" != value { return cloud_options_error(name) }
+            if promote && key == "--to-project" && request.destination == 0 { request.destination = id }
+            else if request.target == 0 && key == (if promote { "--release" } else { "--project" }) { request.target = id }
+            else { return cloud_options_error(name) }
+        }
+    }
+    let production = request.target_environment == "production"
+    if request.target == 0 || (promote && (request.destination == 0 || request.target_environment.is_empty())) ||
+        request.confirm_production != (production && !request.apply.is_empty()) { return cloud_options_error(name) }
+    .Cloud(request)
+}
+
+@derive(std.Json)
+priv struct TargetChange {
+    operation: str
+    target: u64
+    destination: u64
+    environment: str
+    lock_sha256: str
+    approval: str
+    confirm_production: bool
+}
+
+priv fn target_reply(request: CloudRequest, link: CloudLink, report: CloudReport) -> Reply fails { Diagnostic } {
+    let bad = cloud_invalid()
+    if report.actor != link.actor || report.project != link.project || report.role != "owner" || !report.managed ||
+        report.environment != link.environment || report.lock_sha256 != link.lock_sha256 || report.name.is_empty() ||
+        report.destination != request.destination { fail bad }
+    validate_cloud_history(report, request)?
+    validate_cloud_activity(report, request)?
+    let process = report.process ?? fail bad
+    let review = request.apply.is_empty()
+    if review && (report.state != "review" || !schema_hex(report.approval) || report.destination_release != 0) { fail bad }
+    let summary = "${link.environment} project #${link.project}"
+    if request.operation == "promote" {
+        if report.destination_environment != request.target_environment { fail bad }
+        summary.push(" · release #${request.target} to ${request.target_environment} project #${request.destination}")
+        if review {
+            if !process.ready || report.pending != 0 || report.selected != request.target ||
+                process.serving != request.target || !schema_hex(report.binary_sha256) || !schema_hex(report.client_sha256) {
+                fail bad
+            }
+            summary.push("\nCurrent destination release #${report.destination_selected}\nLock ${link.lock_sha256}")
+            summary.push("\nBinary ${report.binary_sha256}\nClient ${report.client_sha256}")
+        } else {
+            if (report.state != "queued" && report.state != "replayed") ||
+                report.destination_release <= report.destination_selected { fail bad }
+            summary.push("\n${report.state} · check #${report.destination_release}. Follow it in the destination project.")
+        }
+    } else {
+        if report.pending != 0 || process.health != "stopped" || process.serving != 0 ||
+            !report.destination_environment.is_empty() || report.destination_release != 0 ||
+            (!review && report.state != "destroyed") { fail bad }
+        if review {
+            summary.push("\nRemove its settings, grants, checks, events and local link. Retain release audit records and promoted projects.")
+        } else { summary.push(" · destroyed") }
+    }
+    if review {
+        summary.push("\nRepeat with --apply ${report.approval}")
+        if request.target_environment == "production" { summary.push(" --confirm-production") }
+    }
+    success(request.name, Data { summary, cloud: .Some(report.clone()) })
+}
+
+priv fn cloud_target(request: CloudRequest, session: CloudSession, link: CloudLink, app: Project) -> Reply
+    needs { std.sys.Fs, http.Client } fails { Diagnostic, std.sys.IoError } {
+    let source = if request.target_environment == "production" { "staging" } else { "preview" }
+    if !link.managed || link.environment != source || request.destination == link.project ||
+        (request.operation == "destroy" && request.target != link.project) {
+        fail cloud_problem("TARGET", "Check the linked project and environment. Promote a preview to staging, then staging to production. Only a stopped preview can be destroyed.")
+    }
+    let change = TargetChange { operation: request.operation.clone(), target: request.target,
+        destination: request.destination, environment: request.target_environment.clone(),
+        lock_sha256: link.lock_sha256.clone(), approval: request.apply.clone(), confirm_production: request.confirm_production }
+    let raw = cloud_call(session.origin, session.token, .Post, "apps/${link.project}/releases", std.json.encode(change))?
+    let report = std.json.decode<CloudReport>(raw) ?? fail cloud_invalid()
+    if std.json.encode(report).contains(session.token) { fail cloud_invalid() }
+    let reply = target_reply(request, link, report)?
+    if cloud_link(app, session, request)? != link { fail cloud_stale() }
+    if request.operation == "destroy" && report.state == "destroyed" {
+        std.sys.Fs.remove("${app.root}/tmp/vamp/cloud-link.json")?
+    }
+    reply
+}

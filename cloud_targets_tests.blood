@@ -1,0 +1,45 @@
+namespace vamp
+
+test "promotion arguments separate the serving release from a production destination" {
+    let proof = std.text.repeat("c", 64)
+    let args: Vec<str> = ["--release", "7", "--environment", "production", "--to-project", "4"]
+    let .Cloud(review) = parse_cloud_target("cloud promote", args) else { fail std.NotFound {} }
+    assert review.target == 7 && review.destination == 4 && !review.confirm_production
+    args.push("--apply")
+    args.push(proof.clone())
+    assert parse_cloud_target("cloud promote", args) is .Print
+    args.push("--confirm-production")
+    assert parse_cloud_target("cloud promote", args) is .Cloud
+    args.push("--confirm-production")
+    assert parse_cloud_target("cloud promote", args) is .Print
+    assert parse_cloud_target("cloud destroy", ["--project", "03"]) is .Print
+    assert parse_cloud_target("cloud destroy", ["--project", "3", "--confirm-production"]) is .Print
+    assert parse_cloud_target("cloud destroy", ["--project", "3", "--apply", proof.clone()]) is .Cloud
+}
+
+test "promotion review and acknowledgement pin the destination and reject unavailable candidates" {
+    let report = preview_report()
+    let request = CloudRequest { name: "cloud promote", target: 7, operation: "promote",
+        destination: 5, target_environment: "staging" }
+    let link = CloudLink { actor: 11, project: 3, origin: CLI_ORIGIN.clone(), app: "garden",
+        lock_sha256: report.lock_sha256.clone(), managed: true, environment: "preview" }
+    report.destination = 5
+    report.destination_environment = "staging"
+    report.state = "review"
+    report.approval = std.text.repeat("b", 64)
+    report.binary_sha256 = std.text.repeat("c", 64)
+    report.client_sha256 = std.text.repeat("d", 64)
+    assert (try target_reply(request, link, report)) is .Err
+    report.process = .Some(.{ generation: 3, desired: "running", health: "ready", target: 7, serving: 7, ready: true, failures: 0 })
+    let _ = target_reply(request, link, report)?
+    request.apply = report.approval.clone()
+    report.approval = ""
+    report.binary_sha256 = ""
+    report.client_sha256 = ""
+    report.state = "queued"
+    assert (try target_reply(request, link, report)) is .Err
+    report.destination_release = 8
+    let _ = target_reply(request, link, report)?
+    report.destination = 6
+    assert (try target_reply(request, link, report)) is .Err
+}

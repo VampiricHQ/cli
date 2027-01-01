@@ -58,6 +58,7 @@ priv struct Data {
     @std.Json(omit_empty) cloud: Option<CloudReport> = .None
     @std.Json(omit_empty) cloud_review: Option<CloudReview> = .None
     @std.Json(omit_empty) cloud_follow: Option<CloudFollow> = .None
+    @std.Json(omit_empty) cloud_domain: Option<CloudDomain> = .None
     @std.Json(omit_empty) schema_push: Option<SchemaPushReport> = .None
     @std.Json(omit_empty) access_push: Option<AccessPushReport> = .None
     @std.Json(omit_empty) connection: Option<DbConnection> = .None

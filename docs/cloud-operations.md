@@ -238,8 +238,8 @@ the project until the observation window ends. Both commands default to
 For automation, `--json` suppresses progress and returns one final
 response. Inspect `data.cloud_follow` for the outcome, poll and reconnect
 counts and the last observed changes, oldest first. These are snapshots
-of check history. The service does not expose application or build log
-streams. Changes between polls can be missed.
+of check history. Newer listeners also include bounded build and runtime
+events. Changes beyond the returned window can be missed.
 
 If the editor goes offline, Vamp retries the read within the original
 deadline. Reopen it on the same port. The CLI checks the session, project
@@ -267,3 +267,90 @@ Repeat the second command with `--apply CODE` from that review. Follow
 the **new** check ID. The editor rechecks the approval against the current
 selection. Rehearsal leaves public traffic and database state unchanged.
 Use the separate database recovery workflow for data changes.
+
+## Operate a managed project
+
+This development workflow requires an operator-provided Cloud installation
+and a disposable project. The pilot supports two prebuilt stateless Field
+Journal editions. It cannot build arbitrary repositories or provision a
+public service. The account hostname below is reserved for this integration.
+Use it only after your operator confirms the installation is available.
+
+Open **Account → Connect Vamp CLI**. Set `VAMP_CLOUD_CODE` privately for one
+invocation. Codes last five minutes and sessions last one hour. Account
+revocation, expiry and logout stop further requests.
+
+```sh
+vamp login --origin https://app.vampiric.cloud
+unset VAMP_CLOUD_CODE
+vamp whoami --json
+vamp cloud link --project 3
+vamp cloud status --json
+vamp deploy --edition 1 --json
+```
+
+The example uses single-package checkouts. In a workspace add
+`--package field_journal` to each project command. Match the owner, project,
+environment, current selection, lockfile, binary and client checksums in the
+review. Use the returned `data.cloud.approval` only for that exact command.
+Keep the review private. The package lock binds the local workspace to the
+registered project. The worker independently checks the pinned release.
+
+```sh
+vamp deploy --edition 1 --apply "$APPROVAL" --json
+vamp cloud status --release 7 --wait --timeout 120 --json
+vamp logs --release 7 --stream build --limit 5
+vamp logs --release 7 --stream runtime --tail --timeout 60
+vamp restart --release 7
+vamp rollback --release 4
+```
+
+Replace sample IDs with the returned check IDs. Exiting after submission
+leaves the worker running. Reconnect with `status` using the exact ID. A
+managed wait requires readiness. Inspect `data.cloud.selected`,
+`process.serving`, `process.generation` and `process.ready` separately.
+A failed candidate can leave the previous process serving. A restart
+replaces the process for one release and may interrupt traffic. Use
+`vamp deploy --retry ID` for failed verification or
+`vamp restart --release ID --retry` for failed process startup. Each needs
+its own review. Use `--apply CODE --wait` after that review.
+
+Events describe checks and process transitions. Cloud keeps up to 256
+events per stream and returns at most 12 per page. Use `--before EVENT_ID`
+for older entries. Raw application output, runner diagnostics and
+credentials stay out of the feed. App rollback requires a retained,
+previously healthy release and leaves the database unchanged.
+
+### Promote and retire
+
+Have the operator prepare three separate projects with the same pinned
+inputs. Use separate checkouts or review each `cloud link --replace`.
+Only an unused destination can join the pipeline. The first promotion
+fixes its upstream project and environment. These commands request reviews.
+
+```sh
+vamp cloud promote --release 7 --to-project 4 --environment staging
+vamp cloud link --project 4 --replace
+vamp cloud status --release 8 --wait
+vamp cloud promote --release 8 --to-project 5 --environment production
+```
+
+After each promotion review, repeat that command with `--apply CODE`
+before linking the destination. For production, also include
+`--confirm-production`. Follow `data.cloud.destination_release` in the
+destination. Promotion uses the retained binary and client without a rebuild.
+Each project has its own process, private route and rollback history.
+
+From a linked production checkout, review `vamp cloud domains add --domain
+app.example.com`. Applying the review with production confirmation issues a
+time-limited TXT challenge. The operator manages DNS, routing and certificates
+separately. Use `cloud domains status` and `cloud domains verify` with the
+same `--domain`. Verification requires fresh evidence of ownership and a
+trusted HTTPS response matching the serving release.
+
+Back in the preview checkout, review `vamp cloud stop --release 7` and apply
+with `--wait`. Review `vamp cloud destroy --project 3` and apply only after
+checking the project ID. Cloud requires confirmed instance removal. It
+archives the project, revokes its grants and clears its runtime data. The
+CLI removes that checkout's link. Promoted projects, release audit records
+and the operator's shared pinned builds remain. End with `vamp logout`.

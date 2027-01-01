@@ -331,7 +331,9 @@ The plan identifies the local build command, inputs, output and requested
 destination. The environment defaults to `preview`. Use `--target linux-x64`
 or `--target linux-arm64` for a native server. A plan runs no build, sends
 no data and cannot verify Cloud project access. See `vamp cloud` for the
-command list. Public deployment, promotion and domain changes remain unavailable.
+command list. [Operate a managed project](docs/cloud-operations.md#operate-a-managed-project)
+with a compatible private Cloud installation. The pilot accepts two pinned
+builds. It does not upload arbitrary app source, change DNS or publish a public endpoint.
 
 ## Connect a local Cloud editor
 
@@ -339,7 +341,8 @@ Use matching **development** builds on a trusted machine with fictional
 data. In a signed-in local editor, open **Account → Connect Vamp CLI**.
 Create a single-use code and supply it privately through `VAMP_CLOUD_CODE`.
 Keep it out of command arguments, the app and shell history. Replace the
-port below with the editor's port. Only HTTP on 127.0.0.1 is supported.
+port below with the editor's port. The local editor uses HTTP on 127.0.0.1.
+The separate managed listener requires HTTPS at the configured Cloud authority.
 
 ```sh
 vamp cloud login --origin http://127.0.0.1:4181
@@ -354,11 +357,11 @@ Link from the intended app, using the numeric ID of a hosting project you
 own. The CLI keeps the origin, owner ID, project ID, package name and lock
 digest in `tmp/vamp/cloud-link.json`. If a value changes, check the new
 destination and lock first. Use `vamp cloud link --project 3 --replace` to
-accept the change. Logs show the most recent 12 release checks.
+accept the change. The managed link also pins its environment.
 
 The short forms `vamp login`, `vamp whoami`, `vamp logout`, `vamp logs` and
-`vamp rollback` use the same local Cloud session, options and approvals.
-Use `vamp logs --limit 3` for the latest three checks. After submitting a
+`vamp rollback` use the same Cloud session, options and approvals.
+Use `vamp logs --limit 3` for recent events. After submitting a
 check, [follow its exact ID](docs/cloud-operations.md#follow-a-local-cloud-check)
 with `vamp cloud status --release 7 --wait --timeout 120 --json`. Replace 7
 with the ID returned by the editor.

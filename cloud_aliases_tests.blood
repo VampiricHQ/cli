@@ -2,7 +2,7 @@ namespace vamp
 
 test "Cloud short forms inherit editor help, examples, arguments and safety flags" {
     let inventory = immediate(["commands", "--json"]).body.data.commands
-    for name in ["login", "logout", "whoami", "logs", "rollback"] {
+    for name in ["login", "logout", "whoami", "logs", "restart", "rollback"] {
         let short = immediate([name.clone(), "--help", "--json"])
         let full = immediate(["help", "cloud", name.clone(), "--json"])
         assert short.body.ok && short.body.command == "help" && short.json
@@ -43,7 +43,7 @@ test "Cloud dispatch keeps the requested command spelling separate from the loca
     assert chosen.json && chosen.action is .Cloud(op) && op.operation == "rollback" && op.apply == approval && op.target == 9
     let db = dispatch(["db", "rollback", "2", "--dry-run"])
     assert db.cloud_alias.is_empty() && db.action is .Database(req) && req.preview && req.rollback == .Some(2)
-    assert immediate(["rollback", "--release", "3"]).body.errors[0].code == "VAMP_COMING_SOON"
+    assert dispatch(["rollback", "--release", "3"]).action is .Cloud(rollback) && !rollback.rehearse && rollback.target == 3
 }
 
 test "Cloud short forms never accept hosted credentials, hidden payloads or mixed operations" {
@@ -63,7 +63,7 @@ test "Cloud short forms never accept hosted credentials, hidden payloads or mixe
         let help = immediate(args)
         assert help.body.ok && help.body.command == "help" && !render(help).contains("fixture-private")
     }
-    for name in ["login", "logout", "whoami", "logs", "rollback"] {
+    for name in ["login", "logout", "whoami", "logs", "restart", "rollback"] {
         let short = immediate(["help", name.clone(), "fixture-private", "--json"])
         let full = immediate(["help", "cloud", name.clone(), "fixture-private", "--json"])
         assert short.status is .Usage && full.status is .Usage

@@ -1,0 +1,125 @@
+namespace vamp
+
+@derive(std.Json)
+priv struct DomainChange {
+    operation: str
+    domain: str
+    lock_sha256: str
+    approval: str
+    confirm_production: bool
+}
+
+@derive(std.Json, Eq)
+priv struct CloudDomain {
+    actor: u64
+    project: u64
+    environment: str
+    domain: str
+    state: str
+    @std.Json(omit_empty) approval: str = ""
+    @std.Json(omit_empty) record: str = ""
+    @std.Json(omit_empty) value: str = ""
+    expires: u64 = 0
+    checked: u64 = 0
+    tls: bool = false
+}
+
+priv fn domain_commands() -> Vec<Command> {
+    let commands: Vec<Command> = []
+    for (verb, description) in [
+        ("add", "Review a production hostname. Apply to request a public DNS TXT challenge."),
+        ("verify", "Require fresh ownership and certificate evidence for the production hostname."),
+        ("status", "Inspect the production hostname, DNS challenge and certificate status."),
+    ] {
+        let path = "cloud domains $verb"
+        let args: Vec<str> = ["--domain HOST"]
+        if verb == "add" { args.push("[--apply CODE --confirm-production]") }
+        args.push("[--package NAME]")
+        commands.push(.{ handler: .Cloud, info: .{ path: path.clone(), description: description.clone(),
+            usage: "vamp $path ${std.text.join(args, " ")}", arguments: args, requires_app: true, mutating: verb == "add",
+            examples: ["vamp $path --domain app.field.test"] } })
+    }
+    commands
+}
+
+priv fn domain_host(host: str) -> bool {
+    if host.len() > 240 || host.ends_with(".vampiric.cloud") { return false }
+    let labels = host.split(".")
+    if labels.len() < 3 { return false }
+    for label in labels { if !deploy_slug(label) { return false } }
+    let top = labels[labels.len() - 1]
+    if top == "local" || top == "internal" || top == "localhost" || top == "invalid" { return false }
+    for i in 0..top.len() { if !std.text.is_ascii_lower(top.byte(i)) { return false } }
+    top.len() >= 2
+}
+
+priv fn parse_domain(name: str, args: Vec<str>) -> Action {
+    let operation = name.strip_prefix("cloud domains ") ?? return cloud_options_error(name)
+    let request = CloudRequest { name: name.clone(), operation }
+    let i = 0u64
+    while i < args.len() {
+        let key = args[i]
+        i += 1
+        if key == "--confirm-production" && request.operation == "add" && !request.confirm_production {
+            request.confirm_production = true
+            continue
+        }
+        if i == args.len() { return cloud_options_error(name) }
+        let value = args[i]
+        i += 1
+        if key == "--domain" && request.domain.is_empty() && domain_host(value) { request.domain = value.clone() }
+        else if key == "--package" && request.package.is_empty() && pkg_label(value) { request.package = value.clone() }
+        else if key == "--apply" && request.operation == "add" && request.apply.is_empty() && schema_hex(value) {
+            request.apply = value.clone()
+        } else { return cloud_options_error(name) }
+    }
+    if request.domain.is_empty() || request.confirm_production != !request.apply.is_empty() { return cloud_options_error(name) }
+    .Cloud(request)
+}
+
+priv fn domain_report(request: CloudRequest, link: CloudLink, report: CloudDomain) -> Reply fails { Diagnostic } {
+    let bad = cloud_invalid()
+    if report.actor != link.actor || report.project != link.project || report.environment != "production" ||
+        report.domain != request.domain { fail bad }
+    let review = request.operation == "add" && request.apply.is_empty()
+    let verified = report.state == "verified"
+    let challenge = report.state == "pending" || verified
+    if review != (report.state == "review") || (review && !schema_hex(report.approval)) ||
+        (!review && !report.approval.is_empty()) || report.tls != verified ||
+        (verified && (report.checked == 0 || report.checked >= report.expires)) ||
+        (!verified && report.checked != 0) { fail bad }
+    if challenge {
+        if report.expires == 0 || report.record != "_vampiric.${request.domain}" || !schema_hex(report.value) { fail bad }
+    } else {
+        if !report.record.is_empty() || !report.value.is_empty() ||
+            (report.expires > 0) != (report.state == "expired") { fail bad }
+        if !review && report.state != "expired" && !(report.state == "missing" && request.operation != "add") { fail bad }
+    }
+    let summary = "Cloud · production #${link.project} · ${report.domain} · ${report.state}"
+    if review {
+        summary.push("\nLock ${link.lock_sha256}\nRepeat with --apply ${report.approval} --confirm-production to request a DNS challenge.")
+    } else if verified {
+        summary.push("\nOwnership and TLS certificate verified at ${report.checked}. Evidence expires at ${report.expires}.")
+    } else if challenge {
+        summary.push("\nTXT ${report.record} ${report.value}\nExpires at ${report.expires}. Ownership and TLS verification are pending.")
+    }
+    let data = Data { summary, cloud_domain: .Some(report.clone()) }
+    if request.operation == "verify" && !verified {
+        let result = failure(request.name, cloud_problem("DOMAIN", "Ownership or certificate verification is incomplete. Check vamp cloud domains status."))
+        result.body.data = data
+        return result
+    }
+    success(request.name, data)
+}
+
+priv fn cloud_domain(request: CloudRequest, session: CloudSession, link: CloudLink) -> Reply needs { http.Client } fails { Diagnostic } {
+    if !link.managed || link.environment != "production" {
+        fail cloud_problem("MODE", "Link the managed production project before checking a custom hostname.")
+    }
+    let change = DomainChange { operation: request.operation.clone(), domain: request.domain.clone(),
+        lock_sha256: link.lock_sha256.clone(), approval: request.apply.clone(), confirm_production: request.confirm_production }
+    let raw = cloud_call(session.origin, session.token, .Post, "apps/${link.project}/domains", std.json.encode(change))?
+    let report = std.json.decode<CloudDomain>(raw) ?? fail cloud_invalid()
+    if std.json.encode(report).contains(session.token) { fail cloud_invalid() }
+    domain_report(request, link, report)?
+}

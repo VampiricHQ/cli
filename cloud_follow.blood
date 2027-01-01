@@ -13,6 +13,7 @@ priv struct CloudFollow {
     polls: u64 = 0
     reconnects: u64 = 0
     changes: Vec<CloudRelease> = []
+    @std.Json(omit_empty) events: Vec<CloudEvent> = []
     outcome: str = ""
 }
 
@@ -39,6 +40,7 @@ priv fn validate_cloud_history(report: CloudReport, request: CloudRequest) fails
     let pending = 0u64
     for row in report.history {
         if row.id == 0 || row.id >= newer || row.previous >= row.id || row.edition == 0 || row.edition > 2 ||
+            (row.healthy == .Some(true) && row.state != "verified") ||
             (row.operation != "verify" && row.operation != "retry" && row.operation != "rollback" && row.operation != "recheck") {
             fail bad
         }
@@ -56,7 +58,8 @@ priv fn validate_cloud_history(report: CloudReport, request: CloudRequest) fails
     // The selected release can fall outside the editor's twelve-row window.
     if pending != report.pending || (verified != report.selected &&
         (verified != 0 || report.history.len() < 12 || report.selected >= newer)) { fail bad }
-    if report.state == "queued" || report.state == "replayed" {
+    if (report.state == "queued" || report.state == "replayed") && !process_command(request.name) &&
+        !target_command(request.name) {
         if report.history.is_empty() { fail bad }
         let head = report.history[0]
         if head.operation != request.operation || (head.operation == "verify" && request.target != head.edition) ||
@@ -98,16 +101,60 @@ priv fn cloud_changes(mut follow: CloudFollow, before: Vec<CloudRelease>, curren
 priv fn cloud_follow_result(request: CloudRequest, last: Reply, follow: CloudFollow, outcome: str) -> Reply {
     let result = if outcome == "timeout" {
         failure(request.name, cloud_problem("TIMEOUT", "Timed out waiting for the release check. Resume with the same release ID."))
-    } else if outcome == "window" || outcome == "verified" {
+    } else if outcome == "disconnected" {
+        failure(request.name, cloud_problem("CONNECT", "Could not reconnect before the timeout. Check the release with vamp cloud status."))
+    } else if outcome == "window" || outcome == "verified" || outcome == "ready" || outcome == "stopped" {
         last.clone()
     } else {
-        failure(request.name, cloud_problem("CHECK", "Release check #${request.target} is $outcome. Review the local Cloud dashboard."))
+        failure(request.name, cloud_problem("CHECK", "Release #${request.target} is $outcome. Review the Cloud dashboard."))
     }
     if !result.body.ok { result.body.data = last.body.data.clone() }
     let details = follow.clone()
     details.outcome = outcome.clone()
     result.body.data.cloud_follow = .Some(details)
     result
+}
+
+priv fn cloud_event_changes(mut follow: CloudFollow, events: Vec<CloudEvent>, limit: u64) -> str fails { Diagnostic } {
+    let lines = ""
+    let latest = if follow.events.is_empty() { 0u64 } else { follow.events[follow.events.len() - 1].id }
+    let i = events.len()
+    while i > 0 {
+        i -= 1
+        let event = events[i]
+        if event.id <= latest {
+            for previous in follow.events {
+                if previous.id == event.id && previous != event { fail cloud_invalid() }
+            }
+            continue
+        }
+        lines.push("${cloud_event_line(event)}\n")
+        follow.events.push(event.clone())
+    }
+    if follow.events.len() > limit {
+        follow.events = follow.events[follow.events.len() - limit..follow.events.len()].to_vec()
+    }
+    lines
+}
+
+// A successful build can still be waiting for a route. Once the selected
+// generation is known, a later restart must not satisfy this particular wait.
+priv fn cloud_outcome(mut read: CloudRequest, report: CloudReport) -> str fails { Diagnostic } {
+    if read.target == 0 || read.stream == "runtime" { return "" }
+    if read.generation == 0 {
+        if report.history.len() != 1 || report.history[0].id != read.target { fail cloud_invalid() }
+        let state = report.history[0].state
+        if state == "queued" || state == "running" { return "" }
+        if state != "verified" || !report.managed || read.name == "cloud logs" { return state.clone() }
+        if report.selected != read.target { return "superseded" }
+    }
+    let process = report.process ?? fail cloud_invalid()
+    if process.target != read.target || process.generation == 0 { return "" }
+    if read.generation == 0 && process.desired == "stopped" { return "unavailable" }
+    read.generation = process.generation
+    if process.health == "failed" || process.health == "stopped" { return process.health.clone() }
+    if process.health == "ready" && process.ready && process.serving == read.target { return "ready" }
+    ""
 }
 
 priv fn run_cloud_command(request: CloudRequest, json: bool) -> Reply
@@ -117,9 +164,29 @@ priv fn run_cloud_command(request: CloudRequest, json: bool) -> Reply
     let limit = if request.limit == 0 { 12u64 } else { request.limit }
     let start = std.sys.Clock.now()
     let poll = CloudPoll {}
-    let follow = CloudFollow {}
+    let read = request.clone()
+    let last = failure(request.name, cloud_problem("CONNECT", "Could not reach Cloud."))
     let previous: Vec<CloudRelease> = []
-    let last = failure(request.name, cloud_problem("CONNECT", "Could not reach the local Cloud editor."))
+    // Submit a write exactly once. A timeout or lost acknowledgement must
+    // never cause the poll loop to repeat a release or process mutation.
+    if !request.operation.is_empty() {
+        if seconds < 10 { poll.timeout_ms = seconds * 1000 }
+        let submitted = cloud_step(request, mut poll)
+        if !submitted.body.ok { return submitted }
+        let report = submitted.body.data.cloud ?? return failure(request.name, cloud_invalid())
+        last = submitted.clone()
+        read = CloudRequest { name: "cloud status", package: request.package.clone(), follow: true }
+        if process_command(request.name) {
+            let process = report.process ?? return failure(request.name, cloud_invalid())
+            read.target = request.target
+            read.generation = process.generation
+        } else {
+            if report.history.is_empty() { return failure(request.name, cloud_invalid()) }
+            read.target = report.history[0].id
+            previous.push(report.history[0].clone())
+        }
+    }
+    let follow = CloudFollow {}
     let online = false
     loop {
         let elapsed = (std.sys.Clock.now() - start) / 1_000_000
@@ -127,23 +194,27 @@ priv fn run_cloud_command(request: CloudRequest, json: bool) -> Reply
         let remaining = seconds * 1000 - elapsed
         poll.timeout_ms = if remaining < 10_000 { remaining } else { 10_000 }
         follow.polls += 1
-        let reply = cloud_step(request, mut poll)
+        let reply = cloud_step(read, mut poll)
+        reply.body.command = request.name.clone()
         if !reply.body.ok {
             if reply.body.errors.is_empty() || reply.body.errors[0].code != "VAMP_CLOUD_CONNECT" { return reply }
-            if online && !json { std.sys.Stdio.eprintln("Lost contact with the local Cloud editor. Reconnecting.") }
+            if online && !json { std.sys.Stdio.eprintln("Lost contact with Cloud. Reconnecting.") }
             online = false
         } else {
             if !online && follow.polls > 1 { follow.reconnects += 1 }
             online = true
             let report = reply.body.data.cloud ?? return failure(request.name, cloud_invalid())
             if !same_cloud_checks(previous, report.history) { return failure(request.name, cloud_invalid()) }
-            let changes = cloud_changes(mut follow, previous, report.history, limit)
+            let changes = if read.name == "cloud logs" && report.process is .Some {
+                cloud_event_changes(mut follow, report.events, limit) ?? return failure(request.name, cloud_invalid())
+            } else { cloud_changes(mut follow, previous, report.history, limit) }
             previous = report.history.clone()
             last = reply.clone()
-            if request.target != 0 {
-                if previous.len() != 1 || previous[0].id != request.target { return failure(request.name, cloud_invalid()) }
-                let state = previous[0].state
-                if state != "queued" && state != "running" { return cloud_follow_result(request, last, follow, state) }
+            let state = cloud_outcome(mut read, report) ?? return failure(request.name, cloud_invalid())
+            if !state.is_empty() {
+                let outcome = read.clone()
+                outcome.name = request.name.clone()
+                return cloud_follow_result(outcome, last, follow, state)
             }
             if !json && !changes.is_empty() { std.sys.Stdio.eprintln(changes.trim()) }
         }
@@ -153,7 +224,7 @@ priv fn run_cloud_command(request: CloudRequest, json: bool) -> Reply
         std.sys.Clock.sleep(std.time.millis(if left < 1000 { left.to_i64() } else { 1000 }))
     }
     if !online {
-        return failure(request.name, cloud_problem("CONNECT", "Could not reconnect to the local Cloud editor before the timeout."))
+        return cloud_follow_result(request, last, follow, "disconnected")
     }
-    cloud_follow_result(request, last, follow, if request.target == 0 { "window" } else { "timeout" })
+    cloud_follow_result(request, last, follow, if read.target == 0 || read.stream == "runtime" { "window" } else { "timeout" })
 }

@@ -10,7 +10,7 @@ Start with a library, command-line tool, database, static site or server. Add Va
 
 **Start here** — Run [`vamp setup --dry-run`](README.md#set-up-a-blood-project) in an unfamiliar checkout. After restoring the project, [test affected packages](docs/workspace.md) or [build a Web feature](docs/features.md).
 
-Checked items are available in the development build. Run `vamp commands --json` to check what's installed. Milestones 1–8 and [10](#10-verify-ecosystem-releases) passed their Linux x64 acceptance checks. [Milestone 9](#9-plan-and-operate-vampiric-cloud-deployments) supports offline verification, local release rehearsals and authorized Canvas publication in the local editor. Hosted deployments and public domains still depend on Cloud.
+Checked items are available in the development build. Run `vamp commands --json` to check what's installed. Milestones 1–8 and [10](#10-verify-ecosystem-releases) passed their Linux x64 acceptance checks. [Milestone 9](#9-plan-and-operate-vampiric-cloud-deployments) includes the private managed workflow, offline verification, local rehearsal and Canvas publication. Public hosting acceptance remains open.
 
 ### 1. Create, clone and run
 
@@ -109,7 +109,8 @@ The community trial also passed with an author's example package beside the publ
 
 - [x] **[Plan and verify a deployment](docs/cloud-operations.md).** Select a package, inspect assets or the server start command, declare storage and check readiness. `vamp cloud verify` checks an export or builds and probes a local stateless service.
 - [x] **[Follow a local release](docs/cloud-operations.md#follow-a-local-cloud-check).** Wait for an exact check with `vamp cloud status --release ID --wait`, follow changes with `vamp logs --tail` and recover a verified edition with `vamp rollback --rehearse`. The editor owns the queue and can finish checks after Vamp exits.
-- [ ] **Operate a hosted project.** Verify account access and project binding, inspect health and logs, deploy a preview and test promotion, rollback and cleanup. Keep the [service prerequisites and individual checks](#in-development--vampiric-cloud) visible.
+- [x] **[Operate a private managed project](docs/cloud-operations.md#operate-a-managed-project).** Verify account access, bind a project and environment, inspect readiness and logs, deploy a pinned preview, promote it to staging and production, roll back and remove the preview.
+- [ ] **Complete hosted acceptance.** Repeat on an approved hosted project with a fresh source build and externally reachable HTTPS. Confirm DNS ownership, certificate readiness, traffic during failure and final cleanup. See the [service checks](#in-development--vampiric-cloud).
 - [x] **[Review a rendered Canvas export](docs/cloud-operations.md#review-a-canvas-export).** Check the `static-v1` inventory against reviewed bytes, enforce a size budget, check links and redirects, and reject known draft markers. Preview the files with [the static server](STATIC.md).
 - [x] **[Authorize and publish a Canvas revision](docs/cloud-operations.md#publish-a-canvas-revision-locally).** Use `vamp cloud canvas review` and `vamp cloud canvas publish` with a site publisher grant. Cloud verifies project access, design revision, public CMS content and the reviewed destination. Visual editing stays in Canvas. Publication targets the local editor.
 
@@ -121,7 +122,9 @@ The community trial also passed with an author's example package beside the publ
 
 **Canvas publication · 2027-01-01** — The [editor test](dev/framework/test/canvas_release_smoke_tests.blood) used the site's MCP tools to publish two local releases. An identical retry returned the first release without advancing the generation. A draft article remained private. Approving it in the CMS invalidated an earlier site review even though the design revision stayed the same. A second publisher released the new snapshot after revocation of the first grant. The original snapshot stayed identical. No public domain changed.
 
-**Hosted acceptance test** — Disconnect after submission. Verify the service completes independently and the dashboard, API and a fresh CLI session agree. A failed health check must leave the previous release reachable.
+**Private managed rehearsal · 2027-01-01** — On disposable Linux x64 projects, the CLI exited after submission. The worker completed the release, a new CLI read the result and the dashboard showed the same selection. Blocking startup for release 7 kept release 4 reachable. Retrying the process served 7 without another build. An unavailable restart returned failure. Replaying an approved production promotion returned its original release ID.
+
+**HTTPS service · 2027-01-01** — The unmodified CLI connected to the dedicated Cloud listener in an isolated network with a private test CA. Separate invocations signed in, linked the lockfile, submitted a deployment, followed readiness, read filtered events and restarted the process. With both original build directories removed, rollback and two promotions served the same verified binary and client. The owner dashboard and CLI agreed on the release IDs. Destroying the stopped preview removed its link and returned 404 for its dashboard and route. Both promoted routes still returned 200. Domain verification returned `VAMP_CLOUD_DOMAIN` while proof was pending. All instances were then stopped and the session revoked. No public infrastructure or DNS changed.
 
 ### 10. Verify ecosystem releases
 
@@ -413,7 +416,7 @@ Use the [Supabase product areas](https://supabase.com/docs) as a checklist for f
 
 ## In development · Vampiric Cloud
 
-Canvas uses the editor's site MCP tools. The [hosting account and project tests](dev/framework/test/cloud_smoke_tests.blood) need a separate development build of the loopback editor with the hosting CLI routes. Hosted sign-in, preview deployment, public routing and promotion still need service support and a disposable hosted project.
+Canvas uses the editor's site MCP tools. The [local account and project tests](dev/framework/test/cloud_smoke_tests.blood) use a separate disposable editor. The private managed listener adds owner-only status, durable events, release and process control, promotion, cleanup and domain evidence. [Run the managed workflow](docs/cloud-operations.md#operate-a-managed-project) with the matching development builds.
 
 **Canvas compatibility · 2027-01-01** — Vamp [`097375e`](https://github.com/VampiricHQ/cli/commit/097375ee5184907f5e07e191ad4397c6ceb4354f), built with Blood 0.0.24 and Web 0.0.21, passed the [two-release test](docs/cloud-operations.md#repeat-the-editor-test) on fresh Cloud editors built with Blood 0.0.24 and 0.0.30. Each run verified the local site URLs and the previous snapshot after publication. All 39 focused CLI tests, three executable checks and seven guide checks passed. Lint reported no findings.
 
@@ -421,32 +424,33 @@ Canvas uses the editor's site MCP tools. The [hosting account and project tests]
 
 - [x] Exchange a dashboard code for a local session, verify ownership, bind the project and lockfile, and revoke the session. The [account checks](dev/framework/test/cloud_smoke_tests.blood) cover cancelled and superseded codes. Cloud's local service tests cover expiry. [Short commands](cloud_aliases_tests.blood) share the session and approval rules with `vamp cloud`.
 - [x] Rehearse, retry and roll back checks through the local queue. Repeating an approved submission returned the existing check. A stale approval was refused. The CLI suite supplies worker outcomes. The separate Docker runs above used the development editor and a real worker.
-- [x] Follow a check across a temporary disconnect. Bound the history with `--limit`, return one JSON response and stop on timeout, changed bindings or revoked access. [Follow tests](cloud_follow_tests.blood) and the [executable test](dev/framework/test/cloud_follow_smoke_tests.blood) cover polling and failure handling. The editor exposes release checks only. Application and build logs still require service support.
+- [x] Follow a check across a temporary disconnect. Bound the history with `--limit`, return one JSON response and stop on timeout, changed bindings or revoked access. [Follow tests](cloud_follow_tests.blood) and the [executable test](dev/framework/test/cloud_follow_smoke_tests.blood) cover polling and failure handling. The managed listener exposes redacted build and runtime events.
 - [x] Authorize a local Canvas snapshot separately from hosting login. [Approval checks](canvas_release_tests.blood) bind the editor, site, grant, design revision, content digest and generation. [Transport tests](canvas_mcp_tests.blood) reject incorrect permissions, redirects and ambiguous replies without automatically repeating a write.
 
 - [x] [Preview a local build](README.md#preview-a-deployment) with `vamp deploy --dry-run --project garden`. Report the requested environment, build inputs, lock digest, command and output for static, native and mixed apps. Keep the remote project explicitly unverified.
 - [x] Extend [offline planning](docs/cloud-operations.md) to Blood Web static and server apps and plain Blood HTTP services. Select a workspace member, show the asset root or start command, and verify the port, readiness and persistence requirements before proposing a host.
-- [ ] Connect a hosted account with `vamp cloud login` and `vamp cloud whoami`. Test cancellation, expiry, revoked access and logout with a disposable account. Check that diagnostics and JSON never contain credentials.
-- [ ] Link a disposable hosted project with `vamp cloud link`. Compare the project and role returned by the service with the plan. Refuse a different target, denied role or stale lock before uploading anything.
-- [ ] Operate an existing release first. Show the active revision, health and logs. Preview promotion or rollback against the expected revision and reject a stale approval. Disconnect after submission and verify that the dashboard, API and a new CLI session agree on the outcome.
-- [ ] Build and deploy an isolated preview. Follow status and logs, exercise a failed health check and verify the last healthy deployment stays reachable. Retrying a deployment must not duplicate migrations or services.
-- [ ] Promote the reviewed artifact to staging, then production. Test domain ownership, certificate readiness and rollback separately. Destroy the disposable preview and verify removal of its credentials and data.
+- [x] Connect a disposable managed account with `vamp cloud login` and `vamp cloud whoami`. Check cancelled, expired, single-use and revoked credentials, logout and redaction.
+- [x] Link a managed project with `vamp cloud link`. Check origin, owner, package, project, environment and lock before submission. A different target or stale lock requires explicit relinking.
+- [x] Inspect the active revision, health and events. Reject stale approvals and recover a submitted operation from a new session.
+- [x] Deploy a pinned stateless preview on a private route. Keep the healthy predecessor serving on failed startup and retry without duplicating services. The fixture has no database migrations.
+- [x] Promote the reviewed artifact to a separate staging project, then production. Confirm production explicitly. Retire a stopped preview and check that the archived project and its grants are inaccessible.
 
-Keep hosted actions disabled until the corresponding service and disposable-project tests are available.
+- [x] Issue and track expiring domain challenges. Verify DNS, certificate and release evidence in offline tests. Require fresh evidence before reporting success.
+- [ ] Build from an approved repository and repeat the workflow against an authorized public deployment, including live domain ownership, TLS and rollback.
 
-**Service dependency · 2027-01-01** — Cloud still lists the hosted deployment, event, promotion, rollback and domain endpoints as proposed. The local editor's release checks cover a fixed fixture. They do not establish that a hosted process restarted, that public traffic switched or that a certificate is ready. Verify the five hosted actions below against a disposable project before enabling them.
+**Pilot boundary** — Managed commands require a service-confirmed link. This pilot uses two operator-supplied Field Journal builds, private routes and a stateless process. It cannot publish arbitrary repositories or change public DNS. The [process smoke test](dev/framework/test/cloud_runtime_smoke_tests.blood) checks generation changes, loss of contact, revocation and failure reporting.
 
 **Local recovery · 2027-01-01** — The [rollback preview](docs/cloud-operations.md#recover-an-earlier-edition) now shows the selected release and the proposed target together. Automation can compare both with the operation and lock digest in `data.cloud_review`. The [executable test](dev/framework/test/cloud_follow_smoke_tests.blood) reviewed a rollback from check 7 to check 4 with no approval, then verified read-only reconnects. [Unit tests](cloud_follow_tests.blood) rejected a failed target, an already selected check and a missing ID inside the visible history. The editor decides whether an older release is still retained.
 
 ### Hosted app commands
 
-**Milestone 9 · proposed Heroku-style workflow.** Extend the existing Cloud client. Keep the same validation, output and exit codes for short commands and their `vamp cloud` forms. Preserve offline `vamp deploy --dry-run`, local rehearsal and the separate `vamp db rollback` workflow.
+**Milestone 9 · private managed workflow.** The short commands and `vamp cloud` forms share validation, output and exit codes. Offline `vamp deploy --dry-run`, local rehearsal and `vamp db rollback` remain independent.
 
-- [ ] **Sign in with `vamp login`** (`vamp cloud login`). Verify identity, link the project and show the target environment. Exercise cancellation, logout and revoked access.
-- [ ] **Deploy with `vamp deploy`** (`vamp cloud deploy`). Review the pinned build and target, submit once and follow status. Disconnect after submission and recover the same operation from a fresh session.
-- [ ] **Inspect with `vamp logs`** (`vamp cloud logs`). Select a release, filter build or runtime output, limit lines and follow with `--tail`. Test reconnect, redaction and revoked access.
-- [ ] **Restart with `vamp restart`** (`vamp cloud restart`). Identify the process and current release. Verify readiness without rebuilding and report a failed restart.
-- [ ] **Recover with `vamp rollback`** (`vamp cloud rollback`). Show release history, select a retained healthy release by ID and check the expected current revision. Explain that app rollback leaves database state intact.
+- [x] **Sign in with `vamp login`** (`vamp cloud login`). Verify identity, link the project and show the target environment. Exercise cancellation, logout and revoked access.
+- [x] **Deploy with `vamp deploy`** (`vamp cloud deploy`). Review the pinned build and target, submit once and follow status. Disconnect after submission and recover the same operation from a fresh session.
+- [x] **Inspect with `vamp logs`** (`vamp cloud logs`). Select a release, filter build or runtime output, limit lines and follow with `--tail`. Test reconnect, redaction and revoked access.
+- [x] **Restart with `vamp restart`** (`vamp cloud restart`). Identify the process and current release. Verify readiness without rebuilding and report a failed restart.
+- [x] **Recover with `vamp rollback`** (`vamp cloud rollback`). Show release history, select a retained healthy release by ID and check the expected current revision. Explain that app rollback leaves database state intact.
 
 Use the same service operations as the dashboard. Require explicit production approval, noninteractive equivalents and stable `--json` results with project, environment, operation ID, release and outcome where applicable. Test stale approvals, denied roles and duplicate submissions. Compare status with the API and dashboard after the client exits. Keep hosted credentials optional for local and self-hosted apps.
 

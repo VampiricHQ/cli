@@ -135,9 +135,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
     }
     if !plan.cloud_alias.is_empty() { reply.body.command = plan.cloud_alias }
     reply.json = plan.json
-    if width is .Some(columns) && !reply.body.errors.is_empty() && reply.body.errors[0].code == "VAMP_COMING_SOON" {
-        provide { std.sys.Clock.Live } { coming_soon(columns) }
-    }
     let text = render_terminal(reply, color)
     try {
         if reply.json || reply.body.ok || reply.body.data.pg.is_some() {

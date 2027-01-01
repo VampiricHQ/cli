@@ -1,0 +1,166 @@
+namespace vamp
+
+priv fn preview_process() -> CloudProcess {
+    CloudProcess { generation: 3, desired: "running", health: "waiting", target: 7, serving: 4, ready: false, failures: 1 }
+}
+
+priv fn preview_report() -> CloudReport {
+    let report = observed_project()
+    report.history[0].state = "verified"
+    report.pending = 0
+    report.selected = 7
+    report.managed = true
+    report.environment = "preview"
+    report.lock_sha256 = std.text.repeat("a", 64)
+    report.process = .Some(preview_process())
+    report.events = [
+        .{ id: 10, release: 7, stream: "runtime", operation: "switch", state: "waiting", generation: 3, at: 800 },
+        .{ id: 9, release: 7, stream: "build", operation: "verify", state: "verified", generation: 0, at: 799 },
+    ]
+    report
+}
+
+test "preview control requires an exact target and separates a failed process retry from a failed build retry" {
+    let proof = std.text.repeat("f", 64)
+    for verb in ["start", "stop", "resume", "restart"] {
+        let action = dispatch(["cloud", verb.clone(), "--release", "7", "--wait", "--apply", proof.clone(), "--timeout", "8"])
+        assert action.action is .Cloud(req) && req.target == 7 && req.operation == verb && req.apply == proof && req.follow && req.timeout == 8
+    }
+    let alias = dispatch(["restart", "--release", "7", "--retry", "--json"])
+    assert alias.cloud_alias == "restart" && alias.action is .Cloud(retry) && retry.operation == "retry-process"
+    let build = dispatch(["deploy", "--retry", "7", "--apply", proof.clone(), "--wait"])
+    assert build.action is .Cloud(deploy) && deploy.operation == "retry" && deploy.follow && !deploy.rehearse
+    let rejected: Vec<Vec<str>> = [
+        ["restart"], ["restart", "--release", "0"], ["restart", "--release", "7", "--retry", "--retry"],
+        ["cloud", "start", "--release", "7", "--retry"], ["restart", "--release", "7", "--wait"],
+        ["cloud", "status", "--generation", "3"], ["logs", "--stream", "secret-fixture"],
+        ["logs", "--stream", "build", "--stream", "runtime"], ["logs", "--before", "1", "--tail"],
+        ["logs", "--before", "01"], ["deploy", "--edition", "1", "--wait"],
+        ["deploy", "--rehearse", "--edition", "1", "--apply", proof.clone(), "--wait"],
+        ["rollback", "--release", "7", "--confirm-production"],
+    ]
+    for args in rejected {
+        let reply = immediate(args)
+        assert reply.status is .Usage && !std.json.encode(reply.body).contains("secret-fixture")
+    }
+}
+
+test "a managed release cannot silently replace a local rehearsal or skip production confirmation" {
+    let link = CloudLink { actor: 11, project: 3, origin: CLI_ORIGIN.clone(), app: "garden", lock_sha256: std.text.repeat("a", 64) }
+    let change = CloudRequest { name: "deploy", operation: "verify", target: 1 }
+    assert (try cloud_guard_operation(change, link)) is .Err
+    change.rehearse = true
+    cloud_guard_operation(change, link)?
+    link.managed = true
+    link.environment = "preview"
+    assert (try cloud_guard_operation(change, link)) is .Err
+    change.rehearse = false
+    cloud_guard_operation(change, link)?
+    link.environment = "production"
+    assert (try cloud_guard_operation(change, link)) is .Err
+    change.name = "cloud restart"
+    change.operation = "restart"
+    change.target = 7
+    cloud_guard_operation(change, link)?
+    change.apply = std.text.repeat("b", 64)
+    assert (try cloud_guard_operation(change, link)) is .Err
+    change.confirm_production = true
+    cloud_guard_operation(change, link)?
+    link.environment = "staging"
+    assert (try cloud_guard_operation(change, link)) is .Err
+}
+
+test "event filters are sent to Cloud and checked before printing, including on reconnect" {
+    let action = dispatch(["logs", "--limit", "1", "--stream", "runtime", "--release", "7", "--before", "11"])
+    let .Cloud(read) = action.action else { fail std.NotFound {} }
+    assert cloud_read_path("apps/3", read) == "apps/3?release=7&stream=runtime&before=11"
+    let report = preview_report()
+    assert (try validate_cloud_activity(report, read)) is .Err
+    report.events.truncate(1)
+    validate_cloud_activity(report, read)?
+    let follow = CloudFollow {}
+    let first = cloud_event_changes(mut follow, report.events, 1)?
+    assert first.contains("switch waiting") && first.contains("runtime #7")
+    assert cloud_event_changes(mut follow, report.events, 1)?.is_empty()
+    report.events[0].operation = "secret-fixture"
+    assert (try validate_cloud_activity(report, read)) is .Err
+    assert (try cloud_event_changes(mut follow, report.events, 1)) is .Err
+    report.events[0].operation = "readiness"
+    report.events[0].id = 11
+    report.events[0].state = "failed"
+    assert (try validate_cloud_activity(report, read)) is .Err
+    assert cloud_event_changes(mut follow, report.events, 1)?.contains("failed")
+    assert follow.events.len() == 1 && follow.events[0].id == 11
+}
+
+test "a verified managed build waits for the same generation and never mistakes the fallback for readiness" {
+    let report = preview_report()
+    let read = CloudRequest { name: "cloud status", target: 7, follow: true }
+    validate_cloud_activity(report, read)?
+    cloud_select_release(mut report, 7)?
+    assert cloud_outcome(mut read, report)?.is_empty() && read.generation == 3
+    let process = preview_process()
+    process.health = "failed"
+    report.process = .Some(process.clone())
+    assert cloud_outcome(mut read, report)? == "failed"
+    process.health = "ready"
+    process.ready = true
+    report.process = .Some(process.clone())
+    assert (try validate_cloud_activity(report, read)) is .Err
+    process.serving = 7
+    report.process = .Some(process.clone())
+    validate_cloud_activity(report, read)?
+    assert cloud_outcome(mut read, report)? == "ready"
+    process.generation += 1
+    report.process = .Some(process.clone())
+    assert (try validate_cloud_activity(report, read)) is .Err(Diagnostic { code: "VAMP_CLOUD_STALE", .. })
+}
+
+test "a restart receipt identifies the process generation without creating a build" {
+    let report = preview_report()
+    let link = CloudLink { actor: 11, project: 3, origin: CLI_ORIGIN.clone(), app: "garden",
+        lock_sha256: report.lock_sha256.clone(), managed: true, environment: "production" }
+    let request = CloudRequest { name: "cloud restart", operation: "restart", target: 7 }
+    report.state = "review"
+    report.environment = "production"
+    report.approval = std.text.repeat("b", 64)
+    report.binary_sha256 = std.text.repeat("c", 64)
+    report.client_sha256 = std.text.repeat("d", 64)
+    let process = preview_process()
+    process.health = "ready"
+    process.serving = 7
+    process.ready = true
+    report.process = .Some(process.clone())
+    let review = process_report(request, link, report, "Garden")?
+    assert review.body.data.summary.contains("--confirm-production") && review.body.data.cloud_review is .Some
+    request.apply = report.approval.clone()
+    request.confirm_production = true
+    report.state = "queued"
+    report.approval = ""
+    report.binary_sha256 = ""
+    report.client_sha256 = ""
+    process.generation += 1
+    process.health = "restarting"
+    process.serving = 0
+    process.ready = false
+    report.process = .Some(process)
+    validate_cloud_history(report, request)?
+    let receipt = process_report(request, link, report, "Garden")?
+    assert receipt.body.data.summary.contains("--release 7 --generation 4 --wait")
+    request.target = 4
+    assert (try process_report(request, link, report, "Garden")) is .Err
+}
+
+test "managed rollback distinguishes a verified build from a release that passed runtime readiness" {
+    let report = preview_report()
+    let request = CloudRequest { name: "cloud rollback", operation: "rollback", target: 4 }
+    report.history[1].healthy = .Some(false)
+    assert (try review_selection(request, report)) is .Err
+    report.history[1].healthy = .Some(true)
+    assert review_selection(request, report)?.contains("roll back to check #4")
+    let summary = ""
+    cloud_activity_summary(CloudRequest { name: "cloud status" }, mut report, mut summary)?
+    assert summary.contains("passed readiness")
+    report.history[1].state = "failed"
+    assert (try validate_cloud_history(report, request)) is .Err
+}

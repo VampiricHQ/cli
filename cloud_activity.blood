@@ -1,0 +1,163 @@
+namespace vamp
+
+// Runtime activity is deliberately a closed vocabulary. The service cannot
+// send an arbitrary log line, command, URL or environment variable to print.
+@derive(std.Json, Eq)
+priv struct CloudEvent {
+    id: u64
+    release: u64
+    stream: str
+    operation: str
+    state: str
+    generation: u64
+    at: u64
+}
+
+@derive(std.Json, Eq)
+priv struct CloudProcess {
+    generation: u64
+    desired: str
+    health: str
+    target: u64
+    serving: u64
+    ready: bool
+    failures: u64
+}
+
+priv fn process_command(name: str) -> bool {
+    match name {
+        "cloud start" | "cloud restart" | "cloud resume" | "cloud stop" => true,
+        _ => false,
+    }
+}
+
+priv fn cloud_read_path(path: str, request: CloudRequest) -> str {
+    if request.name != "cloud logs" { return path.clone() }
+    let filters: Vec<str> = []
+    if request.target != 0 { filters.push("release=${request.target}") }
+    if !request.stream.is_empty() { filters.push("stream=${request.stream}") }
+    if request.before != 0 { filters.push("before=${request.before}") }
+    if filters.is_empty() { return path.clone() }
+    "$path?${std.text.join(filters, "&")}"
+}
+
+priv fn process_health(state: str) -> bool {
+    match state {
+        "waiting" | "ready" | "failed" | "stopping" | "restarting" | "stopped" => true,
+        _ => false,
+    }
+}
+
+priv fn cloud_event_valid(event: CloudEvent) -> bool {
+    if event.release == 0 || event.at == 0 { return false }
+    if event.stream == "build" {
+        if event.generation != 0 { return false }
+        match event.operation {
+            "verify" | "rollback" | "retry" => {},
+            _ => return false,
+        }
+        return match event.state {
+            "queued" | "verified" | "failed" | "superseded" | "cancelled" => true,
+            _ => false,
+        }
+    }
+    if event.stream != "runtime" || event.generation == 0 || !process_health(event.state) { return false }
+    match event.operation {
+        "start" | "resume" | "retry" | "switch" => event.state == "waiting",
+        "restart" => event.state == "restarting" || event.state == "waiting",
+        "stop" | "withdraw" => event.state == "stopping" || event.state == "stopped",
+        "readiness" => event.state == "ready" || event.state == "waiting" || event.state == "failed",
+        _ => false,
+    }
+}
+
+priv fn validate_cloud_activity(report: CloudReport, request: CloudRequest) fails { Diagnostic } {
+    if !report.lock_sha256.is_empty() && !schema_hex(report.lock_sha256) { fail cloud_invalid() }
+    if !target_command(request.name) && (report.destination != 0 || report.destination_selected != 0 ||
+        report.destination_release != 0 || !report.destination_environment.is_empty()) { fail cloud_invalid() }
+    if !report.managed && report.environment.is_empty() && report.process is .None && report.events.is_empty() {
+        if process_command(request.name) || request.generation != 0 || !request.stream.is_empty() || request.before != 0 {
+            fail cloud_problem("UNSUPPORTED", "This Cloud editor does not expose process or event data.")
+        }
+        return
+    }
+    let bad = cloud_invalid()
+    let destination = report.managed && (report.environment == "staging" || report.environment == "production")
+    if (!destination && report.environment != "preview") || report.events.len() > 12 { fail bad }
+    let process = report.process ?? fail bad
+    if !process_health(process.health) || (process.desired != "running" && process.desired != "stopped") ||
+        (process.desired == "stopped") != (process.health == "stopped" || process.health == "stopping") ||
+        (process.ready && (process.serving == 0 || process.serving != process.target || process.health != "ready")) ||
+        (process.desired == "stopped" && process.serving != 0) ||
+        (process.desired == "running" && (process.target == 0 || process.generation == 0)) { fail bad }
+    if request.generation != 0 && (process.generation != request.generation || process.target != request.target) {
+        fail cloud_problem("STALE", "The process generation or target release changed. Check vamp cloud status.")
+    }
+    let before = if request.before == 0 { 9_223_372_036_854_775_808u64 } else { request.before }
+    for event in report.events {
+        if event.id == 0 || event.id >= before || !cloud_event_valid(event) ||
+            (!request.stream.is_empty() && event.stream != request.stream) ||
+            (request.name == "cloud logs" && request.target != 0 && event.release != request.target) { fail bad }
+        before = event.id
+    }
+}
+
+priv fn cloud_event_line(event: CloudEvent) -> str {
+    let process = if event.generation == 0 { "" } else { " · generation ${event.generation}" }
+    "${event.at} · event ${event.id} · ${event.stream} #${event.release} · ${event.operation} ${event.state}$process"
+}
+
+priv fn cloud_process_line(process: CloudProcess) -> str {
+    let route = if process.ready { "ready" } else if process.serving == 0 { "unavailable" }
+        else if process.serving != process.target { "serving a fallback" } else { "awaiting readiness" }
+    "Web generation ${process.generation} · ${process.health} · target ${process.target} · serving ${process.serving} · private route $route"
+}
+
+priv fn cloud_activity_summary(request: CloudRequest, mut report: CloudReport, mut summary: str) fails { Diagnostic } {
+    if request.name == "cloud logs" && report.process is .Some {
+        if request.target != 0 && report.events.is_empty() { cloud_select_release(mut report, request.target)? }
+        if request.limit != 0 && report.events.len() > request.limit { report.events.truncate(request.limit) }
+        if report.events.is_empty() { summary.push("\nNo matching events.") }
+        for event in report.events { summary.push("\n${cloud_event_line(event)}") }
+        // A runtime stream can still be active long after the build completed.
+        if request.stream == "runtime" || !request.follow || request.target == 0 {
+            report.history = []
+            return
+        }
+    }
+    if request.target != 0 && request.generation == 0 { cloud_select_release(mut report, request.target)? }
+    if request.limit != 0 && report.history.len() > request.limit { report.history.truncate(request.limit) }
+    if report.process is .Some(process) {
+        if request.name == "cloud logs" { return }
+        summary.push("\n${cloud_process_line(process)}")
+    }
+    for row in report.history {
+        summary.push("\n#${row.id} ${row.operation} edition ${row.edition} · ${row.state} · attempts ${row.attempts}")
+        if report.managed && row.state == "verified" && row.healthy is .Some(healthy) {
+            if healthy { summary.push(" · passed readiness") } else { summary.push(" · no successful readiness check") }
+        }
+        if request.name == "cloud status" && report.process is .None { break }
+    }
+}
+
+priv fn process_report(request: CloudRequest, link: CloudLink, report: CloudReport, title: str) -> Reply fails { Diagnostic } {
+    let process = report.process ?? fail cloud_invalid()
+    if report.selected != request.target { fail cloud_invalid() }
+    let summary = "$title\n${cloud_process_line(process)}\n${request.operation} release #${request.target} · ${report.state}"
+    let review: Option<CloudReview> = .None
+    if request.apply.is_empty() {
+        if report.state != "review" || !schema_hex(report.approval) ||
+            !schema_hex(report.binary_sha256) || !schema_hex(report.client_sha256) { fail cloud_invalid() }
+        review = .Some(.{ operation: request.operation.clone(), target: request.target,
+            selected: report.selected, lock_sha256: link.lock_sha256.clone() })
+        summary.push("\nLock ${link.lock_sha256}\nBinary ${report.binary_sha256}\nClient ${report.client_sha256}")
+        summary.push("\nRepeat with --apply ${report.approval}${production_approval(link)} --wait to change the private web process without rebuilding.")
+    } else {
+        let desired = if request.operation == "stop" { "stopped" } else { "running" }
+        if (report.state != "queued" && report.state != "replayed") || process.desired != desired ||
+            process.generation == 0 || process.target != request.target { fail cloud_invalid() }
+        let member = if request.package.is_empty() { "" } else { " --package ${request.package}" }
+        summary.push("\nFollow with vamp cloud status --release ${request.target} --generation ${process.generation} --wait$member.")
+    }
+    success(request.name, Data { summary, cloud: .Some(report.clone()), cloud_review: review })
+}

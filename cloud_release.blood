@@ -1,7 +1,30 @@
 namespace vamp
 
 @derive(std.Json)
-priv struct CloudChange { operation: str, target: u64, lock_sha256: str, approval: str }
+priv struct CloudChange {
+    operation: str
+    target: u64
+    lock_sha256: str
+    approval: str
+    @std.Json(omit_empty) confirm_production: Option<bool> = .None
+}
+
+priv fn production_approval(link: CloudLink) -> str {
+    if link.environment == "production" { " --confirm-production" } else { "" }
+}
+
+priv fn cloud_guard_operation(request: CloudRequest, link: CloudLink) fails { Diagnostic } {
+    if request.operation.is_empty() { return }
+    if !process_command(request.name) && request.rehearse == link.managed {
+        fail cloud_problem("MODE", "Use --rehearse only with the local editor. For a managed preview, link the managed project first.")
+    }
+    if link.managed && request.operation == "verify" && link.environment != "preview" {
+        fail cloud_problem("MODE", "Deploy to a preview first. Promote its verified release to staging or production.")
+    }
+    if (!request.apply.is_empty() && link.environment == "production") != request.confirm_production {
+        fail cloud_problem("APPROVAL", "Only production changes require --confirm-production alongside the reviewed --apply code.")
+    }
+}
 
 // Describe the inputs bound by the editor's approval separately from the
 // service response. An edition number and a release check ID are distinct.
@@ -20,7 +43,7 @@ priv fn review_selection(request: CloudRequest, report: CloudReport) -> str fail
     let found = false
     for row in report.history {
         if row.id == request.target {
-            if row.state != expected { fail cloud_invalid() }
+            if row.state != expected || (rollback && report.managed && row.healthy != .Some(true)) { fail cloud_invalid() }
             found = true
         }
     }
@@ -29,15 +52,22 @@ priv fn review_selection(request: CloudRequest, report: CloudReport) -> str fail
     "Current selection $current · $action check #${request.target}"
 }
 
-priv fn parse_rehearsal(name: str, args: Vec<str>) -> Action {
+priv fn parse_cloud_release(name: str, args: Vec<str>) -> Action {
     let request = CloudRequest { name: name.clone() }
-    let selected = false
     let i = 0u64
     while i < args.len() {
         let option = args[i]
         i += 1
-        if option == "--rehearse" && !selected {
-            selected = true
+        if option == "--rehearse" && !request.rehearse {
+            request.rehearse = true
+            continue
+        }
+        if option == "--wait" && !request.follow {
+            request.follow = true
+            continue
+        }
+        if option == "--confirm-production" && !request.confirm_production {
+            request.confirm_production = true
             continue
         }
         if i >= args.len() { return cloud_options_error(name) }
@@ -51,6 +81,12 @@ priv fn parse_rehearsal(name: str, args: Vec<str>) -> Action {
             request.apply = value.clone()
             continue
         }
+        if option == "--timeout" && request.timeout == 0 {
+            let seconds = std.num.parse_u64(value) ?? return cloud_options_error(name)
+            if seconds == 0 || seconds > 3600 || "$seconds" != value { return cloud_options_error(name) }
+            request.timeout = seconds
+            continue
+        }
         if !request.operation.is_empty() { return cloud_options_error(name) }
         let target = std.num.parse_u64(value) ?? return cloud_options_error(name)
         if target == 0 || target > 9_223_372_036_854_775_807 || "$target" != value { return cloud_options_error(name) }
@@ -60,13 +96,14 @@ priv fn parse_rehearsal(name: str, args: Vec<str>) -> Action {
         else if name != "cloud rollback" && option == "--edition" && target <= 2 { request.operation = "verify" }
         else { return cloud_options_error(name) }
     }
-    if !selected || request.operation.is_empty() { return cloud_options_error(name) }
+    if request.operation.is_empty() || (request.timeout != 0 && !request.follow) ||
+        ((request.follow || request.confirm_production) && (request.rehearse || request.apply.is_empty())) { return cloud_options_error(name) }
     .Cloud(request)
 }
 
 priv fn rehearsal_report(request: CloudRequest, link: CloudLink, report: CloudReport, title: str)
     -> Reply fails { Diagnostic } {
-    let text = "$title\nLocal fixture · "
+    let text = if report.managed { "$title\nManaged release · " } else { "$title\nLocal fixture · " }
     let review: Option<CloudReview> = .None
     if request.apply.is_empty() {
         if report.state != "review" || !schema_hex(report.approval) ||
@@ -76,7 +113,7 @@ priv fn rehearsal_report(request: CloudRequest, link: CloudLink, report: CloudRe
                            selected: report.selected, lock_sha256: link.lock_sha256.clone() })
         text.push("review\n$selection")
         text.push("\nLock ${link.lock_sha256}\nBinary ${report.binary_sha256}\nClient ${report.client_sha256}")
-        text.push("\nReview the project and checksums. To queue this check, repeat with --apply ${report.approval}")
+        text.push("\nReview the project and checksums. To queue this check, repeat with --apply ${report.approval}${production_approval(link)}")
     } else {
         if report.state != "queued" && report.state != "replayed" { fail cloud_invalid() }
         if report.history.is_empty() || report.history[0].operation != request.operation { fail cloud_invalid() }

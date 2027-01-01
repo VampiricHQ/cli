@@ -13,13 +13,16 @@ test "Cloud account commands explain how to sign in from a fresh home without cr
     }
 }
 
-test "Cloud credentials are never parsed from args and sign-in accepts only a canonical loopback editor" {
+test "Cloud sign-in sends credentials only to the canonical dashboard or an explicit loopback editor" {
     for value in ["http://localhost:4181", "https://other.test", "http://127.0.0.1:1/", "http://127.0.0.1:1@other.test",
+        "http://app.vampiric.cloud", "https://app.vampiric.cloud@other.test", "https://app.vampiric.cloud.other.test",
+        "https://app.vampiric.cloud/", "https://app.vampiric.cloud:443", "https://vampiric.cloud",
         "http://127.0.0.1:0008", "http://127.0.0.1:0", "http://127.0.0.1:65536", "fixture-private"] {
         let error = immediate(["cloud", "login", "--origin", value.clone()])
         assert error.status is .Usage && !render(error).contains(value)
     }
     assert dispatch(["cloud", "login", "--origin", CLI_ORIGIN.clone()]).action is .Cloud
+    assert dispatch(["login", "--origin", "https://app.vampiric.cloud"]).action is .Cloud
     assert dispatch(["cloud", "link", "--project", "3", "--replace"]).action is .Cloud(request) && request.replace
     let invalid: Vec<Vec<str>> = [["login", "--token", "fixture-private"], ["link", "--project", "3", "--project", "4"],
         ["logs", "fixture-private"], ["logout", "fixture-private"], ["whoami", "fixture-private"]]

@@ -2,7 +2,7 @@ namespace vamp
 
 priv fn cloud_short_form(name: str) -> bool {
     match name {
-        "login" | "logout" | "whoami" | "logs" | "rollback" => true,
+        "login" | "logout" | "whoami" | "logs" | "restart" | "rollback" => true,
         _ => false,
     }
 }

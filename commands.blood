@@ -188,7 +188,7 @@ priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
         if entry.info.path == path { return success("help", Data { commands: [entry.info.clone()] }) }
     }
     // A pasted Cloud argument may be a credential or an approval code.
-    if topic[0] == "cloud" || cloud_short_form(topic[0]) {
+    if topic[0] == "cloud" || topic[0] == "deploy" || cloud_short_form(topic[0]) {
         return usage_error("help", code: "VAMP_UNKNOWN_COMMAND", message: "Unknown Cloud help topic.", next: "vamp cloud")
     }
     unknown(entries, path)
@@ -252,10 +252,10 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .Performance => parse_performance(name, args),
             .Run => parse_run(args),
             .Cloud => parse_cloud(name, args),
-            .Preview => if (name == "deploy" || name == "cloud deploy" || name == "cloud rollback") && args.contains("--rehearse") {
-                parse_rehearsal(name, args)
-            } else if (name == "deploy" || name == "cloud deploy") && args.contains("--dry-run") {
+            .Preview => if (name == "deploy" || name == "cloud deploy") && args.contains("--dry-run") && !args.contains("--rehearse") {
                 parse_deploy_plan(name, args)
+            } else if name == "deploy" || name == "cloud deploy" || name == "cloud rollback" {
+                parse_cloud_release(name, args)
             } else { .Print(command_preview(name, args)) },
             .Generate => parse_generation(name, args),
             .Credentials => {

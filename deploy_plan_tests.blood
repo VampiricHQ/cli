@@ -17,7 +17,7 @@ priv fn deployment_request() -> DeployRequest fails { std.NotFound } {
 test "only explicit deploy dry runs parse a project and never echo unknown options or values" {
     for name in ["deploy", "cloud deploy"] {
         let words = name.split(" ")
-        assert immediate(words).body.errors[0].code == "VAMP_COMING_SOON"
+        assert immediate(words).body.errors[0].code == "VAMP_CLOUD_OPTIONS"
         words.push("--dry-run")
         let bad: Vec<Vec<str>> = [
             [], ["--project", "other/private"], ["--project", "bad\nslug"], ["--project", "-app"], ["--project", "app-"],
