@@ -1,6 +1,6 @@
 # Build a static site with Vampiric
 
-Use the [Vamp CLI 0.0.17](README.md#install-for-your-user) and Blood
+Use the [Vamp CLI 0.0.18](README.md#install-for-your-user) and Blood
 0.0.24. Run `vamp new journal` and press Enter four times for the
 [static blog starter](#build-from-hemocortex) with Blood WebAssembly and daisyUI.
 Use `vamp new journal --yes` for the same result in a script. For fixed
@@ -20,7 +20,7 @@ site with a frozen lockfile after its checks and tests.
 
 ## Preview the exported files
 
-With Vamp CLI 0.0.17, run `vamp preview` from the project
+With Vamp CLI 0.0.18, run `vamp preview` from the project
 folder after a build. Open <http://127.0.0.1:8000/> and follow a link to a
 nested page. Vamp serves only `dist/` on loopback, including exported blog
 articles and assets. It starts no application or database.
@@ -49,7 +49,7 @@ every page and checks the output before replacing it. Deleting a post or
 returning it to draft takes effect on the next build. A manually edited
 `dist/` still stops publication.
 
-In the 0.0.18 development starter, the feed and database exporters build the
+In the 0.0.18 starter, the feed and database exporters build the
 shared navigation and layout once per export. Each page still gets its own
 escaped title, metadata and body. They create new article files exclusively
 in the build directory and check each write and close before promotion.
