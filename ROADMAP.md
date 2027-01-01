@@ -139,10 +139,10 @@ The community trial also passed with an author's example package beside the publ
 
 Review every command family, including completed roadmap items. Fix gaps in the owning component, add regression tests and record the tested versions and results. Keep these checks open until the existing workflows have been verified.
 
-- [ ] **Independent operation.** Run a packaged Web app without `vamp` installed and use Hemocortex independently. On a disposable Cloud project, disconnect the CLI after submission and verify the release completes with matching API and dashboard status.
+- [x] **Independent operation.** A [packaged Web API](docs/release-rehearsal.md#test-the-release-without-build-tools) served requests on a clean Ubuntu image without Vamp or Blood. The [example apps](dev/framework/test/release_tutorial_tests.blood) used standalone Hemocortex across restarts. After the CLI exited, a [separate Cloud worker](#9-plan-and-operate-vampiric-cloud-deployments) completed the local release and the API, dashboard and fresh CLI agreed.
 - [x] **Version compatibility.** Check Blood, Web, Hemocortex and extension versions together where applicable. Respect project pins and lockfiles over global defaults, including in child processes. Explain conflicts before changing files.
 - [x] **Automation for agents and CI.** Exercise the available command families without a terminal. Verify explicit inputs, JSON on request, separate diagnostics and predictable exits. Test refusal of missing input and terminal-only workflows. The [inventory](docs/architecture.md) lists the interactive and protocol exceptions.
-- [ ] **Local and Cloud parity.** Run shared operations against equivalent fixtures and compare results, errors and persisted changes. Test denied access and project isolation in Cloud. Document intentional differences.
+- [x] **Local and Cloud parity.** On standalone Studio and a disposable local Cloud editor, compare schema review, apply, replay, drift, denied access and persisted changes. [Private notes](dev/framework/test/client_verification_smoke_tests.blood) verified owner access, isolation and logout on both. Cloud denied a different project and revoked grants. [Reader and deployment grants](docs/client-verification.md#review-an-additive-migration) differ by host. Hosted checks remain in [milestone 9](#9-plan-and-operate-vampiric-cloud-deployments).
 
 ## Released in [0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19)
 
@@ -153,6 +153,8 @@ Review every command family, including completed roadmap items. Fix gaps in the 
 - [x] Publish the matching Web and CLI distribution and update the public installer. Installed mobile apps remain deferred on the [Web roadmap](https://github.com/VampiricHQ/web/blob/main/ROADMAP.md).
 
 ## Verification log · Linux x64 development build
+
+**Local Cloud and standalone runtime · 2027-01-01** — [`cc745e2`](https://github.com/VampiricHQ/cli/actions/runs/53170126969) passed the hosted toolchain job. With Blood 0.0.24 and Web 0.0.21, 42 focused CLI tests, four executable checks and six guide scanner tests passed. Lint reported no findings. A fresh API release ran as UID 65532 on its pinned Ubuntu 26.04 image with a read-only root and isolated network. The binary matched the receipt, `/ready` returned 200, SIGTERM exited 0 and a fresh container reopened the database.
 
 See the [command inventory](docs/architecture.md) for ownership, compatibility and automation across each command and generator.
 

@@ -61,6 +61,36 @@ artifact hashes at the destination before activation. A Cloud deployment
 review can use the same project, environment, revision, lock and artifact
 checksums. The hosted service still owns authorization and verification.
 
+## Test the release without build tools
+
+For a Linux x64 API, run `vamp build --release --json` and use the
+`data.release.image` settings from that build. The following check ran
+with Blood 0.0.24 and Web 0.0.21 on a fresh SQLite app named `solo`.
+
+1. Copy the release directory to an empty location. Compare the SHA-256
+   of `bin/solo` with its entry in `release.json`. Keep the source tree,
+   Vamp and Blood outside the container.
+2. Run the pinned Ubuntu image with a read-only root, no external
+   network and the user ID from the receipt. Mount the release read-only
+   at `/app` and an empty directory writable by that user at `/data`.
+3. From `/app`, run the receipt's migration command in a disposable
+   container, then start the server in a fresh container with the same
+   mounts. For this app the commands were
+
+   ```sh
+   /app/bin/solo db migrate --database /data/production.sqlite3
+   /app/bin/solo server --port 3000 --database /data/production.sqlite3
+   ```
+
+4. From a second container sharing only the server's network namespace,
+   request `http://127.0.0.1:3000/ready` and require HTTP 200. Send SIGTERM
+   to the server, check for exit 0 and run `/app/bin/solo db status
+   --database /data/production.sqlite3` in a fresh container. Confirm
+   that the database still exists before removing the disposable data.
+
+This checks the packaged application on its declared runtime. A Cloud
+worker, project authorization and live traffic require separate checks.
+
 ## If verification fails
 
 Keep the active release and database in place. Review the build or
