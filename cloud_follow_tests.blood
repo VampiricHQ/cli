@@ -95,6 +95,51 @@ test "a newly queued receipt matches the requested edition and a replay may have
     assert (try validate_cloud_history(project, request)) is .Err
 }
 
+test "a local review identifies the current check, rollback target and lock before approval" {
+    let digest = std.enc.hex_str(std.crypto.sha256("review"))
+    let link = CloudLink { actor: 11, project: 3, app: "garden", origin: CLI_ORIGIN.clone(), lock_sha256: digest.clone() }
+    let request = CloudRequest { name: "cloud rollback", operation: "rollback", target: 4 }
+    let project = observed_project()
+    project.state = "review"
+    project.selected = 7
+    project.pending = 0
+    project.history[0].state = "verified"
+    project.approval = digest.clone()
+    project.binary_sha256 = digest.clone()
+    project.client_sha256 = digest.clone()
+    validate_cloud_history(project, request)?
+    let reply = rehearsal_report(request, link, project, "Garden")?
+    assert reply.body.data.summary.contains("Current selection #7 · roll back to check #4")
+    assert reply.body.data.summary.contains("App rollback leaves database state unchanged.")
+    let review = reply.body.data.cloud_review ?? fail std.NotFound {}
+    assert review.target == 4 && review.selected == 7 && review.operation == "rollback" && review.lock_sha256 == digest
+    project.history[1].state = "failed"
+    assert (try rehearsal_report(request, link, project, "Garden")) is .Err
+    request.operation = "retry"
+    assert review_selection(request, project)? == "Current selection #7 · retry check #4"
+    request.target = 7
+    assert (try review_selection(request, project)) is .Err
+    request.target = 2
+    assert (try review_selection(request, project)) is .Err
+    project.pending = 9
+    request.operation = "verify"
+    assert (try review_selection(request, project)) is .Err
+    project.pending = 0
+    project.selected = 0
+    project.history = []
+    assert review_selection(request, project)? == "Current selection none · verify edition 2"
+}
+
+test "a retained rollback outside the visible window stays subject to the editor approval" {
+    let request = CloudRequest { name: "cloud rollback", operation: "rollback", target: 1 }
+    let project = CloudReport { actor: 11, project: 3, state: "review", selected: 24 }
+    for i in 0..12 { project.history.push(observed_release(24 - i * 2, "verified", 22 - i * 2)) }
+    validate_cloud_history(project, request)?
+    assert review_selection(request, project)? == "Current selection #24 · roll back to check #1"
+    request.target = 3
+    assert (try review_selection(request, project)) is .Err
+}
+
 test "reconnecting to an editor with conflicting checks cannot complete an earlier wait" {
     let before = observed_project().history
     let current = before.clone()

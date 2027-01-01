@@ -3,6 +3,32 @@ namespace vamp
 @derive(std.Json)
 priv struct CloudChange { operation: str, target: u64, lock_sha256: str, approval: str }
 
+// Describe the inputs bound by the editor's approval separately from the
+// service response. An edition number and a release check ID are distinct.
+@derive(std.Json, Eq)
+priv struct CloudReview { operation: str, target: u64, selected: u64, lock_sha256: str }
+
+priv fn review_selection(request: CloudRequest, report: CloudReport) -> str fails { Diagnostic } {
+    if report.pending != 0 { fail cloud_invalid() }
+    let current = if report.selected == 0 { "none" } else { "#${report.selected}" }
+    if request.operation == "verify" { return "Current selection $current · verify edition ${request.target}" }
+    if report.selected == request.target { fail cloud_invalid() }
+    let rollback = request.operation == "rollback"
+    let expected = if rollback { "verified" } else { "failed" }
+    // The editor may retain more releases than its twelve-row response.
+    // A missing ID inside the visible range contradicts the review.
+    let found = false
+    for row in report.history {
+        if row.id == request.target {
+            if row.state != expected { fail cloud_invalid() }
+            found = true
+        }
+    }
+    if !found && (report.history.len() < 12 || request.target >= report.history[11].id) { fail cloud_invalid() }
+    let action = if rollback { "roll back to" } else { "retry" }
+    "Current selection $current · $action check #${request.target}"
+}
+
 priv fn parse_rehearsal(name: str, args: Vec<str>) -> Action {
     let request = CloudRequest { name: name.clone() }
     let selected = false
@@ -40,19 +66,25 @@ priv fn parse_rehearsal(name: str, args: Vec<str>) -> Action {
 
 priv fn rehearsal_report(request: CloudRequest, link: CloudLink, report: CloudReport, title: str)
     -> Reply fails { Diagnostic } {
-    let text = "$title\nLocal fixture · ${request.operation} ${request.target} · ${report.state}"
+    let text = "$title\nLocal fixture · "
+    let review: Option<CloudReview> = .None
     if request.apply.is_empty() {
         if report.state != "review" || !schema_hex(report.approval) ||
             !schema_hex(report.binary_sha256) || !schema_hex(report.client_sha256) { fail cloud_invalid() }
+        let selection = review_selection(request, report)?
+        review = .Some(.{ operation: request.operation.clone(), target: request.target,
+                           selected: report.selected, lock_sha256: link.lock_sha256.clone() })
+        text.push("review\n$selection")
         text.push("\nLock ${link.lock_sha256}\nBinary ${report.binary_sha256}\nClient ${report.client_sha256}")
         text.push("\nReview the project and checksums. To queue this check, repeat with --apply ${report.approval}")
     } else {
         if report.state != "queued" && report.state != "replayed" { fail cloud_invalid() }
         if report.history.is_empty() || report.history[0].operation != request.operation { fail cloud_invalid() }
+        text.push("${request.operation} ${request.target} · ${report.state}")
         let member = if request.package.is_empty() { "" } else { " --package ${request.package}" }
         text.push("\nCheck #${report.history[0].id}. Follow it with vamp cloud status --release ${report.history[0].id} --wait$member.")
     }
     if request.operation == "rollback" { text.push("\nApp rollback leaves database state unchanged.") }
     text.push("\nNo local source was uploaded. Public traffic is unchanged.")
-    success(request.name, Data { summary: text, cloud: .Some(report.clone()) })
+    success(request.name, Data { summary: text, cloud: .Some(report.clone()), cloud_review: review })
 }

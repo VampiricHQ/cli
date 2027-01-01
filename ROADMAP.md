@@ -428,6 +428,8 @@ Canvas uses the editor's site MCP tools. The [hosting account and project tests]
 
 Keep hosted actions disabled until the corresponding service and disposable-project tests are available.
 
+**Local recovery · 2027-01-01** — The [rollback preview](docs/cloud-operations.md#recover-an-earlier-edition) now shows the selected release and the proposed target together. Automation can compare both with the operation and lock digest in `data.cloud_review`. The [executable test](dev/framework/test/cloud_follow_smoke_tests.blood) reviewed a rollback from check 7 to check 4 with no approval, then verified read-only reconnects. [Unit tests](cloud_follow_tests.blood) rejected a failed target, an already selected check and a missing ID inside the visible history. The editor decides whether an older release is still retained.
+
 ### Hosted app commands
 
 **Milestone 9 · proposed Heroku-style workflow.** Extend the existing Cloud client. Keep the same validation, output and exit codes for short commands and their `vamp cloud` forms. Preserve offline `vamp deploy --dry-run`, local rehearsal and the separate `vamp db rollback` workflow.

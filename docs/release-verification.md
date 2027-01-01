@@ -37,6 +37,7 @@ owner and writes disposable records. No hosted account is required.
 
 | Combination | Result |
 | --- | --- |
+| CLI [`2e4e6da`](https://github.com/VampiricHQ/cli/actions/runs/53174642556), Blood 0.0.30, Web and Server `5b77288`, patched vamp_image 0.0.7 | The frozen source build, two-compiler checks and offline Cloud tests passed. A separate run published two snapshots to a local Cloud editor built with Blood 0.0.30. |
 | CLI `a11ef6a`, Blood 0.0.24, Web and Server `9f316e7` with the 0.0.21 development patch, SEO 0.0.1, Studio 0.0.1 | Archive verification, 270 help pages, private notes and the frozen app trial passed. The deliberate Server 99.0.0 conflict failed with `VAMP_COMPAT_LIBRARY`. The publication fingerprint caught an older Web pin. |
 | Web and Server `09eb73f` with the 0.0.21 version patch and [0.0.19 adapters](../dev/toolchains/web-0.0.19/vamp) | Fresh SQLite and Hemocortex starters passed compiler and boot checks. Both publication tests passed on the extracted build with its original runtime fingerprint. |
 | Paired Web and Server `4b491e1` with the same version patch | Web and Server sources matched `9f316e7`. Both publication tests passed with the updated runtime fingerprint. Supplying the other build's runtime to the generator test was correctly rejected. |

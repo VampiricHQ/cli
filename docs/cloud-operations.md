@@ -257,6 +257,12 @@ vamp logs --package weather
 vamp rollback --package weather --rehearse --release 4
 ```
 
+Compare the current selection with the target check before approving.
+With `--json`, `data.cloud_review` gives the operation, target, selected check
+and lock digest. A selected ID of zero means no check is selected. The target
+is a check ID for rollback or retry and an edition number for verification.
+If the selection differs from the one you expect, stop and inspect the history.
+
 Repeat the second command with `--apply CODE` from that review. Follow
 the **new** check ID. The editor rechecks the approval against the current
 selection. Rehearsal leaves public traffic and database state unchanged.

@@ -1,21 +1,38 @@
 namespace vamp_test
 
-// Model a short editor restart between two authenticated observations. Only
-// the read route exists, so an attempted re-submission fails the scenario.
+@derive(std.Json)
+priv struct ReviewInput { operation: str, target: u64, lock_sha256: str, approval: str }
+
+// A single read-only rollback review precedes the status observations.
+// Reject any subsequent POST, including a resubmission during reconnect.
 priv layer ReleaseStream(script: std.sync.Channel<str>, token: str): http.Exchange {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
         router.add_with_plan(.Get, "/cli/v1/apps/3", 1, .Discard)?
+        router.add_with_plan(.Post, "/cli/v1/apps/3/releases", 2, .Buffer { max_bytes: .Some(1024) })?
     }
-    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if req.header("Authorization") != .Some("Bearer $token") { return .Reply(http.Response.status(403)) }
         let .Ok(step) = script.try_recv() else { return .Reply(http.Response.status(500)) }
+        if (meta.route_id == 2) != (step == "review") { return .Reply(http.Response.status(409)) }
+        if step == "review" {
+            let input = std.json.decode_bytes<ReviewInput>(req.body_bytes()) ?? return .Reply(http.Response.status(400))
+            let pin = std.enc.hex_32(std.crypto.sha256("Lock { deps: [] }\n"))
+            if input.operation != "rollback" || input.target != 4 || !input.approval.is_empty() || input.lock_sha256 != pin {
+                return .Reply(http.Response.status(409))
+            }
+        }
         if step == "offline" { return .Reply(http.Response.text(503, "fixture-private")) }
         if step == "revoked" { return .Reply(http.Response.text(403, "fixture-private")) }
         let pending = if step == "running" { 7u64 } else { 0 }
-        let selected = if step == "verified" { 7u64 } else { 4 }
-        let body = r#"{"actor":11,"project":3,"role":"owner","name":"Garden","state":"configured","#
+        let selected = if step == "verified" || step == "review" { 7u64 } else { 4 }
+        let body = r#"{"actor":11,"project":3,"role":"owner","name":"Garden","#
+        if step == "review" {
+            let digest = std.text.repeat("b", 64)
+            body.push("\"state\":\"review\",\"approval\":\"$digest\",\"binary_sha256\":\"$digest\",\"client_sha256\":\"$digest\",")
+        } else { body.push("\"state\":\"configured\",") }
         body.push("\"pending\":$pending,\"selected\":$selected,\"history\":[")
-        body.push("{\"id\":7,\"edition\":2,\"operation\":\"verify\",\"state\":\"$step\",\"previous\":4,\"attempts\":1},")
+        let state = if step == "review" { "verified" } else { step.clone() }
+        body.push("{\"id\":7,\"edition\":2,\"operation\":\"verify\",\"state\":\"$state\",\"previous\":4,\"attempts\":1},")
         body.push(r#"{"id":4,"edition":1,"operation":"verify","state":"verified","previous":0,"attempts":1}]}"#)
         .Reply(http.Response.text(200, body).with_content_type("application/json"))
     }
@@ -63,7 +80,7 @@ test "Cloud tail reconnects with GET, bounds output and stops on a revoked sessi
         let token = std.text.repeat("a", 64)
         let script = std.sync.Channel.new<str>(8)
         defer script.release()
-        for step in ["running", "offline", "verified", "failed", "running", "running", "revoked"] {
+        for step in ["review", "running", "offline", "verified", "failed", "running", "running", "revoked"] {
             assert script.try_send(step.clone()) is .Ok
         }
         let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
@@ -75,6 +92,7 @@ test "Cloud tail reconnects with GET, bounds output and stops on a revoked sessi
                     defer handle.shutdown()
                     let out = Vec.new<std.sys.Output>()
                     let calls: Vec<Vec<str>> = [
+                        ["rollback", "--rehearse", "--release", "4"],
                         ["logs", "--tail", "--release", "7", "--timeout", "9"],
                         ["cloud", "logs", "--limit", "1"],
                         ["cloud", "status", "--release", "7", "--wait", "--timeout", "1"],
@@ -97,20 +115,27 @@ test "Cloud tail reconnects with GET, bounds output and stops on a revoked sessi
                 std.tasks.Task.join_ok(move driver)
             }
         }
-        assert results.len() == 4
+        assert results.len() == 5
         for result in results {
             assert result.stderr.is_empty() && result.stdout.lines().len() == 1
             assert !result.stdout.contains(token) && !result.stdout.contains("fixture-private")
         }
-        let tail = std.json.decode<CliResponse>(results[0].stdout)?
-        assert results[0].status == .Code(0) && tail.ok && tail.command == "logs"
+        let preview = std.json.decode<CliResponse>(results[0].stdout)?
+        assert results[0].status == .Code(0) && preview.ok && preview.command == "rollback"
+        let review = preview.data.get("cloud_review")?
+        assert review.get("operation")? == .Str("rollback") && review.get("target")?.as_u64() == .Some(4)
+        assert review.get("selected")?.as_u64() == .Some(7)
+        assert review.get("lock_sha256")? == .Str(std.enc.hex_32(std.crypto.sha256("Lock { deps: [] }\n")))
+        let tail = std.json.decode<CliResponse>(results[1].stdout)?
+        assert results[1].status == .Code(0) && tail.ok && tail.command == "logs"
+        assert (try tail.data.get("cloud_review")) is .Err
         let follow = tail.data.get("cloud_follow")?
         assert follow.get("polls")?.as_u64() == .Some(3) && follow.get("reconnects")?.as_u64() == .Some(1)
         assert follow.get("outcome")? == .Str("verified")
-        assert results[0].stdout.contains("running") && results[0].stdout.contains("verified")
-        assert results[1].status == .Code(0) && results[1].stdout.contains("failed") && !results[1].stdout.contains("verified")
-        assert results[2].status == .Code(1) && results[2].stdout.contains("VAMP_CLOUD_TIMEOUT")
-        assert results[3].status == .Code(1) && results[3].stdout.contains("VAMP_CLOUD_DENIED")
+        assert results[1].stdout.contains("running") && results[1].stdout.contains("verified")
+        assert results[2].status == .Code(0) && results[2].stdout.contains("failed") && !results[2].stdout.contains("verified")
+        assert results[3].status == .Code(1) && results[3].stdout.contains("VAMP_CLOUD_TIMEOUT")
+        assert results[4].status == .Code(1) && results[4].stdout.contains("VAMP_CLOUD_DENIED")
         assert !std.sys.Fs.exists("$home/config/vamp/cloud.json")? && script.try_recv() is .Err
     }
 }
