@@ -1,0 +1,121 @@
+namespace vamp
+
+priv const CANVAS_PROTOCOL: str = "2025-11-25"
+
+priv fn canvas_rpc_denied() -> Diagnostic {
+    Diagnostic { code: "VAMP_CANVAS_DENIED",
+        message: "Check the local site ID and its Edit and publish grant in Cloud Settings." }
+}
+
+priv fn canvas_rpc_invalid(publishing: bool = false) -> Diagnostic {
+    if publishing {
+        return Diagnostic { code: "VAMP_CANVAS_UNCONFIRMED",
+            message: "Publication could not be confirmed. Check Releases in the local editor before retrying the same approval." }
+    }
+    Diagnostic { code: "VAMP_CANVAS_RESPONSE", message: "The local editor returned an invalid Canvas MCP response." }
+}
+
+// Each step is one bounded POST. Only the final publish tool call can
+// change a release. A lost acknowledgement must never trigger a retry.
+priv fn canvas_post(url: str, key: str, id: u64, body: str, publishing: bool = false) -> std.json.Value
+    needs { http.Client } fails { Diagnostic } {
+    let invalid = canvas_rpc_invalid(publishing)
+    if body.len() > 65536 || body.contains(key) { fail canvas_rpc_invalid() }
+    let req = http.ClientRequest.post(url).with_json_body(body)
+        .with_max_response_bytes(65536).with_timeout(.{ total_ms: 15000, connect_ms: 3000 })
+    req.headers.append("Authorization", "Bearer $key") ?? fail canvas_rpc_invalid()
+    req.headers.append("Accept", "application/json, text/event-stream") ?? fail canvas_rpc_invalid()
+    if id != 1 { req.headers.append("MCP-Protocol-Version", CANVAS_PROTOCOL) ?? fail canvas_rpc_invalid() }
+    let response = match try http.Client.execute(req) {
+        .Ok(value) => value,
+        .Err(.Response { .. }) => fail invalid,
+        .Err(_) => {
+            if publishing { fail invalid }
+            fail Diagnostic { code: "VAMP_CANVAS_CONNECT", message: "Could not reach the local Cloud editor." }
+        },
+    }
+    if response.status == 401 || response.status == 403 || response.status == 404 { fail canvas_rpc_denied() }
+    let raw = response.text() ?? fail invalid
+    if id == 0 {
+        if response.status != 202 || !raw.is_empty() { fail invalid }
+        return .Null
+    }
+    let mime = (response.headers.get("Content-Type") ?? "").split(";")[0].trim()
+    if response.status != 200 || !mime.eq_ignore_ascii_case("application/json") ||
+        raw.len() > 65536 || raw.contains(key) { fail invalid }
+    let bytes = std.bytes.of_str(raw)
+    let reply = std.json.decode_value_bytes(bytes.view_of(), 20) ?? fail invalid
+    if !reply.is_object() || reply.len() != 3 || (reply.get("jsonrpc") ?? .Null) != .Str("2.0") ||
+        (reply.get("id") ?? .Null).as_u64() != .Some(id) { fail invalid }
+    if (try reply.get("error")) is .Ok(error) {
+        // The role can be revoked after discovery. The pinned editor also
+        // uses -32602 for a tool no longer exposed by the current grant.
+        if id == 3 && (error.get("code") ?? .Null).as_i64() == .Some(-32602) &&
+            (error.get("message") ?? .Null) == .Str("Unknown tool") { fail canvas_rpc_denied() }
+        fail invalid
+    }
+    let result = reply.get("result") ?? fail invalid
+    if !result.is_object() { fail invalid }
+    result
+}
+
+priv fn canvas_publisher(listing: std.json.Value) fails { Diagnostic } {
+    let invalid = canvas_rpc_invalid()
+    let tools = listing.get("tools") ?? fail invalid
+    if listing.len() != 1 || !tools.is_array() || tools.len() > 32 { fail invalid }
+    let names = Vec.new<str>()
+    for i in 0..tools.len() {
+        let tool = tools.at(i) ?? fail invalid
+        let name = (tool.get("name") ?? .Null).as_str() ?? fail invalid
+        if name.is_empty() || names.contains(name) { fail invalid }
+        names.push(name.clone())
+        if name != "review_release" && name != "publish_release" { continue }
+        let flags = tool.get("annotations") ?? fail invalid
+        let schema = tool.get("inputSchema") ?? fail invalid
+        if (flags.get("readOnlyHint") ?? .Null) != .Bool(name == "review_release") ||
+            (schema.get("type") ?? .Null) != .Str("object") ||
+            (schema.get("additionalProperties") ?? .Null) != .Bool(false) { fail invalid }
+    }
+    if !names.contains("review_release") || !names.contains("publish_release") { fail canvas_rpc_denied() }
+}
+
+priv fn canvas_rpc(origin: str, project: u64, key: str, method: str, args: str) -> str
+    needs { http.Client } fails { Diagnostic } {
+    if !local_cloud_origin(origin) || project == 0 || project > 9_223_372_036_854_775_807 || !schema_hex(key) {
+        fail canvas_rpc_denied()
+    }
+    let publishing = method == "publish_release"
+    if args.len() > 1024 { fail canvas_rpc_invalid() }
+    if publishing { let _ = canvas_candidate(args, key)? }
+    else if method != "review_release" || args != "{}" { fail canvas_rpc_invalid() }
+    let url = "$origin/mcp/$project"
+    let hello = canvas_post(url, key, 1, r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"vamp","version":"1"}}}"#)?
+    let info = hello.get("serverInfo") ?? fail canvas_rpc_invalid()
+    let caps = hello.get("capabilities") ?? fail canvas_rpc_invalid()
+    if (hello.get("protocolVersion") ?? .Null) != .Str(CANVAS_PROTOCOL) ||
+        (info.get("name") ?? .Null) != .Str("vampiric-studio") ||
+        (info.get("version") ?? .Null) != .Str("1.0.0") || !(caps.get("tools") ?? .Null).is_object() {
+        fail canvas_rpc_invalid()
+    }
+    let _ = canvas_post(url, key, 0, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?
+    let listing = canvas_post(url, key, 2, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)?
+    canvas_publisher(listing)?
+    let call = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$method\",\"arguments\":$args}}"
+    let result = canvas_post(url, key, 3, call, publishing)?
+    let invalid = canvas_rpc_invalid(publishing)
+    let content = result.get("content") ?? fail invalid
+    if result.len() != 2 || !content.is_array() || content.len() != 1 { fail invalid }
+    let item = content.at(0) ?? fail invalid
+    if item.len() != 2 || (item.get("type") ?? .Null) != .Str("text") { fail invalid }
+    let text = (item.get("text") ?? .Null).as_str() ?? fail invalid
+    if text.is_empty() || text.len() > 4096 || text.contains(key) { fail invalid }
+    let failed = result.get("isError") ?? fail invalid
+    if failed == .Bool(true) {
+        if text.starts_with("The revision or release changed.") {
+            fail Diagnostic { code: "VAMP_CANVAS_STALE", message: "The local release changed. Review the current snapshot again." }
+        }
+        fail Diagnostic { code: "VAMP_CANVAS_REJECTED", message: "The local editor rejected this Canvas release operation." }
+    }
+    if failed != .Bool(false) { fail invalid }
+    text.clone()
+}

@@ -1,0 +1,126 @@
+namespace vamp
+
+priv const RPC_ORIGIN: str = "http://127.0.0.1:4181"
+priv const RPC_CANDIDATE: str = r#"{"revision":3,"digest":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","generation":4}"#
+priv const RPC_PUBLISHED: str = r#"{"release":9,"revision":3}"#
+priv const RPC_WELCOME: str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","serverInfo":{"name":"vampiric-studio","version":"1.0.0"},"capabilities":{"tools":{"listChanged":false}}}}"#
+priv const RPC_TOOLS: str = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"review_release","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false}},{"name":"publish_release","annotations":{"readOnlyHint":false},"inputSchema":{"type":"object","additionalProperties":false}}]}}"#
+
+// The editor uses the same endpoint for all four independent messages.
+priv layer CanvasExchange(mode: str): http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let step = http.ClientStubCtrl.request_count()
+        let path = "/mcp/12"
+        http.ClientStubCtrl.clear_routes()
+        if mode == "denied" || (step == 3 && mode == "revoked") {
+            http.ClientStubCtrl.on_post(path, 403, "private-detail")
+        } else if step == 0 {
+            let response = if mode == "version" { RPC_WELCOME.replace(CANVAS_PROTOCOL, "private-detail") }
+                else { RPC_WELCOME.clone() }
+            http.ClientStubCtrl.on_json(.Post, path, 200, std.json.Value.parse(response) ?? .Null)
+        } else if step == 1 {
+            http.ClientStubCtrl.on_post(path, if mode == "notification" { 200 } else { 202 }, "")
+        } else if step == 2 {
+            let listing = if mode == "reader" { r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read_design"}]}}"# }
+                else if mode == "role" { RPC_TOOLS.replace("publish_release", "review_release") }
+                else { RPC_TOOLS.clone() }
+            http.ClientStubCtrl.on_json(.Post, path, 200, std.json.Value.parse(listing) ?? .Null)
+        } else if mode == "redirect" {
+            let headers = http.ClientHeaders.new()
+            let _ = try headers.append("Location", "https://example.invalid/private-detail")
+            http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Any, 307, headers, []))
+        } else if mode == "unknown" {
+            let error = r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Unknown tool"}}"#
+            http.ClientStubCtrl.on_json(.Post, path, 200, std.json.Value.parse(error) ?? .Null)
+        } else {
+            let text = match mode {
+                "stale" => "The revision or release changed. private-detail",
+                "rejected" => "private-detail",
+                "echo" => std.text.repeat("a", 64),
+                "publish" => RPC_PUBLISHED.clone(),
+                _ => RPC_CANDIDATE.clone(),
+            }
+            let failed = mode == "stale" || mode == "rejected"
+            let item = "{\"type\":\"text\",\"text\":${std.json.encode(text)}}"
+            let items = if mode == "extra" { "$item,$item" } else { item.clone() }
+            let response = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[$items],\"isError\":$failed}}"
+            if mode == "id" { response = response.replace("\"id\":3", "\"id\":2") }
+            if mode == "type" { response = response.replace("\"type\":\"text\"", "\"type\":\"image\"") }
+            if mode == "ambiguous" { response = response.replace("\"id\":3", "\"id\":3,\"error\":{}") }
+            let value = if mode == "oversize" { std.json.Value.Str(std.text.repeat("x", 65537)) }
+                else { std.json.Value.parse(response) ?? .Null }
+            http.ClientStubCtrl.on_json(.Post, path, if mode == "lost" { 502 } else { 200 }, value)
+        }
+        http.Client.open(req)?
+    }
+    ..
+}
+
+test "Canvas negotiates a site publisher and sends a single reviewed tool call" {
+    for mode in ["review", "publish"] {
+        provide { http.Client.Stub(.{}), CanvasExchange(mode) } {
+            let key = std.text.repeat("a", 64)
+            let method = "${mode}_release"
+            let args = if mode == "review" { "{}" } else { RPC_CANDIDATE.clone() }
+            let value = canvas_rpc(RPC_ORIGIN, 12, key, method, args)?
+            assert value == (if mode == "review" { RPC_CANDIDATE.clone() } else { RPC_PUBLISHED.clone() })
+            let calls = http.ClientStubCtrl.requests()
+            let methods: Vec<str> = ["initialize", "notifications/initialized", "tools/list", "tools/call"]
+            assert calls.len() == 4 && http.ClientStubCtrl.open_body_count() == 0
+            for i in 0..calls.len() {
+                let request = calls[i]
+                assert request.method == .Post && request.url == "$RPC_ORIGIN/mcp/12"
+                assert request.headers.get("Authorization") == .Some("Bearer $key")
+                assert request.headers.get("Accept") == .Some("application/json, text/event-stream")
+                assert request.headers.get("Origin") is .None && request.headers.get("Cookie") is .None
+                if i > 0 { assert request.headers.get("MCP-Protocol-Version") == .Some(CANVAS_PROTOCOL) }
+                let .Json { data } = request.body else { fail std.NotFound {} }
+                let raw = data
+                assert !raw.contains(key) && !raw.contains("read_design")
+                let message = std.json.Value.parse(raw)?
+                assert message.get("method")? == .Str(methods[i].clone())
+                if i == 1 { assert (try message.get("id")) is .Err }
+                if i == 3 {
+                    let params = message.get("params")?
+                    assert params.get("name")? == .Str(method.clone()) && params.get("arguments")? == std.json.Value.parse(args)?
+                }
+            }
+        }
+    }
+}
+
+test "Canvas refuses a wrong grant, malformed handshake or stale acknowledgement without retries or disclosure" {
+    for (mode, code, calls) in [
+        ("denied", "DENIED", 1u64), ("version", "RESPONSE", 1), ("notification", "RESPONSE", 2),
+        ("reader", "DENIED", 3), ("role", "RESPONSE", 3), ("revoked", "DENIED", 4),
+        ("unknown", "DENIED", 4), ("stale", "STALE", 4), ("rejected", "REJECTED", 4),
+        ("id", "RESPONSE", 4), ("type", "RESPONSE", 4), ("extra", "RESPONSE", 4),
+        ("echo", "RESPONSE", 4), ("oversize", "RESPONSE", 4), ("redirect", "UNCONFIRMED", 4),
+        ("ambiguous", "UNCONFIRMED", 4), ("lost", "UNCONFIRMED", 4),
+    ] {
+        provide { http.Client.Stub(.{}), CanvasExchange(mode) } {
+            let key = std.text.repeat("a", 64)
+            let publish = code != "RESPONSE"
+            let method = if publish { "publish_release" } else { "review_release" }
+            let args = if publish { RPC_CANDIDATE.clone() } else { "{}" }
+            let .Err(issue) = try canvas_rpc(RPC_ORIGIN, 12, key, method, args) else { fail std.NotFound {} }
+            std.r#test.assert_eq(mode, issue.code, "VAMP_CANVAS_$code")
+            let report = std.json.encode(issue)
+            assert !report.contains("private-detail") && !report.contains(key) && !report.contains(RPC_ORIGIN)
+            std.r#test.assert_eq(mode, http.ClientStubCtrl.request_count(), calls)
+            assert http.ClientStubCtrl.open_body_count() == 0
+        }
+    }
+}
+
+test "Canvas blocks remote destinations and undeclared tools before issuing any request" {
+    provide { http.Client.Stub(.{}) } {
+        let key = std.text.repeat("a", 64)
+        assert (try canvas_rpc("https://example.invalid", 1, key, "review_release", "{}")) is .Err
+        assert (try canvas_rpc(RPC_ORIGIN, 0, key, "review_release", "{}")) is .Err
+        assert (try canvas_rpc(RPC_ORIGIN, 1, "invalid", "review_release", "{}")) is .Err
+        assert (try canvas_rpc(RPC_ORIGIN, 1, key, "arbitrary_tool", "{}")) is .Err
+        assert (try canvas_rpc(RPC_ORIGIN, 1, key, "publish_release", "{}")) is .Err
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

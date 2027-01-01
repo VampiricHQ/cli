@@ -3,6 +3,7 @@ namespace vamp
 priv fn preview_commands() -> Vec<Command> {
     let commands = cloud_commands()
     commands.push(canvas_command())
+    for command in move canvas_release_commands() { commands.push(command) }
     for (path, purpose) in [
         ("cloud", "Explore Vampiric Cloud commands."),
         ("cloud promote", "Promote a preview to production."),
