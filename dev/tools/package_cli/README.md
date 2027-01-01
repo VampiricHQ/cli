@@ -83,7 +83,7 @@ VAMP_TEST_PREVIOUS_CLI=/absolute/path/to/previous/bin/vamp \
   blood test --frozen --engine native test/publication_upgrade_smoke_tests.blood
 ```
 
-The extension test checks all 25 starters added in 0.0.22. It needs Git access to the published tags and Botan 3 for linked sign-in. It tests a preview, installation in an independent app, the resolved lock entry and reinstallation over an edited starter. Set `VAMP_TEST_EXTENSION_NAME=cart` to focus on one case or use a comma-separated list.
+The extension test checks Docs and all 25 starters added in 0.0.22. It needs Git access to the published tags and Botan 3 for linked sign-in. It tests a preview, installation in an independent app, the resolved lock entry and reinstallation over an edited starter. Set `VAMP_TEST_EXTENSION_NAME=docs` to focus on one case or use a comma-separated list.
 
 The browser test needs matching Chromium and ChromeDriver executables.
 Use the two complete distributions for the publication upgrade test. It checks

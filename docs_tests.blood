@@ -93,6 +93,17 @@ test "Rails navigation and package installation are available offline in text an
     assert pg.contains("sql.pg.Open") && pg.contains("vamp add postgres --dry-run")
 }
 
+test "the docs command and the docs extension share one offline help topic" {
+    let body = std.json.decode<Envelope>(render(doc_result(["docs", "docs", "--json"])))?
+    assert body.ok && body.data.topics.len() == 1
+    let topic = body.data.topics[0]
+    assert topic.name == "docs" && topic.summary.contains("Look up a local command")
+    assert topic.summary.contains("app/pages/vamp_docs.blood") && topic.summary.contains("No local setup prompt.")
+    assert topic.summary.contains("blood pkg add github:VampiricHQ/vamp_docs@v0.0.1")
+    assert topic.related.contains("vamp add docs --dry-run")
+    assert render(doc_result(["docs", "--search", "vamp_docs"])).contains("vamp add docs --dry-run")
+}
+
 test "extension index and per-package guides cover all reviewed commands and grant paths" {
     let index = render(doc_result(["docs", "extensions"]))
     for item in extension_catalog() {

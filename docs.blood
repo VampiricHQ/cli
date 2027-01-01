@@ -33,6 +33,19 @@ priv struct Recipe {
     related: Vec<str> = []
 }
 
+priv fn extension_recipe(item: Extension) -> Recipe {
+    let local = if bundled_setup(item.name) is .Some(script) {
+        "After installation, press Enter to run setup.blood. ${script.summary} Retry with vamp add ${item.name} --setup."
+    } else { "No local setup prompt." }
+    let grants = extension_grants(item.name)
+    if !grants.is_empty() {
+        local.push("\n  vamp add reviews workspace grants. For a manual install, add these entries to workspace.blood grants first. Omit paths covered by direct dependencies or existing grants.")
+        for grant in grants { local.push("\n  $grant") }
+    }
+    Recipe { name: item.name.clone(), command: "add", summary: "${item.purpose}\n  $local\n  ${extension_install(item)}",
+        example: "vamp add ${item.name} --dry-run", related: ["vamp check", "vamp test", "vamp docs extensions"] }
+}
+
 priv fn recipes() -> Vec<Recipe> {
     let needs_browser = std.text.join(behavior_capabilities(), ", ")
     let result: Vec<Recipe> = [
@@ -102,16 +115,8 @@ priv fn recipes() -> Vec<Recipe> {
     let names: Vec<str> = []
     for item in extension_catalog() {
         names.push(item.name.clone())
-        let local = if bundled_setup(item.name) is .Some(script) {
-            "After installation, press Enter to run setup.blood. ${script.summary} Retry with vamp add ${item.name} --setup."
-        } else { "No local setup prompt." }
-        let grants = extension_grants(item.name)
-        if !grants.is_empty() {
-            local.push("\n  vamp add reviews workspace grants. For a manual install, add these entries to workspace.blood grants first. Omit paths covered by direct dependencies or existing grants.")
-            for grant in grants { local.push("\n  $grant") }
-        }
-        result.push(Recipe { name: item.name.clone(), command: "add", summary: "${item.purpose}\n  $local\n  ${extension_install(item)}",
-            example: "vamp add ${item.name} --dry-run", related: ["vamp check", "vamp test", "vamp docs extensions"] })
+        // The docs command already owns this topic. Include its starter on that page.
+        if item.name != "docs" { result.push(extension_recipe(item)) }
     }
     let list = std.text.join(names, ", ")
     result.push(Recipe { name: "extensions", command: "add",
@@ -133,6 +138,11 @@ priv fn doc_index(commands: Vec<CommandInfo>, extra: Vec<Recipe>) -> Vec<DocTopi
         if path == "upgrade" {
             page.summary = "Review Web, Server, template 1 to 2 changes, extensions and Studio. Add --rewrite PASS for an app source migration. Repeat with --apply DIGEST to run frozen CI and rehearse a release before changing files. Keep the previous release and a separate data backup. Use vamp update --cli-only for the global launcher or vamp web update --dry-run for a runtime preview."
             page.related = ["vamp rewrite --list", "vamp release rehearse", "vamp doctor", "vamp db status"]
+        }
+        if path == "docs" && find_extension("docs") is .Some(item) {
+            let guide = extension_recipe(item)
+            page.summary.push("\n  ${guide.summary}")
+            page.related = [guide.example.clone(), "vamp docs extensions", "vamp help docs"]
         }
         if path == "server" || path == "dev" {
             page.summary = "${command.description} Use HTTP by default. For HTTPS, pass --tls-cert PATH and --tls-key PATH together. The app must handle TLS and declare // vamp:server tls in config/boot.blood. Relative paths start at the app root. Keep PEM files out of source control."
