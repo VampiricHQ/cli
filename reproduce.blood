@@ -1,0 +1,84 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+priv struct Reproducer {
+    blood: str
+    file: str
+    compiler_code: str
+    sha256: str
+    command: Vec<str>
+    saved: bool = false
+}
+
+priv fn reproduction_failure() -> Diagnostic {
+    Diagnostic { code: "VAMP_REPRODUCE", message: "The same compiler error must occur in the project and a standalone source file.",
+        hint: .Some("Choose one small self-contained .blood file. Remove private data and dependencies before sharing.") }
+}
+
+// Compare only structured stages, diagnostic types and coordinates. Never
+// put a compiler excerpt, working directory or the selected source in JSON.
+priv fn reproduction_issue(app: Project, input: str, file: str) -> Diagnostic
+    needs { ToolRunner, std.sys.Env } fails { Diagnostic } {
+    let invalid = reproduction_failure()
+    let response = run_blood(app, ["check", input.clone(), "--frozen"])?
+    if response.status == 0 { fail invalid }
+    let result = adapt_report(app, "check", response)
+    let issue = result.body.errors.get(0) ?? fail invalid
+    if issue.compiler_code.is_empty() || issue.path != .Some(file.clone()) || issue.line is .None || issue.column is .None {
+        fail invalid
+    }
+    issue.clone()
+}
+
+priv fn reproduce_run(options: ReproduceOptions) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let invalid = reproduction_failure()
+    let app = tool_project(std.sys.Fs.resolve(".")?)?
+    let file = options.file
+    if app.name.is_empty() || !safe_relative(file) || !file.ends_with(".blood") ||
+        file.starts_with("-") || !inspect_path(app.root, file, false)? { fail invalid }
+    let name = std.path.file_name(file) ?? fail invalid
+    if name == "package.blood" || name == "workspace.blood" { fail invalid }
+    let source = std.sys.Fs.read_regular_bounded_nofollow("${app.root}/$file", 65536)?.to_str() ?? fail invalid
+    let issue = reproduction_issue(app, app.member, file)?
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let root = std.sys.Fs.resolve(temp.path())?
+    if find_root(root, "workspace.blood")? is .Some { fail invalid }
+    let manifest = "Package {\n    name: \"${app.name}\"\n    toolchain: \"${app.pin}\"\n    caps: []\n}\n"
+    exclusive("$root/package.blood", manifest)?
+    exclusive("$root/$name", source)?
+    let standalone = Project { root: root.clone(), workspace: root.clone(), member: ".", name: app.name.clone(), entry: "", pin: app.pin.clone(), plain: true }
+    let observed = reproduction_issue(standalone, ".", name)?
+    if observed.compiler_code != issue.compiler_code || observed.line != issue.line || observed.column != issue.column ||
+        context_source(app.root, file) != .Some(source.clone()) { fail invalid }
+    let report = Reproducer { blood: app.pin.clone(), file: name.clone(), compiler_code: observed.compiler_code.clone(),
+        sha256: upgrade_digest(source), command: ["blood", "check", ".", "--frozen"] }
+    if options.output is .Some(output) {
+        let path = std.sys.Fs.resolve(output)?
+        let parent = std.path.parent(path) ?? fail invalid
+        let leaf = std.path.file_name(path) ?? fail invalid
+        if !valid_identifier(leaf) || path == app.workspace || path.starts_with("${app.workspace}/") ||
+            find_root(parent, "workspace.blood")? is .Some || std.sys.Fs.exists(path)? {
+            fail plan_problem("--output", "Choose a new, named directory outside the workspace.")
+        }
+        let saving = std.r#test.TempDir.new_in(parent, "reproducer")?
+        defer saving.close_quiet()
+        exclusive("${saving.path()}/package.blood", manifest)?
+        exclusive("${saving.path()}/$name", source, true)?
+        let guide = "Blood ${app.pin}\n\nRun `blood check . --frozen` in this directory.\nExpected diagnostic: ${report.compiler_code} at $name:${observed.line ?? 0}:${observed.column ?? 0}.\n"
+        exclusive("${saving.path()}/README.md", guide)?
+        publish_app(parent, std.path.file_name(saving.path()) ?? fail invalid, leaf)?
+        report.saved = true
+    }
+    let summary = "Reproduced ${report.compiler_code} with $name alone on Blood ${app.pin}. Review this entire file for private data before sharing."
+    summary.push(if report.saved { "\nSaved a standalone package. Run blood check . --frozen there." } else { "\nUse --output NEW_DIR outside the project to save a copy." })
+    success("reproduce", Data { summary, reproducer: .Some(report) })
+}
+
+priv fn execute_reproduce(options: ReproduceOptions) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try { reproduce_run(options)? } catch {
+        std.sys.IoError { .. } => failure("reproduce", reproduction_failure()),
+        issue => failure("reproduce", issue),
+    }
+}

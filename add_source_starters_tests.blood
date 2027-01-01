@@ -1,0 +1,22 @@
+namespace vamp
+
+test "the 25 source starters can share an application namespace without overwriting each other" {
+    let names = [
+        "analytics", "audit", "billing", "cart", "cms", "content", "feeds", "flags", "graphql",
+        "job_dashboard", "mail_ingress", "maps", "media", "notifications", "openapi", "otel",
+        "presence", "recurrence", "redis", "reports", "retrieval", "search", "signin", "theme", "webhooks",
+    ]
+    let helpers = Set.new<str>()
+    for name in names {
+        let starter = extension_starter(name, "orchard")
+        let folder = if name == "theme" || name == "job_dashboard" { "pages" } else { "services" }
+        assert starter.path == "app/$folder/vamp_$name.blood"
+        assert starter.content.starts_with("namespace orchard\n\n")
+        assert starter.content.contains("vamp_$name.")
+        let entry = starter.content.split_once("priv fn ") ?? fail std.NotFound {}
+        let signature = entry.after.split_once("(") ?? fail std.NotFound {}
+        assert signature.before.starts_with("extension_$name")
+        assert helpers.insert(signature.before.clone())
+    }
+    assert helpers.len() == 25
+}

@@ -10,6 +10,8 @@ priv fn db_protection_commands() -> Vec<Command> {
             "Activate the reviewed policy and make the first export due."),
         ("tick", "STATE", "state", "Run one scheduler check and verify any due recovery window."),
         ("status", "STATE", "state", "Show the next run, missed intervals and retained recovery windows."),
+        ("lag", "STATE GOAL_SECONDS", "state 300",
+            "Compare recorded publications to the protected point and report alerts using protection_lag=1."),
         ("timeline", "STATE UTC_NS|latest", "state latest",
             "Verify retained windows, check the time target and select a recovery point without changing the schedule."),
         ("branch-plan", "STATE BRANCH UTC_NS", "state draft 1798783500000000000",
@@ -47,6 +49,8 @@ priv fn db_protection_commands() -> Vec<Command> {
             "Register empty replica and receipt directories before the first transfer."),
         ("replica-list", "STATE DESTINATION RECEIPTS", "state secondary replica-receipts",
             "List the recovery generations in a managed replica."),
+        ("replica-head", "RECEIPTS DESTINATION KNOWN_GENERATION", "replica-receipts secondary KNOWN_GENERATION",
+            "Verify the newest managed replica against a saved generation without the primary using protection_replica_head=1."),
         ("replica-preview", "STATE DESTINATION RECEIPTS GENERATION", "state secondary replica-receipts GENERATION",
             "Compare an older replica generation with its replacement without issuing an approval."),
         ("replica-space", "STATE DESTINATION RECEIPTS GENERATION", "state secondary replica-receipts GENERATION",
@@ -68,7 +72,8 @@ priv fn db_protection_commands() -> Vec<Command> {
             path: name.clone(), usage: "vamp $name $fields", arguments: fields.split(" "),
             description: description.clone(), examples: [example],
             mutating: verb != "plan" && !verb.ends_with("-plan") && verb != "status" && verb != "timeline" &&
-                verb != "replica-list" && verb != "branch-list" && !verb.ends_with("-preview") && !verb.ends_with("-space"),
+                verb != "lag" && verb != "replica-list" && verb != "replica-head" && verb != "branch-list" &&
+                !verb.ends_with("-preview") && !verb.ends_with("-space"),
         } })
     }
     commands.push(Command { handler: .DbProtection, info: CommandInfo {
@@ -93,12 +98,14 @@ priv fn parse_db_protection(info: CommandInfo, args: Vec<str>) -> Action {
     let verb = info.path.strip_prefix("db protection ") ?? ""
     if info.path == "db protection" || args.len() != info.arguments.len() ||
         (info.path == "db protection cleanup" && !cleanup_approval(args[1])) ||
+        (verb == "lag" && !protection_seconds(args[1])) ||
         (info.path == "db protection timeline" && !protection_time(args[1])) ||
         (verb.starts_with("branch-") && !branch_arguments(verb,args)) ||
         (verb == "schedule-retire" && !protection_digest(args[3])) ||
         (verb.starts_with("original-") && (!original_number(args[2]) || !original_number(args[3]))) ||
         ((verb == "original-collect" || verb == "original-group-collect") && !protection_digest(args[4])) ||
         ((verb == "replicate" || verb.starts_with("replica-")) && !history_alias(args[1])) ||
+        (verb == "replica-head" && !protection_digest(args[2])) ||
         ((verb == "replica-preview" || verb == "replica-space" || verb == "replica-plan" || verb == "replica-expire") &&
             !protection_digest(args[3])) ||
         (verb == "replica-expire" && !protection_digest(args[4])) ||
@@ -272,10 +279,15 @@ priv fn protection_result(args: [str], value: std.json.Value) -> bool {
     if verb.starts_with("branch-") { return branch_result(args,raw) }
     if verb.starts_with("original-") { return original_result(args, raw) }
     if verb == "replicate" { return args.len() == 5 && replica_result(args[3], raw) }
+    if verb == "replica-head" { return args.len() == 5 && replica_head_result(args[3], args[4], raw) }
     if verb.starts_with("replica-") { return replica_retention_result(args, raw) }
     if verb == "timeline" {
         let report = std.json.decode<ProtectionTimeline>(raw) ?? return false
         return args.len() == 4 && timeline_result(args[3], report)
+    }
+    if verb == "lag" {
+        let report = hc_schema.parse_protection_lag(raw) ?? return false
+        return args.len() == 4 && "${report.goal_seconds}" == args[3] && std.json.encode(report) == raw
     }
     if verb == "drill" {
         let report = hc_schema.parse_recovery_report(raw) ?? return false
@@ -325,7 +337,18 @@ priv fn protection_command(program: str, args: Vec<str>) -> std.sys.Command need
         "replica-plan" | "replica-expire" | "replica-space" =>
             db_backup_process(program, args, BackupAliases { originals: true }),
         "cleanup" => db_backup_process(program, args, BackupAliases { receipts: true }),
-        "drill" | "timeline" => db_backup_process(program, args),
+        "lag" => {
+            // Sampling uses local recorder evidence and the policy's pinned
+            // replica receipts. No backup keys or destinations are needed.
+            let cmd = maintenance_invocation(program, args)
+            let receipts = Vec.new<str>()
+            for (name, value) in std.sys.Env.vars() {
+                if name.starts_with("HC_BACKUP_RECEIPTS_") { receipts.push("$name=$value") }
+            }
+            cmd.env = .Some(move receipts)
+            move cmd
+        },
+        "drill" | "timeline" | "replica-head" => db_backup_process(program, args),
         _ => maintenance_invocation(program, args),
     }
 }
@@ -345,8 +368,10 @@ priv fn protection_probe(verb: str) -> (str, str, u64) {
         "original-plan" | "original-collect" => ("--original-retention-version", "protection_original_retention=1", 4096u64),
         "replica-init" | "replica-list" | "replica-preview" | "replica-plan" | "replica-expire" =>
             ("--replica-retention-version", "protection_replica_retention=1", 131_072u64),
+        "replica-head" => ("--replica-head-version", "protection_replica_head=1", 4096u64),
         "replicate" => ("--replica-version", "protection_replica=1", 4096u64),
         "timeline" => ("--timeline-version", "protection_timeline=1", 4096u64),
+        "lag" => ("--lag-version", "protection_lag=1", 4097u64),
         "drill" => ("--drill-version", "protection_drill=1", 4097u64),
         "cleanup" => ("--cleanup-version", "protection_cleanup=1", 4096u64),
         _ => ("--version", "protection=1", 4_194_304u64),
@@ -374,6 +399,11 @@ priv fn protection_output(name: str, args: [str], result: std.sys.BytesOutput) -
     if result.spawn is .Some || result.truncated || result.timed_out { return failure(name, bad) }
     let .Code(code) = result.status else { return failure(name, bad) }
     if code == 2 {
+        if args[1] == "lag" {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Use a local protection schedule and a goal of 1 to 31536000 whole seconds.",
+                next: "vamp help $name")
+        }
         if args[1] == "schedule-plan" || args[1] == "schedule-retire" {
             return usage_error(name, code: "VAMP_PROTECTION_USAGE",
                 message: "Close the writer. Check the full group, cancelled state and live replacement coverage before retirement.",
@@ -410,6 +440,11 @@ priv fn protection_output(name: str, args: [str], result: std.sys.BytesOutput) -
                 message: "Check the managed destination and receipts and choose an older generation to measure.",
                 next: "vamp help $name")
         }
+        if args[1] == "replica-head" {
+            return usage_error(name, code: "VAMP_PROTECTION_USAGE",
+                message: "Check the managed receipts directory, destination and independently saved generation ID.",
+                next: "vamp help $name")
+        }
         if args[1].starts_with("replica-") {
             return usage_error(name, code: "VAMP_PROTECTION_USAGE",
                 message: "Check the managed destination and receipts. Retire only an older generation with its exact approval.",
@@ -435,6 +470,10 @@ priv fn protection_output(name: str, args: [str], result: std.sys.BytesOutput) -
             next: "vamp help $name")
     }
     if code != 0 {
+        if args[1] == "lag" {
+            return failure(name, Diagnostic { code: "VAMP_PROTECTION_FAILED",
+                message: "Check the private schedule, recorder history and any required replica receipts." })
+        }
         if args[1] == "schedule-plan" || args[1] == "schedule-retire" {
             return failure(name, Diagnostic { code: "VAMP_PROTECTION_FAILED",
                 message: "Check branch holds, the closed journal, storage aliases and verified replacement copies before retrying." })
@@ -446,6 +485,10 @@ priv fn protection_output(name: str, args: [str], result: std.sys.BytesOutput) -
         if args[1].starts_with("original-") {
             return failure(name, Diagnostic { code: "VAMP_PROTECTION_FAILED",
                 message: "Check the journal, original store, required backup copies and keys before retrying." })
+        }
+        if args[1] == "replica-head" {
+            return failure(name, Diagnostic { code: "VAMP_PROTECTION_FAILED",
+                message: "Check the managed replica, trusted receipts, key aliases and local clock before retrying." })
         }
         if args[1] == "replicate" || args[1].starts_with("replica-") {
             return failure(name, Diagnostic { code: "VAMP_PROTECTION_FAILED",

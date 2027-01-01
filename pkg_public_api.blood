@@ -1,0 +1,119 @@
+namespace vamp
+
+// Project only the public signature and its documentation. In particular,
+// Blood's show --docs can also return private members of a public type.
+@derive(std.Json, Eq)
+priv struct PackageSymbol {
+    name: str
+    kind: str
+    file: str
+    visibility: str
+    sig: str
+    @std.Json(omit_empty) doc: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PackageApi {
+    symbols: Vec<PackageSymbol>
+    compared: bool = false
+    added: Vec<str> = []
+    changed: Vec<str> = []
+    removed: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct PackageMap { sigs: Vec<PackageSymbol>, skipped: u64 }
+
+priv fn package_api_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_PKG_API", message: "Unable to inspect the complete public API of the staged library.",
+        hint: .Some("Check the staged Blood files and run blood map --sig --docs --frozen on the library sources.") }
+}
+
+priv fn package_api_limit() -> Diagnostic {
+    Diagnostic { code: "VAMP_OUTPUT_LIMIT", message: "The library API exceeds the review limits.",
+        hint: .Some("Review up to 512 source files, 1024 public declarations and 256 KiB of API data.") }
+}
+
+priv fn package_api_source(path: str, files: Vec<str>) -> bool {
+    let leaf = std.path.file_name(path) ?? return false
+    if leaf == "package.blood" || leaf == "workspace.blood" || leaf == "tests.blood" ||
+       leaf.ends_with("_spec.blood") || leaf.ends_with("_tests.blood") { return false }
+    let dir = std.path.parent(path) ?? ""
+    while !dir.is_empty() && dir != "." {
+        let name = std.path.file_name(dir) ?? return false
+        if name == "test" || name == "tests" || files.contains("$dir/package.blood") { return false }
+        dir = std.path.parent(dir) ?? ""
+    }
+    true
+}
+
+priv fn package_map(root: str, files: Vec<str>, pin: str) -> Vec<PackageSymbol>
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic } {
+    // Passing a directory or no operands can include the standard library.
+    // Blood also accepts a missing file as an empty match, so check each input.
+    let sources: Vec<str> = []
+    let size = 0u64
+    for path in files {
+        if !path.ends_with(".blood") { continue }
+        if !safe_relative(path) || path.starts_with("-") { fail package_api_error() }
+        if !package_api_source(path, files) { continue }
+        size += path.len() + 1
+        if sources.len() >= 512 || size > 65_536 { fail package_api_limit() }
+        if context_source(root, path) is .None { fail package_api_error() }
+        sources.push(path.clone())
+    }
+    if sources.is_empty() { fail package_api_error() }
+    sources.sort_by { a, b => a.cmp(b) }
+    let args: Vec<str> = ["--json", "map", "--sig", "--docs", "--frozen"]
+    for path in sources { args.push(path.clone()) }
+    let cmd = blood_command(root, args, pin)
+    let env = cmd.env ?? []
+    if !env.contains("BLOOD_OFFLINE=1") { env.push("BLOOD_OFFLINE=1") }
+    cmd.env = .Some(env)
+    let child = ToolRunner.run(cmd)?
+    if child.status != 0 { fail package_api_error() }
+    if child.stdout.len() > 1_048_576 { fail package_api_limit() }
+    let report = std.json.decode<PackageMap>(child.stdout) ?? fail package_api_error()
+    if report.skipped != 0 { fail package_api_error() }
+    if report.sigs.len() > 1024 { fail package_api_limit() }
+    report.sigs.sort_by { a, b => a.name.cmp(b.name) }
+    for i in 0..report.sigs.len() {
+        let row = report.sigs[i]
+        if row.visibility != "pub" || !sources.contains(row.file) || !pkg_label(row.name) ||
+           !safe_token(row.kind) || row.sig.trim().is_empty() ||
+           (i > 0 && report.sigs[i - 1].name == row.name) { fail package_api_error() }
+    }
+    report.sigs
+}
+
+priv fn package_api(candidate: str, files: Vec<str>, baseline: Option<str>, prior_files: Vec<str>, pin: str) -> PackageApi
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let api = PackageApi { symbols: package_map(candidate, files, pin)? }
+    if baseline is .Some(dir) {
+        // The same compiler must print both sides. A documentation edit or
+        // source move does not by itself change a public declaration.
+        let prior = package_map(dir, prior_files, pin)?
+        api.compared = true
+        let i = 0u64
+        for symbol in api.symbols {
+            while i < prior.len() && prior[i].name.cmp(symbol.name) == .Less {
+                api.removed.push(prior[i].name.clone())
+                i += 1
+            }
+            if i == prior.len() || prior[i].name != symbol.name {
+                api.added.push(symbol.name.clone())
+                continue
+            }
+            if prior[i].sig != symbol.sig || prior[i].kind != symbol.kind {
+                api.changed.push(symbol.name.clone())
+            }
+            i += 1
+        }
+        while i < prior.len() {
+            api.removed.push(prior[i].name.clone())
+            i += 1
+        }
+    }
+    if std.json.encode(api).len() > 262_144 { fail package_api_limit() }
+    api
+}

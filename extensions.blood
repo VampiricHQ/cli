@@ -12,6 +12,7 @@ priv struct Extension {
 
 priv fn extension_catalog() -> Vec<Extension> {
     let network = "Clock,Fs,Net,Process,Random,Scheduler"
+    let database = "Clock,Fs,Stdio"
     let warning = "Use http.Client.Stub for evaluation. Blood 0.0.30 TLS and crypto are pre-alpha."
     [
         Extension { name: "auth", version: "0.0.2", ffi: true, purpose: "Install Botan 3 before linking. Review native access. Verify bcrypt, TOTP and single-use backup codes through an app-owned Directory. Session routes stay disabled until configured." },
@@ -33,11 +34,37 @@ priv fn extension_catalog() -> Vec<Extension> {
         Extension { name: "archive", purpose: "Build a bounded in-memory ZIP of authorized UTF-8 documents with vamp_archive.export_zip." },
         Extension { name: "throttle", caps: "Clock,Fs,Stdio", purpose: "Register vamp_throttle.migration in database/migrations.blood. Call vamp_throttle.consume with a trusted tenant and subject digest. All workers need the same SQLite database." },
         Extension { name: "markdown", purpose: "Use vamp_markdown.render for typed HTML documentation. Raw tags appear as text. Links are restricted and images retain only their labels." },
+        Extension { name: "docs", purpose: "Build an HTML documentation site with Markdown, navigation and code tabs. Edit app/pages/vamp_docs.blood. Connect extension_docs_pages() and extension_docs(path, stylesheet) to your site. Existing routes stay unchanged. See https://vampiric.dev/ecosystem/docs/." },
         Extension { name: "image", version: "0.0.7", caps: "Fs,Process", purpose: "Add JPEG, PNG, WebP or still AVIF files to app/images. Variants apply EXIF orientation and preserve animated WebP frames. Install ImageMagick 7 on the build host. AVIF also needs avifdec and avifenc on the build host and in /usr/bin on the worker. Run vamp assets build and pass the active manifest to extension_image in app/pages/vamp_image.blood. Studio cover and gallery records get responsive HTML during export. For private JPEG, PNG, WebP and AVIF uploads generate storage and variants, build APP.worker.main as tmp/bin/vamp-variants, and set image_field on the HTML POST endpoint. Use image_file, image_request and save_record_images in app/actions/vamp_images.blood with an authorized parent. Render ready sizes with record_image. See examples/record_images.blood.in in vamp_image." },
         Extension { name: "icons", purpose: "Use extension_icon(\"bat\") beside text or pass alt: \"Search\" for a meaningful image. Browse https://vampiric.dev/icons. Embedded SVG images require data: in img-src when using CSP." },
         Extension { name: "seo", purpose: "HTML starters include SEO by default. Opt out with vamp new NAME --no-seo. Set your HTTPS origin in app/pages/vamp_seo.blood. Call seo_head(path, title, description) with public fields or pass a vamp_seo.Page to extension_seo_head. Replace the renderer to use another plugin. Serve /sitemap.xml and /robots.txt separately. Run vamp seo audit." },
         Extension { name: "llm", version: "0.0.2", caps: network.clone(), purpose: "Edit app/services/vamp_llm.blood. Use vamp_llm.chat_with for OpenAI Chat Completions or Anthropic Messages. Set the HTTPS endpoint and model on the server and resolve VAMP_SECRET_LLM through vamp_web.Secrets. For local Ollama, disable cloud features and use vamp_llm.loopback_chat. Keep member data out of prompts. $warning" },
         Extension { name: "mcp", caps: network.clone(), purpose: "Register tools and handlers in app/services/vamp_mcp.blood. Mount extension_mcp on /mcp and pass a verified authorization decision for each request. Access is denied by default. Set an exact trusted browser origin if needed." },
+        Extension { name: "theme", purpose: "Share styles and layouts across sites. Use an HTML app and keep each site’s overrides in the app." },
+        Extension { name: "content", caps: "Fs,Process", purpose: "Compile a public Markdown collection with flat front matter. Check authors, anchors and image references before export. Local image processing uses Vampiric Image." },
+        Extension { name: "cms", caps: "Fs", purpose: "Stage paginated CMS snapshots, resume an interrupted import and separate draft and published editions. Supply your own provider transport." },
+        Extension { name: "feeds", purpose: "Publish RSS, Atom, JSON Feed and sitemaps. Start with a public collection and preserve item IDs across renames." },
+        Extension { name: "search", purpose: "Build an index of up to 256 public documents and 64 KiB per language. Keep private queries on the server and check access on every read." },
+        Extension { name: "signin", caps: "$network,Stdio", purpose: "Install Botan 3 and review native access for vamp_auth and vamp_oidc. Confirm the verified issuer and subject with a signed-in member before linking accounts. Passkey verification is outside this package." },
+        Extension { name: "audit", caps: database.clone(), purpose: "Commit a staff edit, its audit entry and the batch checkpoint together. Check permissions again for each row and exclude private form values." },
+        Extension { name: "presence", purpose: "Track expiring workspace membership in memory. Authorize each poll and remove readers on sign-out." },
+        Extension { name: "notifications", caps: database.clone(), purpose: "Save inbox entries and enqueue delivery once. Check the current address, locale, membership and opt-out preferences in the worker." },
+        Extension { name: "mail_ingress", purpose: "Route incoming replies into a private conversation. Verify the provider signature before parsing, check recipients and reject automatic replies." },
+        Extension { name: "billing", caps: database.clone(), purpose: "Compare a sandbox checkout with an independent subscription snapshot. Decide application access only after matching the account and customer." },
+        Extension { name: "cart", caps: database.clone(), purpose: "Quote prices on the server, hold stock and fulfill an order once. Use integer minor units and verify payment separately." },
+        Extension { name: "recurrence", caps: "Fs", purpose: "Schedule 1 to 104 weekly events with reminders, cancellations and clock changes. Install current IANA time zone data." },
+        Extension { name: "maps", purpose: "Render a linked SVG map and a list from the same authorized page of locations. Supply your own location data." },
+        Extension { name: "reports", purpose: "Resume a CSV import and generate a filtered report. Limit private downloads by membership and expiry." },
+        Extension { name: "openapi", purpose: "Export OpenAPI 3.1.1 JSON and an HTML reference for explicitly selected v1 operations. Keep the complete app schema private." },
+        Extension { name: "graphql", purpose: "Select named read queries with bounded pagination and one list relationship. Apply visibility rules before counting rows." },
+        Extension { name: "webhooks", caps: "$network,Stdio", purpose: "Verify signed Stripe and Resend events and record deliveries for retries. Test replays using recorded requests before connecting a receiver. $warning" },
+        Extension { name: "media", caps: network.clone(), purpose: "Resume private uploads, review the bytes and serve authorized image variants. Supply a private store and a worker. $warning" },
+        Extension { name: "retrieval", caps: network.clone(), purpose: "Prepare a prompt with scoped source revisions and citations. Check access again as each part of the reply is delivered. $warning" },
+        Extension { name: "flags", purpose: "Keep feature decisions consistent through one request. Resolve a fresh decision after an account change." },
+        Extension { name: "analytics", purpose: "Count permitted events in memory. Clear records on expiry or withdrawal of consent." },
+        Extension { name: "redis", caps: "Clock,Fs,Net,Stdio", purpose: "Share public fragments and request budgets across processes using a trusted loopback Redis instance. This adapter has no authentication or TLS." },
+        Extension { name: "otel", purpose: "Encode traces, logs and gauges as OTLP JSON. Choose a collector explicitly and bound the event queue. No data leaves the process by default." },
+        Extension { name: "job_dashboard", purpose: "Inspect attempts and confirm an audited retry in an HTML application. Require an operator grant and a fresh confirmation. No route opens automatically." },
     ]
 }
 

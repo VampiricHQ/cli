@@ -1,0 +1,26 @@
+namespace vamp_test
+
+test "Canvas verification runs with no tools or project, redacts drafts and leaves the export alone" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("review")?
+        std.sys.Fs.make_dir_all("$root/dist")?
+        std.sys.write_text("$root/dist/index.html", "abc")?
+        std.sys.write_text("$root/markers", "fixture-payload")?
+        let args: Vec<str> = ["cloud", "canvas", "--assets", "dist", "--draft-markers", "markers", "--json"]
+        let first = machine_call(cli, root, args, 0)?
+        let report = first.data.get("canvas")?
+        assert report.get("format")? == .Str("vampiric.cloud/static-v1")
+        assert report.get("sha256")? == .Str("dd75824bafa71b1d0aa7e938b5db6f6aeaf8a30ba82480ed961a752a5c5f22c8")
+        assert report.get("remote_verified")? == .Bool(false)
+        std.sys.write_text("$root/dist/index.html", "fixture-payload")?
+        let draft = machine_call(cli, root, args, 1)?
+        assert draft.errors[0].get("code")? == .Str("VAMP_CANVAS_DRAFT")
+        let _ = machine_call(cli, root, ["cloud", "canvas", "--assets", "dist", "--expect", "fixture-payload", "--json"], 2)?
+        assert std.sys.Fs.read_text("$root/dist/index.html")? == "fixture-payload"
+        assert std.sys.Fs.list(root)?.len() == 2 && std.sys.Fs.list("$root/dist")?.len() == 1
+    }
+}

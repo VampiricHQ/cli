@@ -1,0 +1,153 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct RehearsalTarget {
+    project: str
+    environment: str
+    mode: str
+    output: str
+    lock_sha256: str
+    built: bool
+    deployed: bool
+    cloud_contacted: bool
+    remote_verified: bool
+}
+
+@derive(std.Json)
+priv struct RehearsalEvidence {
+    plan: RehearsalTarget
+    artifacts: Vec<ShippedFile>
+    revision: str
+    digest: str
+    settings: Vec<str>
+    migrations: Vec<vamp_web.MigrationInfo>
+    probe: str
+    shutdown: bool
+}
+
+priv fn run_rehearsal(cli: str, root: str, mode: str) -> RehearsalEvidence
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let lock = std.sys.Fs.read("$root/package.lock")?
+    let response = scaffold_ok(cli, root, ["release", "rehearse", "--project", "orchard", "--environment", "staging", "--json"])?
+    let envelope = std.json.decode<CliResponse>(response)?
+    assert envelope.ok && envelope.command == "release rehearse" && !response.contains(root)
+    let report = std.json.decode<RehearsalEvidence>(std.json.encode(envelope.data.get("release_rehearsal")?))?
+    let plan = report.plan
+    assert plan.project == "orchard" && plan.environment == "staging" && plan.mode == mode
+    assert plan.built && !plan.deployed && !plan.cloud_contacted && !plan.remote_verified
+    assert plan.output.starts_with("tmp/releases/") && plan.lock_sha256 == std.enc.hex_32(std.crypto.sha256(lock.view_of()))
+    assert report.revision.len() == 64 && report.digest.len() == 64 && !report.artifacts.is_empty()
+    for item in report.artifacts {
+        let bytes = std.sys.Fs.read("$root/${plan.output}/${item.path}")?
+        assert bytes.len() == item.bytes && item.sha256 == std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    }
+    assert std.sys.Fs.read("$root/package.lock")? == lock
+    report
+}
+
+@timeout(ms: 1_200_000)
+test "rehearsal verifies a static export without replacing dist or adopting modified output" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("garden")?
+        ci_review_site(root)?
+        let manifest = std.sys.Fs.read_text("$root/package.blood")?
+        std.sys.write_text("$root/package.blood", manifest.replace("    name:", "    version: \"0.1.0\"\n    name:"))?
+        std.sys.Fs.create_dir("$root/dist")?
+        std.sys.write_text("$root/dist/index.html", "live")?
+        let report = run_rehearsal(cli, root, "static")?
+        assert report.probe.is_empty() && !report.shutdown && report.migrations.is_empty()
+        assert std.sys.Fs.read_text("$root/dist/index.html")? == "live"
+        let path = "$root/${report.plan.output}/index.html"
+        std.sys.write_text(path, "edited")?
+        let refused = app_invoke(cli, root, ["release", "rehearse", "--json"])?
+        assert refused.status == .Code(1) && refused.stdout.contains("edited rehearsal")
+        assert std.sys.Fs.read_text(path)? == "edited" && std.sys.Fs.read_text("$root/dist/index.html")? == "live"
+    }
+}
+
+@timeout(ms: 2_100_000)
+test "the relocated native release migrates a private database, reaches readiness and shuts down" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let _ = scaffold_ok(cli, temp.path(), ["new", "garden", "--local", std.sys.Fs.resolve("web")?])?
+        let root = temp.join("garden")?
+        let _ = scaffold_ok(cli, root, ["generate", "scaffold", "Post", "title:str"])?
+        std.sys.write_text("$root/config/credentials.json", "[\"VAMP_SECRET_RELEASE\"]")?
+        std.sys.Fs.make_dir_all("$root/storage/databases")?
+        let db = "$root/storage/databases/development.sqlite3"
+        std.sys.write_text(db, "untouched")?
+        let report = run_rehearsal(cli, root, "native")?
+        assert report.settings == ["VAMP_SECRET_RELEASE"] && report.probe == "/ready" && report.shutdown
+        assert report.migrations.len() == 1 && report.migrations[0].id == 1 && report.migrations[0].state == "applied"
+        assert std.sys.Fs.read_text(db)? == "untouched"
+        let original = std.sys.Fs.read_text("$root/main.blood")?
+        let guard = "if args[0] == \"metadata\""
+        assert original.contains(guard)
+        let broken = "if RELEASE_BUILD && args[0] == \"server\" { return report(1, \"private-stderr\")? }\n    $guard"
+        std.sys.write_text("$root/main.blood", original.replace(guard, broken))?
+        let next = app_invoke(cli, root, ["release", "rehearse", "--json"])?
+        std.r#test.assert_eq(next.stdout, next.status, .Code(1))
+        assert next.stdout.contains("VAMP_RELEASE_READY") && !next.stdout.contains("private-stderr") && next.stderr.is_empty()
+        assert std.sys.Fs.read_text(db)? == "untouched"
+        assert std.sys.Fs.exists("$root/${report.plan.output}/release.json")?
+    }
+}
+
+// Reuse Web's real mixed publication and SQLite example, including the
+// distinct package and serve commands. Exclude workspace-only test grants.
+priv fn mixed_rehearsal_fixture(root: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.NotFound, sql.Error } {
+    copy_workspace_sources("probes/publication", root)?
+    for part in ["web", "server"] {
+        let path = "$root/framework/vamp_$part"
+        copy_workspace_sources(part, path)?
+        let manifest = std.sys.Fs.read_text("$path/package.blood")?
+        let fields = manifest.split_once("// vamp:begin workspace tests")?.before
+        std.sys.write_text("$path/package.blood", "${fields.trim_end()}\n}\n")?
+    }
+    std.sys.write_text("$root/workspace.blood", r#"Workspace {
+    members: [".", "framework/vamp_web", "framework/vamp_server"]
+    toolchain: "0.0.30"
+    grants: [
+        Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] },
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}
+"#)?
+    let _ = compiler_ok(root, ["pkg", "lock"])?
+    std.sys.Fs.make_dir_all("$root/storage/databases")?
+    delivery_fixture("$root/storage/databases/development.sqlite3")?
+}
+
+@timeout(ms: 1_500_000)
+test "mixed rehearsal verifies the server and pages together without replacing the active snapshot" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("garden")?
+        mixed_rehearsal_fixture(root)?
+        let original = "$root/tmp/releases/mixed"
+        std.sys.Fs.make_dir_all(original)?
+        std.sys.write_text("$original/index.html", "previous")?
+        let db = "$root/storage/databases/development.sqlite3"
+        let before = std.sys.Fs.read(db)?
+        let report = run_rehearsal(cli, root, "mixed")?
+        assert report.probe == "/" && report.shutdown && report.migrations.is_empty()
+        let payload = "$root/${report.plan.output}"
+        let pair = vamp_web.read_mixed_bundle(payload)?
+        assert pair.delivery == "static"
+        assert !std.sys.Fs.read_text("$payload/public/index.html")?.contains("PRIVATE BODY")
+        assert std.sys.Fs.read_text("$original/index.html")? == "previous" && std.sys.Fs.read(db)? == before
+    }
+}

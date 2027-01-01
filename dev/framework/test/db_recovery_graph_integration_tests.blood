@@ -1,0 +1,127 @@
+namespace vamp_test
+
+@timeout(ms: 180_000)
+test "graph recovery remaps a comment and story, retains the section and keeps former readers out" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let operator = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_HISTORY_EXAMPLE")
+        if operator is .None || client is .None {
+            std.r#test.skip("Select a graph recovery operator and the matching hc_example")
+        }
+        let helper = operator ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let fixture = std.sys.command(example)
+        fixture.env = .Some([])
+        fixture.cwd = root.clone()
+        fixture.timeout_ns = 30_000_000_000
+        let direct = std.sys.command(helper)
+        direct.env = .Some([])
+        direct.cwd = root.clone()
+        direct.timeout_ns = 30_000_000_000
+        let cmd = std.sys.command(cli)
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", "UNRELATED_TOKEN=fixture-private-token"])
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 30_000_000_000
+
+        let source = "$root/fixture-private graph"
+        let created = std.json.Value.parse(recovery_process(fixture, ["recover-graph", source.clone()])?)?
+        assert created.get("project")?.as_u64() == .Some(8) && created.get("rows")?.as_u64() == .Some(3)
+        let before = "$source/earlier"
+        let current = "$source/current"
+        let target = "$root/fixture-private prepared"
+        let access = "$source/access.json"
+        let selection = "$source/graph.json"
+        let saved = "$root/fixture-private plan.json"
+        let search = "$source/incoming.json"
+        let lookup: Vec<str> = ["recovery", "graph-incoming", before.clone(), current.clone(), access.clone(), search.clone()]
+        let original = recovery_process(direct, lookup)?
+        let incoming = recovery_process(cmd, ["db", "recovery", "graph-incoming", before.clone(), current.clone(),
+            access.clone(), search, "--json"])?
+        let found = std.json.decode<CliResponse>(incoming)?
+        let matches = found.data.get("recovery")?
+        assert found.ok && original == "${std.json.encode(matches)}\n" && !std.sys.Fs.exists(target)?
+        assert matches == std.json.Value.parse(r#"{"version":1,"project":8,"row":7,"revision":3,"current_revision":0,
+            "child_tables":1,"matches":[{"child":1,"row":41,"revision":4,"links":[1],"current_revision":0}]}"#)?
+        let parents = "$source/outgoing.json"
+        let expected = recovery_process(direct, ["recovery", "graph-outgoing", before.clone(), current.clone(),
+            access.clone(), parents.clone()])?
+        let outgoing: Vec<str> = ["db", "recovery", "graph-outgoing", before.clone(), current.clone(),
+            access.clone(), parents]
+        assert recovery_process(cmd, outgoing)? == expected
+        outgoing.push("--json")
+        let report = std.json.decode<CliResponse>(recovery_process(cmd, outgoing)?)?
+        let references = report.data.get("recovery")?
+        assert report.ok && expected == "${std.json.encode(references)}\n" && !std.sys.Fs.exists(target)?
+        assert references == std.json.Value.parse(r#"{"version":1,"project":8,"row":41,"revision":4,"current_revision":0,
+            "parent_tables":2,"links":[{"parent":1,"row":7,"revision":3,"current_revision":0},
+            {"parent":2,"row":5,"revision":2,"current_revision":6}]}"#)?
+        outgoing[6] = "$source/incoming.json"
+        let wrong = std.json.decode<CliResponse>(recovery_process(cmd, outgoing, 2)?)?
+        assert !wrong.ok && wrong.errors[0].get("code")? == .Str("VAMP_RECOVERY_USAGE")
+        let raw = recovery_process(cmd, ["db", "recovery", "graph-plan", before.clone(), current.clone(),
+            target.clone(), access.clone(), selection.clone(), "--json"])?
+        let envelope = std.json.decode<CliResponse>(raw)?
+        let plan = envelope.data.get("recovery")?
+        assert envelope.ok && plan.get("status")? == .Str("review") && !std.sys.Fs.exists(target)?
+        let approval = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        private_recovery_input(saved, std.json.encode(plan))?
+        let safe = recovery_process(cmd, ["db", "recovery", "graph-preview", saved.clone()])?
+        assert safe == recovery_process(direct, ["recovery", "graph-preview", saved.clone()])?
+        for secret in ["approval", "binding", "archive", "digest", "owner", "grant", "principal", "role",
+            "comments", "stories", "sections", approval.clone()] {
+            assert !safe.contains(secret)
+        }
+        let preview = std.json.Value.parse(safe)?
+        let review = preview.get("review_id")?.as_str() ?? fail std.NotFound {}
+        assert preview.get("version")?.as_u64() == .Some(4)
+        assert review == std.enc.hex_32(std.crypto.sha256("hc-graph-preview-1/$approval"))
+        let change = plan.get("change")?
+        let graph = preview.get("graph")?
+        assert change.get("project")? == graph.get("project")? && graph.get("project")?.as_u64() == .Some(8)
+        for (i, table, old, replacement) in [(0u64, "comments", 41u64, 73u64), (1, "stories", 7, 18), (2, "sections", 5, 0)] {
+            let private = change.get("rows")?.at(i)?
+            let public = graph.get("rows")?.at(i)?
+            assert private.get("table")? == .Str(table.clone()) && public.get("table")?.as_u64() == .Some(i+1)
+            assert public.get("row")?.as_u64() == .Some(old) && public.get("replacement")?.as_u64() == .Some(replacement)
+            for field in ["row", "source_revision", "replacement", "revision", "fields", "parents"] {
+                assert private.get(field)? == public.get(field)?
+            }
+            let revision = if replacement == 0 { 6u64 } else { 1u64 }
+            assert public.get("revision")?.as_u64() == .Some(revision)
+        }
+        assert preview.get("checks")? == plan.get("checks")? && safe.contains("related_graph")
+        let apply: Vec<str> = ["db", "recovery", "graph-apply", before, current, target.clone(), access,
+            selection.clone(), review.clone(), "--json"]
+        let rejected = recovery_process(cmd, apply, 2)?
+        assert !rejected.contains(review) && !rejected.contains(approval) && !std.sys.Fs.exists(target)?
+        assert std.json.decode<CliResponse>(rejected)?.errors[0].get("code")? == .Str("VAMP_RECOVERY_USAGE")
+
+        // Identical JSON in a different file cannot reuse the reviewed approval.
+        let other = "$root/fixture-private other.json"
+        private_recovery_input(other, std.sys.Fs.read_text(selection)?)?
+        apply[8] = approval.clone()
+        apply[7] = other
+        let changed = recovery_process(cmd, apply, 2)?
+        assert !changed.contains(approval) && !std.sys.Fs.exists(target)?
+        apply[7] = selection
+        for status in ["prepared", "replayed"] {
+            let applied = recovery_process(cmd, apply)?
+            assert !applied.contains(approval) && !applied.contains("approval")
+            let reply = std.json.decode<CliResponse>(applied)?
+            let receipt = reply.data.get("recovery")?
+            assert reply.ok && receipt.get("status")? == .Str(status.clone())
+            for key in ["earlier", "current", "output", "access", "change", "checks"] {
+                assert receipt.get(key)? == plan.get(key)?
+            }
+        }
+        let checked = std.json.Value.parse(recovery_process(fixture, ["check-graph", target.clone()])?)?
+        assert checked.get("comment")?.as_u64() == .Some(73) && checked.get("story")?.as_u64() == .Some(18)
+        assert checked.get("section")?.as_u64() == .Some(5) && checked.get("revision")?.as_u64() == .Some(6)
+        assert checked.get("former_reader_rows")?.as_u64() == .Some(0)
+    }
+}

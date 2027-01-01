@@ -1,0 +1,98 @@
+namespace vamp
+
+test "Cloud short forms inherit editor help, examples, arguments and safety flags" {
+    let inventory = immediate(["commands", "--json"]).body.data.commands
+    for name in ["login", "logout", "whoami", "logs", "rollback"] {
+        let short = immediate([name.clone(), "--help", "--json"])
+        let full = immediate(["help", "cloud", name.clone(), "--json"])
+        assert short.body.ok && short.body.command == "help" && short.json
+        let alias = short.body.data.commands[0]
+        let canonical = full.body.data.commands[0]
+        assert alias.path == name && inventory.contains(alias)
+        assert alias.usage == canonical.usage.replace("vamp cloud $name", "vamp $name")
+        assert alias.description == canonical.description && alias.arguments == canonical.arguments
+        assert alias.requires_app == canonical.requires_app && alias.mutating == canonical.mutating
+        assert !alias.examples.is_empty() && alias.examples.len() == canonical.examples.len()
+        for i in 0..alias.examples.len() {
+            assert alias.examples[i] == canonical.examples[i].replace("vamp cloud $name", "vamp $name")
+        }
+        assert immediate(["help", name.clone()]).body.data.commands == [alias.clone()]
+    }
+}
+
+test "Cloud dispatch keeps the requested command spelling separate from the local operation" {
+    let commands: Vec<Vec<str>> = [["login", "--origin", CLI_ORIGIN.clone()], ["logout"], ["whoami"],
+        ["logs", "--package", "weather", "--release", "4"],
+        ["rollback", "--release", "4", "--rehearse", "--package", "weather"]]
+    for words in commands {
+        let short = words.clone()
+        short.push("--json")
+        let invocation = dispatch(short)
+        let .Cloud(alias) = invocation.action else { fail std.NotFound {} }
+        assert invocation.json && invocation.cloud_alias == words[0] && alias.name == "cloud ${words[0]}"
+        let canonical: Vec<str> = ["--json", "cloud"]
+        for word in words { canonical.push(word.clone()) }
+        let original = dispatch(canonical)
+        let .Cloud(request) = original.action else { fail std.NotFound {} }
+        assert original.cloud_alias.is_empty() && request.name == alias.name
+        assert request.package == alias.package && request.target == alias.target && request.origin == alias.origin
+        assert request.operation == alias.operation && request.apply == alias.apply
+    }
+    let approval = std.text.repeat("e", 64)
+    let chosen = dispatch(["--json", "rollback", "--rehearse", "--release", "9", "--apply", approval.clone()])
+    assert chosen.json && chosen.action is .Cloud(op) && op.operation == "rollback" && op.apply == approval && op.target == 9
+    let db = dispatch(["db", "rollback", "2", "--dry-run"])
+    assert db.cloud_alias.is_empty() && db.action is .Database(req) && req.preview && req.rollback == .Some(2)
+    assert immediate(["rollback", "--release", "3"]).body.errors[0].code == "VAMP_COMING_SOON"
+}
+
+test "Cloud short forms never accept hosted credentials, hidden payloads or mixed operations" {
+    let invalid: Vec<Vec<str>> = [["login", "--origin", "https://fixture-private.test"],
+        ["login", "--token=fixture-private"], ["logout", "fixture-private"], ["whoami", "--token", "fixture-private"],
+        ["logs", "--origin", "fixture-private"], ["logs", "--release", "3", "--release", "4"],
+        ["rollback", "--rehearse", "--release", "1", "--apply", "fixture-private"],
+        ["rollback", "--rehearse", "--retry", "1"], ["rollback", "--rehearse", "--release", "1", "--dry-run"]]
+    for words in invalid {
+        let args = words.clone()
+        args.push("--json")
+        let error = immediate(args)
+        assert error.json && error.status is .Usage && error.body.command == words[0]
+        assert error.body.errors[0].code == "VAMP_CLOUD_OPTIONS" && !render(error).contains("fixture-private")
+        assert error.body.next == ["vamp help ${words[0]}"]
+        args.push("--help")
+        let help = immediate(args)
+        assert help.body.ok && help.body.command == "help" && !render(help).contains("fixture-private")
+    }
+    for name in ["login", "logout", "whoami", "logs", "rollback"] {
+        let short = immediate(["help", name.clone(), "fixture-private", "--json"])
+        let full = immediate(["help", "cloud", name.clone(), "fixture-private", "--json"])
+        assert short.status is .Usage && full.status is .Usage
+        assert !render(short).contains("fixture-private") && !render(full).contains("fixture-private")
+    }
+}
+
+test "short and long Cloud account commands share the same private session and revocation" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}) } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "alias-account")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let code = std.text.repeat("a", 64)
+        let token = std.text.repeat("b", 64)
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        std.sys.Env.Test.set("VAMP_CLOUD_CODE", code)
+        let grant = "{\"actor\":11,\"email\":\"dev@example.test\",\"expires\":123,\"token\":\"$token\"}"
+        http.ClientStubCtrl.on_post("/cli/v1/login", 200, grant)
+        http.ClientStubCtrl.on_get("/cli/v1/account", 200, "{\"actor\":11,\"email\":\"dev@example.test\",\"expires\":123}")
+        http.ClientStubCtrl.on_post("/cli/v1/logout", 200, "{}")
+        let inputs: Vec<Vec<str>> = [["login", "--origin", CLI_ORIGIN.clone()], ["cloud", "whoami"], ["logout"]]
+        for words in inputs {
+            let .Cloud(request) = dispatch(words).action else { fail std.NotFound {} }
+            let result = run_cloud(request)
+            assert result.body.ok && !std.json.encode(result.body).contains(code) && !std.json.encode(result.body).contains(token)
+        }
+        assert !std.sys.Fs.exists("$root/vamp/cloud.json")? && http.ClientStubCtrl.request_count() == 3
+        let .Cloud(who) = dispatch(["whoami"]).action else { fail std.NotFound {} }
+        assert run_cloud(who).body.errors[0].code == "VAMP_CLOUD_LOGIN"
+        assert http.ClientStubCtrl.request_count() == 3
+    }
+}

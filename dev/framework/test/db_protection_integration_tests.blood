@@ -62,6 +62,13 @@ test "protection approves the selected publication, verifies replacements and ke
         assert std.sys.Fs.list("$root/window state")?.is_empty() && std.sys.Fs.list("$root/fixture-private-vault")?.is_empty()
         std.sys.write_text("$root/protection.json", policy)?
         assert protection_call(cmd, apply)?.get("status")? == .Str("applied")
+        let local = cmd.clone()
+        local.env = .Some(["VAMP_HC_MAINTAIN=$helper"])
+        let lag = ["lag", "window state", "3600"]
+        let empty = protection_call(local, lag)?
+        assert empty.get("target")? == .Str("primary") && empty.get("status")? == .Str("unmeasured")
+        assert empty.get("reason")? == .Str("no_copy") && empty.get("alert")? == .Bool(true)
+        assert empty.get("observation")? == .Null
         let tick = ["tick", "window state"]
         let initial = protection_call(cmd, tick)?
         assert initial.get("status")? == .Str("verified") && initial.get("sequence")? == before.get("sequence")?
@@ -73,6 +80,12 @@ test "protection approves the selected publication, verifies replacements and ke
         std.sys.write_text("$root/trusted status.json", after.replace("\"gap\":\"\"", "\"gap\":\"capacity\""))?
         assert protection_call(cmd, review, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
         std.sys.write_text("$root/trusted status.json", after)?
+        let backlog = protection_call(local, lag)?
+        let queued = backlog.get("observation")?
+        assert backlog.get("status")? == .Str("within_goal") && backlog.get("alert")? == .Bool(false)
+        assert queued.get("protected_sequence")? == before.get("sequence")? && queued.get("latest_sequence")? == later.get("sequence")?
+        assert queued.get("protected_ns")? == before.get("utc_ns")? && queued.get("latest_ns")? == later.get("utc_ns")?
+        assert (queued.get("pending_sequences")?.as_u64() ?? 0) > 0 && queued.get("first_pending_ns")? != .Null
         let next = protection_call(cmd, review)?
         assert next.get("expires_after_export")?.at(0)? == .Str(prior.clone())
         assert next.get("newest_ns")? == later.get("utc_ns")?
@@ -95,8 +108,6 @@ test "protection approves the selected publication, verifies replacements and ke
         let id = latest.get("id")?.as_str() ?? fail std.NotFound {}
         assert id != prior && !std.sys.Fs.exists("$root/fixture-private-vault/hc-history-$prior.hcb")?
         assert !std.sys.Fs.exists("$root/window state/hc-history-$prior.json")?
-        let local = cmd.clone()
-        local.env = .Some(["VAMP_HC_MAINTAIN=$helper"])
         let state = protection_call(local, ["status", "window state"])?
         assert state.get("status")? == .Str("active") && state.get("copies")?.at(0)?.get("id")? == .Str(id.clone())
         if (try next.get("projects")) is .Ok(projects) { assert state.get("projects")? == projects }
@@ -104,8 +115,16 @@ test "protection approves the selected publication, verifies replacements and ke
         assert rehearsal.get("id")? == .Str(id.clone()) && rehearsal.get("recorded_lag")? == .Str("within_goal")
         assert rehearsal.get("observed")?.get("latest_sequence")? == later.get("sequence")?
         assert rehearsal.get("protected_ns")? == later.get("utc_ns")?
+        let caught_up = protection_call(local, lag)?
+        assert caught_up.get("status")? == .Str("within_goal") && caught_up.get("alert")? == .Bool(false)
+        let measured = caught_up.get("observation")?
+        assert measured.get("protected_sequence")? == later.get("sequence")?
+        assert measured.get("lag_ns")?.as_u64() == .Some(0) && measured.get("first_pending_ns")? == .Null
         assert protection_call(local, ["status", "window state"])? == state
         assert protection_call(local, ["cancel", "window state"])?.get("status")? == .Str("cancelled")
+        let inactive = protection_call(local, lag)?
+        assert inactive.get("active")? == .Bool(false) && inactive.get("alert")? == .Bool(true)
+        assert inactive.get("status")? == .Str("within_goal") && inactive.get("observation")? == measured
         assert protection_call(local, tick)?.get("status")? == .Str("cancelled")
         let stopped = protection_call(local, ["status", "window state"])?
         let latest_id = stopped.get("copies")?.at(0)?.get("id")?.as_str() ?? fail std.NotFound {}
@@ -122,6 +141,7 @@ test "protection approves the selected publication, verifies replacements and ke
         let _ = sealed_call(cmd, ["recover", "window state", id.clone(), at, "recovered"])?
         history_example(example, root, ["recovered/database.hcx", "read"], "likes=1 matches=0")?
         local.env = .Some(["VAMP_HC_MAINTAIN=$cli", "HC_BACKUP_KEY_BACKUP_KEY=fixture-private"])
+        assert protection_call(local, lag, 1)?.get("code")? == .Str("VAMP_PROTECTION_INCOMPATIBLE")
         assert protection_call(local, review, 1)?.get("code")? == .Str("VAMP_PROTECTION_INCOMPATIBLE")
         local.env = .Some(["VAMP_HC_MAINTAIN=fixture-private"])
         assert protection_call(local, review, 1)?.get("code")? == .Str("VAMP_PROTECTION_TOOL")

@@ -1,0 +1,292 @@
+namespace vamp
+
+priv const GRAPH_REPORT_BYTES: u64 = 16_384
+priv const GRAPH_PREVIEW_BYTES: u64 = 8192
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryIncomingMatch {
+    child: u64
+    row: i64
+    revision: i64
+    links: Vec<u64>
+    current_revision: i64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryIncoming {
+    version: i64
+    project: i64
+    row: i64
+    revision: i64
+    current_revision: i64
+    child_tables: u64
+    matches: Vec<RecoveryIncomingMatch>
+}
+
+// A current ID can have been reused. Only the earlier backup establishes
+// these references. Each link is a distinct foreign key declaration slot.
+priv fn recovery_incoming_result(raw: str) -> bool {
+    if raw.len() >= GRAPH_REPORT_BYTES { return false }
+    let r = std.json.decode<RecoveryIncoming>(raw) ?? return false
+    if r.version != 1 || r.project < 1 || r.row < 1 || r.revision < 1 || r.current_revision < 0 ||
+        r.child_tables < 1 || r.child_tables > 15 || r.matches.len() > 64 || std.json.encode(r) != raw { return false }
+    let child = 0u64
+    let row = 0i64
+    for m in r.matches {
+        if m.child == 0 || m.child > r.child_tables || m.row <= 0 || m.revision <= 0 || m.current_revision < 0 ||
+            m.child < child || (m.child == child && m.row <= row) ||
+            m.links.is_empty() || m.links.len() > 16 { return false }
+        let last = 0u64
+        for slot in m.links {
+            if slot <= last || slot > 16 { return false }
+            last = slot
+        }
+        child = m.child
+        row = m.row
+    }
+    true
+}
+
+@derive(std.Json, Eq, Copy)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryOutgoingLink {
+    parent: u64
+    row: i64
+    revision: i64
+    current_revision: i64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryOutgoing {
+    version: i64
+    project: i64
+    row: i64
+    revision: i64
+    current_revision: i64
+    parent_tables: u64
+    links: Vec<RecoveryOutgoingLink>
+}
+
+// Array position identifies the foreign key. Two keys can point to the
+// same parent row, which must have one revision in each backup.
+priv fn recovery_outgoing_result(raw: str) -> bool {
+    if raw.len() >= GRAPH_REPORT_BYTES { return false }
+    let r = std.json.decode<RecoveryOutgoing>(raw) ?? return false
+    if r.version != 1 || r.project < 1 || r.row < 1 || r.revision < 1 || r.current_revision < 0 ||
+        r.parent_tables < 1 || r.parent_tables > 15 || r.links.len() < r.parent_tables ||
+        r.links.len() > 16 || std.json.encode(r) != raw { return false }
+    let seen = Vec.filled<bool>(r.parent_tables, false)
+    for i in 0u64..r.links.len() {
+        let link = r.links[i]
+        if link.parent < 1 || link.parent > r.parent_tables || link.row < 1 ||
+            link.revision < 1 || link.current_revision < 0 { return false }
+        seen[link.parent - 1] = true
+        for j in 0u64..i {
+            let prior = r.links[j]
+            if prior.parent == link.parent && prior.row == link.row && prior != link { return false }
+        }
+    }
+    !seen.contains(false)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryGraphRow {
+    table: str
+    row: i64
+    source_revision: i64
+    replacement: i64
+    revision: i64
+    fields: u64
+    parents: Vec<u64>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryGraphChange {
+    project: i64
+    rows: Vec<RecoveryGraphRow>
+    receipt_table_created: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryGraphReceipt {
+    version: i64
+    status: str
+    earlier: HistoryRecovery
+    current: HistoryRecovery
+    output: HistoryRecovery
+    binding: str
+    access: RecoveryAccess
+    change: RecoveryGraphChange
+    checks: Vec<str>
+    @std.Json(omit_empty) approval: str = ""
+}
+
+// Studio receives table ordinals in first-appearance order. A table name,
+// authority digest or approval is never a field in this public document.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryGraphSlot {
+    table: u64
+    row: i64
+    source_revision: i64
+    replacement: i64
+    revision: i64
+    fields: u64
+    parents: Vec<u64>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryGraphSelection {
+    project: i64
+    rows: Vec<RecoveryGraphSlot>
+    receipt_table_created: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryGraphPreview {
+    version: i64
+    review_id: str
+    sequence: u64
+    prepared_sequence: u64
+    records: u64
+    access: RecoveryCounts
+    cancelled_uploads: u64
+    checks: Vec<str>
+    earlier_sequence: u64
+    graph: RecoveryGraphSelection
+}
+
+priv fn recovery_graph_selection(change: RecoveryGraphChange) -> Option<RecoveryGraphSelection> {
+    if change.rows.len() < 2 || change.rows.len() > 16 { return .None }
+    let names = Vec.new<str>()
+    let rows = Vec.new<RecoveryGraphSlot>()
+    for r in change.rows {
+        if !recovery_related_table(r.table) || r.parents.len() > 16 { return .None }
+        if !names.contains(r.table) { names.push(r.table.clone()) }
+        let ordinal = names.index_of(r.table) ?? return .None
+        rows.push(RecoveryGraphSlot { table: ordinal + 1, row: r.row, source_revision: r.source_revision,
+            replacement: r.replacement, revision: r.revision, fields: r.fields, parents: r.parents.clone() })
+    }
+    .Some(RecoveryGraphSelection { project: change.project, rows, receipt_table_created: change.receipt_table_created })
+}
+
+// Parent slots are in request order, including repeated foreign keys. A
+// bounded pass propagates membership in both directions, but marks a row
+// ready only after all its parents are ready. Cycles never become ready.
+priv fn recovery_graph_connected(rows: [RecoveryGraphSlot]) -> bool {
+    let linked = Vec.filled<bool>(rows.len(), false)
+    let ready = Vec.filled<bool>(rows.len(), false)
+    linked[0] = true
+    for _ in 0u64..rows.len() {
+        for i in 0u64..rows.len() {
+            let complete = true
+            for parent in rows[i].parents {
+                let j = parent - 1
+                if linked[i] || linked[j] {
+                    linked[i] = true
+                    linked[j] = true
+                }
+                if !ready[j] { complete = false }
+            }
+            if complete { ready[i] = true }
+        }
+    }
+    !linked.contains(false) && !ready.contains(false)
+}
+
+priv fn recovery_graph_restored(graph: RecoveryGraphSelection) -> Option<u64> {
+    let rows = graph.rows
+    let count = rows.len()
+    if graph.project < 1 || count < 2 || count > 16 || rows[0].replacement == 0 { return .None }
+    let tables = 0u64
+    let restored = 0u64
+    let edges = 0u64
+    for i in 0u64..count {
+        let r = rows[i]
+        if r.table == 0 || r.table > tables + 1 || r.row <= 0 || r.source_revision <= 0 ||
+            r.replacement < 0 || r.replacement == r.row || r.parents.len() > 16 { return .None }
+        if r.table > tables { tables += 1 }
+        if r.replacement == 0 {
+            if r.revision < r.source_revision || r.fields != 0 { return .None }
+        } else {
+            if r.revision != 1 || r.fields < r.parents.len() || r.fields > 62 { return .None }
+            restored += 1
+        }
+        edges += r.parents.len()
+        if edges > 64 { return .None }
+        for slot in r.parents {
+            if slot == 0 || slot > count || slot == i + 1 ||
+                (r.replacement == 0 && rows[slot - 1].replacement != 0) { return .None }
+        }
+        // Compare only validated slots. Each foreign key can point to a
+        // different row, but its target table is fixed by the schema.
+        for j in 0u64..i {
+            let prev = rows[j]
+            if prev.table != r.table { continue }
+            if prev.row == r.row || prev.row == r.replacement || prev.replacement == r.row ||
+                (r.replacement > 0 && prev.replacement == r.replacement) ||
+                prev.parents.len() != r.parents.len() ||
+                (prev.replacement > 0 && r.replacement > 0 && prev.fields != r.fields) { return .None }
+            for k in 0u64..r.parents.len() {
+                if rows[prev.parents[k] - 1].table != rows[r.parents[k] - 1].table { return .None }
+            }
+        }
+    }
+    if !recovery_graph_connected(rows) { return .None }
+    .Some(restored)
+}
+
+priv fn recovery_graph_access(records: u64, a: RecoveryCounts, checks: Vec<str>,
+    graph: RecoveryGraphSelection) -> Option<u64> {
+    if a.members == 0 || !recovery_counts(records, .None, .Some(a), .None, 0, checks, false, true) { return .None }
+    let restored = recovery_graph_restored(graph) ?? return .None
+    if records - a.current_members - a.current_shares < graph.rows.len() - restored { return .None }
+    .Some(restored)
+}
+
+priv fn recovery_graph_preview(raw: str) -> bool {
+    if raw.len() > GRAPH_PREVIEW_BYTES { return false }
+    let p = std.json.decode<RecoveryGraphPreview>(raw) ?? return false
+    std.json.encode(p) == raw && p.version == 4 && protection_digest(p.review_id) && p.cancelled_uploads == 0 &&
+        p.earlier_sequence < p.sequence && p.prepared_sequence > p.sequence && p.prepared_sequence - p.sequence == 2 &&
+        recovery_graph_access(p.records, p.access, p.checks, p.graph).is_some()
+}
+
+priv fn recovery_graph_totals(r: RecoveryGraphReceipt) -> bool {
+    let a = recovery_access_counts(r.access) ?? return false
+    let graph = recovery_graph_selection(r.change) ?? return false
+    let restored = recovery_graph_access(r.current.records, a, r.checks, graph) ?? return false
+    // Each restored row adds one application record and one durable receipt.
+    let added = a.members + a.shares + 2 * restored
+    let tables = if graph.receipt_table_created { 1u64 } else { 0u64 }
+    r.output.sequence - r.current.sequence == 2 &&
+        r.output.tables >= r.current.tables && r.output.tables - r.current.tables == tables &&
+        r.output.records >= added && r.output.records - added == r.current.records - a.current_members - a.current_shares
+}
+
+priv fn recovery_graph_result(args: [str], value: std.json.Value) -> bool {
+    let raw = std.json.encode(value)
+    if args[1] == "graph-incoming" { return args.len() == 6 && args[4] != "studio" && recovery_incoming_result(raw) }
+    if args[1] == "graph-outgoing" { return args.len() == 6 && args[4] != "studio" && recovery_outgoing_result(raw) }
+    if args[1] == "graph-preview" { return args.len() == 3 && recovery_graph_preview(raw) }
+    let apply = args[1] == "graph-apply"
+    if raw.len() >= GRAPH_REPORT_BYTES || (!apply && args[1] != "graph-plan") ||
+        !recovery_related_arguments(args[2..args.len()], apply) { return false }
+    let r = std.json.decode<RecoveryGraphReceipt>(raw) ?? return false
+    if std.json.encode(r) != raw || r.version != 1 || !protection_digest(r.binding) ||
+        !recovery_archives(r.earlier, r.current, r.output) || !recovery_graph_totals(r) { return false }
+    let token = if apply { args[7].clone() } else { r.approval.clone() }
+    if !protection_digest(token) || (!apply && r.status != "review") ||
+        (apply && (!r.approval.is_empty() || (r.status != "prepared" && r.status != "replayed"))) { return false }
+    r.status = "review"
+    r.approval = ""
+    std.enc.hex_32(std.crypto.sha256("hc-graph-recovery-1/${std.json.encode(r)}")) == token
+}

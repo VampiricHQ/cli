@@ -1,0 +1,140 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct EditorOptions {
+    @cli.Command(positional: true)
+    test_id: str
+    write: bool = false
+}
+
+@derive(cli.Command)
+priv struct ReproduceOptions {
+    @cli.Command(positional: true)
+    file: str
+    output: Option<str> = .None
+}
+
+priv fn developer_commands() -> Vec<Command> {
+    [
+        .{ handler: .Completions, info: .{ path: "completions", usage: "vamp completions bash|fish|zsh",
+            arguments: ["bash|fish|zsh"], description: "Print a completion script from the installed command registry.",
+            examples: ["vamp completions bash", "vamp completions fish", "vamp completions zsh"] } },
+        .{ handler: .Editor, info: .{ path: "editor", usage: "vamp editor TEST_ID [--write]",
+            arguments: ["TEST_ID", "[--write]"], description: "Preview or save a JB Blood run configuration for one exact test.",
+            mutating: true, examples: ["vamp editor 'garden.one post' --json"] } },
+        .{ handler: .Reproduce, info: .{ path: "reproduce", usage: "vamp reproduce FILE [--output NEW_DIR]",
+            arguments: ["FILE", "[--output NEW_DIR]"], description: "Verify a compiler error in a standalone one-file package before saving a reproducer.",
+            mutating: true, examples: ["vamp reproduce src/value.blood --json", "vamp reproduce value.blood --output issue"] } },
+    ]
+}
+
+// Only static, validated command words are emitted into shell syntax.
+// All choices for a prefix come from the same discovery data as help.
+priv fn completion_words(items: [CommandInfo], prefix: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for item in items {
+        let rest = if prefix.is_empty() { item.path.clone() } else { item.path.strip_prefix("$prefix ") ?? continue }
+        let word = rest.split(" ")[0]
+        if pkg_label(word) && !words.contains(word) { words.push(word.clone()) }
+    }
+    words
+}
+
+priv fn completion_script(items: [CommandInfo], args: [str]) -> Reply {
+    if args.len() != 1 || (args[0] != "bash" && args[0] != "fish" && args[0] != "zsh") {
+        return usage_error("completions", code: "VAMP_COMPLETIONS", message: "Choose bash, fish or zsh.", next: "vamp help completions")
+    }
+    let shell = args[0]
+    let prefixes: Vec<str> = [""]
+    for item in items {
+        let prefix = ""
+        for word in item.path.split(" ") {
+            if !pkg_label(word) { break }
+            if !prefix.is_empty() && !prefixes.contains(prefix) { prefixes.push(prefix.clone()) }
+            if !prefix.is_empty() { prefix.push(" ") }
+            prefix.push(word)
+        }
+    }
+    let script = match shell {
+        "bash" => r#"_vamp_complete() {
+    local previous="${COMP_WORDS[*]:1:COMP_CWORD-1}" choices
+    case "$previous" in
+"#,
+        "zsh" => r#"#compdef vamp
+_vamp_complete() {
+    local previous="${(j: :)words[2,CURRENT-1]}" choices
+    case "$previous" in
+"#,
+        _ => "complete -c vamp -f\n",
+    }
+    for prefix in prefixes {
+        let choices = std.text.join(completion_words(items, prefix), " ")
+        if shell == "fish" {
+            let previous = if prefix.is_empty() { "vamp" } else { "vamp $prefix" }
+            script.push("complete -c vamp -f -n 'test (string join \" \" (commandline -opc)) = \"$previous\"' -a '$choices'\n")
+        } else {
+            script.push("        '$prefix') choices='$choices' ;;\n")
+        }
+    }
+    if shell == "bash" {
+        script.push(r#"    esac
+    COMPREPLY=( $(compgen -W "$choices --help --json" -- "${COMP_WORDS[COMP_CWORD]}") )
+}
+complete -F _vamp_complete vamp"#)
+    } else if shell == "zsh" {
+        script.push(r#"    esac
+    compadd -- ${=choices} --help --json
+}
+_vamp_complete "$@""#)
+    }
+    success("completions", Data { summary: script })
+}
+
+priv fn rerun_argv(name: str, issue: Diagnostic) -> Vec<str> {
+    if !issue.replay.is_empty() && witness_name(issue.replay) == .Some(issue.test_name.clone()) {
+        return ["vamp", "test", "--replay", issue.replay.clone()]
+    }
+    if !issue.test_name.is_empty() && issue.test_name != "unnamed test" && !issue.test_name.starts_with("-") {
+        return ["vamp", "test", "--exact", "-k", issue.test_name.clone()]
+    }
+    ["vamp", name.clone()]
+}
+
+priv fn editor_config(target: str, name: str) -> str {
+    let label = name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+    "<component name=\"ProjectRunConfigurationManager\">\n  <configuration default=\"false\" name=\"Vamp $label\" type=\"BloodTests\" factoryName=\"BloodTests\" target=\"$target\" test=\"$label\">\n    <method v=\"2\" />\n  </configuration>\n</component>"
+}
+
+priv fn editor_run(options: EditorOptions) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let app = tool_project(std.sys.Fs.resolve(".")?)?
+    let name = options.test_id
+    let bad = Diagnostic { code: "VAMP_EDITOR_TEST", message: "Select one exact test from vamp test --list in the current package." }
+    if safe_label(name) != name || !name.starts_with("${app.name}.") || (app.member != "." && !safe_relative(app.member)) { fail bad }
+    let child = run_blood(app, ["test", app.member.clone(), "--frozen", "--list", "--exact", "-k", name.clone()])?
+    let listed = std.json.decode<Report>(child.stdout) ?? fail bad
+    if child.status != 0 || listed.choices.len() != 1 || listed.choices[0].name != name { fail bad }
+    let issue = Diagnostic { code: "VAMP_TEST", message: "", test_name: name.clone() }
+    let data = Data { summary: editor_config(app.member, name), tests: [name.clone()] }
+    if options.write {
+        let dir = "${app.workspace}/.run"
+        if !inspect_path(app.workspace, ".run", true)? { std.sys.Fs.create_dir(dir)? }
+        let path = ".run/vamp-${upgrade_digest(name)[0..16]}.run.xml"
+        let content = "${data.summary}\n"
+        if inspect_path(app.workspace, path, false)? {
+            let existing = std.sys.Fs.read_regular_bounded_nofollow("${app.workspace}/$path", 8192)?
+            if (existing.to_str() ?? "") != content { fail plan_problem(path, "Preserve your edited run configuration.") }
+        } else { exclusive("${app.workspace}/$path", content)? }
+        data.files.push(path)
+    }
+    let result = success("editor", data)
+    result.body.data.rerun = rerun_argv("test", issue)
+    result
+}
+
+priv fn execute_editor(options: EditorOptions) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try { editor_run(options)? } catch {
+        std.sys.IoError { .. } => failure("editor", plan_problem(".run", "Check the workspace and run configuration directory.")),
+        issue => failure("editor", issue),
+    }
+}

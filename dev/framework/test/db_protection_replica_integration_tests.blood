@@ -135,6 +135,13 @@ test "replica policy keeps the old primary through a failed transfer and resumes
         cmd.env = .Some([operator.clone(), primary.clone(), secondary.clone(), key.clone(), "HC_BACKUP_RECEIPTS_RECOVERY=$receipts"])
         let stale = cmd.clone()
         stale.env = .Some([operator, primary, secondary, key, "HC_BACKUP_RECEIPTS_RECOVERY=$wrong"])
+        let monitor = cmd.clone()
+        monitor.env = .Some(["VAMP_HC_MAINTAIN=$helper", "HC_BACKUP_RECEIPTS_RECOVERY=$receipts"])
+        let without_receipts = cmd.clone()
+        without_receipts.env = .Some(["VAMP_HC_MAINTAIN=$helper"])
+        let lag = ["lag", "state", "3600"]
+        let earlier = std.json.Value.parse(before)?.get("receipt")?.get("sequence")?
+        let later = std.json.Value.parse(after)?.get("receipt")?.get("sequence")?
         let old_id = ""
         let first_set = ""
         for publication in [before, after] {
@@ -160,6 +167,16 @@ test "replica policy keeps the old primary through a failed transfer and resumes
         assert protection_call(stale, ["tick", "state"], 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
         let pending = protection_call(cmd, ["status", "state"])?
         assert pending.get("replica_pending")? == .Bool(true) && pending.get("retiring")?.at(0)? == .Str(old_id.clone())
+        let missing = protection_call(without_receipts, lag)?
+        assert missing.get("status")? == .Str("unmeasured") && missing.get("reason")? == .Str("receipt_unavailable")
+        assert missing.get("alert")? == .Bool(true) && missing.get("observation")? == .Null
+        let behind = protection_call(monitor, lag)?
+        assert behind.get("target")? == .Str("replica") && behind.get("replica_pending")? == .Bool(true)
+        assert behind.get("alert")? == .Bool(true) && behind.get("status")? == .Str("within_goal")
+        let seen = behind.get("observation")?
+        assert seen.get("protected_sequence")? == earlier && seen.get("latest_sequence")? == later
+        assert (seen.get("pending_sequences")?.as_u64() ?? 0) > 0
+        assert protection_call(cmd, ["status", "state"])? == pending
         let id = pending.get("copies")?.at(0)?.get("id")?.as_str() ?? fail std.NotFound {}
         assert id != old_id && std.sys.Fs.exists("$vault/hc-history-$old_id.hcb")? && std.sys.Fs.exists("$vault/hc-history-$id.hcb")?
         assert std.sys.Fs.list(wrong)?.is_empty()
@@ -177,5 +194,13 @@ test "replica policy keeps the old primary through a failed transfer and resumes
             let timeline = protection_call(cmd, ["timeline", "$receipts/$generation", "latest"])?
             assert timeline.get("id")? == .Str(expected.clone()) && timeline.get("originals")? == .Bool(false)
         }
+        let repaired = protection_call(monitor, lag)?
+        assert repaired.get("replica_pending")? == .Bool(false) && repaired.get("observation")?.get("protected_sequence")? == later
+        assert repaired.get("active")? == .Bool(false) && repaired.get("alert")? == .Bool(true)
+        std.sys.Fs.remove_tree("$root/archive folder")?
+        let offline = protection_call(monitor, lag)?
+        assert offline.get("status")? == .Str("unmeasured") && offline.get("reason")? == .Str("source_unavailable")
+        assert offline.get("observation")? == .Null && offline.get("alert")? == .Bool(true)
+        assert protection_call(cmd, ["status", "state"])? == final_state
     }
 }

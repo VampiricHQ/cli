@@ -65,7 +65,10 @@ test "offline installation rejects missing or modified Studio bytes and symlinks
         assert (try pack("/source", "0.0.1", [1], [], "MIT", "Guide")) is .Err
         let archive = fixture()?
         unpack(archive, "/stage", "0.0.1")?
+        assert studio_digest("/stage", "0.0.1") is .Some
+        assert studio_digest("/stage", "0.0.2") is .None
         std.sys.Fs.write("/stage/bin/hc_studio", [9,8])?
+        assert studio_digest("/stage", "0.0.1") is .None
         let modified: Option<Vec<u8>> = try repack("/stage", "0.0.1")
         assert modified is .None
         std.sys.Fs.remove("/stage/bin/hc_studio")?

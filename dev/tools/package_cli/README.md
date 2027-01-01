@@ -61,25 +61,35 @@ After extracting the archive, run `vamp new sample --yes` with that executable
 in a disposable directory. From `framework/`, verify the lock and runtime
 fingerprints against the unmodified sample.
 
-When testing the development CLI against the last stock publication,
-set `VAMP_TEST_FACTORY_WEB` to that Web release's absolute `framework/web`
-directory and generate the sample with `--local "$VAMP_TEST_FACTORY_WEB"`.
-The adjacent `server` directory must come from the same release.
-This selects the input to the generator test. The expected runtime and
-lock fingerprints stay fixed. For a release candidate use the bundled
-sources and leave this variable unset.
+For a release candidate use the bundled sources and leave
+`VAMP_TEST_FACTORY_WEB` unset. The [paired runtime](../../../publication_runtime.blood)
+and the [Web 0.0.19 compatibility build](../../toolchains/web-0.0.19/vamp/publication_runtime.blood)
+each accept one exact publication fingerprint. Use the matching build
+for each test. To test a second copy of the same sources, set
+`VAMP_TEST_FACTORY_WEB` to its absolute `framework/web` directory and
+generate the sample with `--local "$VAMP_TEST_FACTORY_WEB"`. The adjacent
+`server` must match. This variable cannot change a build's expected
+fingerprints. Never change a pin to allow an unreviewed checkout.
+
+Run the [component and documentation checks](../../../docs/release-verification.md)
+on the extracted directory before publishing. A successful archive
+verification alone only confirms the contents of the package.
 
 ```sh
 VAMP_TEST_FACTORY_APP=/absolute/path/to/sample \
   blood test --frozen --engine native --show-output vamp/factory_tests.blood
 VAMP_TEST_AUTO_CLI=/absolute/path/to/extracted/bin/vamp \
   blood test --frozen --engine native test/automatic_browser_tests.blood
+VAMP_TEST_EXTENSION_CLI=/absolute/path/to/extracted/bin/vamp \
+  blood test --frozen --engine native --show-output test/extension_install_smoke_tests.blood
 VAMP_TEST_LIGHTHOUSE_CLI=/absolute/path/to/extracted/bin/vamp \
   blood test --frozen --engine native test/lighthouse_smoke_tests.blood
 VAMP_TEST_PREVIOUS_CLI=/absolute/path/to/previous/bin/vamp \
   VAMP_TEST_UPGRADE_CLI=/absolute/path/to/extracted/bin/vamp \
   blood test --frozen --engine native test/publication_upgrade_smoke_tests.blood
 ```
+
+The extension test checks Docs and all 25 starters added in 0.0.22. It needs Git access to the published tags and Botan 3 for linked sign-in. It tests a preview, installation in an independent app, the resolved lock entry and reinstallation over an edited starter. Set `VAMP_TEST_EXTENSION_NAME=docs` to focus on one case or use a comma-separated list.
 
 The browser test needs matching Chromium and ChromeDriver executables.
 Use the two complete distributions for the publication upgrade test. It checks

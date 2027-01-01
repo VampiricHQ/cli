@@ -1,0 +1,116 @@
+namespace vamp_test
+
+priv fn project_upgrade_call(cli: str, root: str, web: str, approval: str = "", error: str = "") -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.args = ["upgrade", "--local", web.clone(), "--rewrite", "namespace-semicolon", "--json"]
+    if !approval.is_empty() { cmd.args.push("--apply"); cmd.args.push(approval.clone()) }
+    cmd.timeout_ns = 3_600_000_000_000
+    let out = std.sys.Process.run_status(cmd)?
+    let reply = std.json.decode<CliResponse>(out.stdout)?
+    assert !out.stdout.contains(root) && !out.stdout.contains("custom.example.invalid")
+    std.r#test.assert_eq(out.stdout, reply.ok, error.is_empty())
+    if !error.is_empty() {
+        assert out.status != .Code(0)
+        std.r#test.assert_eq(out.stdout, reply.errors[0].get("code")?, .Str(error.clone()))
+    } else {
+        assert out.status == .Code(0) && reply.command == "upgrade"
+    }
+    reply.data
+}
+
+// Use an actual previous-release app and its executable. The original
+// fixture remains read-only, including during the deliberately failed upgrade.
+@timeout(ms: 8_000_000)
+test "upgrade a customized release, reject an extension, survive failed readiness and replay cleanly" {
+    provide {
+        tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let fixture = std.sys.Env.var("VAMP_TEST_UPGRADE_FIXTURE") ?? ""
+        if fixture.is_empty() {
+            std.r#test.skip("Set VAMP_TEST_UPGRADE_FIXTURE to the previous ledger app after vamp build --release")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let web = std.sys.Fs.resolve("web")?
+        let root = temp.join("ledger")?
+        let _ = scaffold_ok("/usr/bin/cp", temp.path(), ["-R", "--", std.sys.Fs.resolve(fixture)?, root.clone()])?
+        let dirs = std.sys.Fs.list("$root/tmp/releases")?
+        assert dirs.len() == 1 && dirs[0].kind == .Dir
+        let previous = temp.join("serving")?
+        std.sys.Fs.rename("$root/tmp/releases/${dirs[0].name}", previous)?
+        let exe = "$previous/bin/ledger"
+        let db = temp.join("production.sqlite3")?
+        let migrated = std.sys.Process.run_status(release_process(exe, previous, ["db", "migrate", "--database", db.clone()]))?
+        std.r#test.assert_eq(migrated.stderr, migrated.status, .Code(0))
+        let server = release_process(exe, previous, ["server", "--port", "0", "--database", db.clone()])
+        // This server spans both full CI runs. Bound startup and shutdown
+        // separately with ready_port and stop, and lifetime with the test.
+        server.timeout_ns = 0
+        let child = std.sys.spawn_io(server, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let port = ready_port(mut child)?
+        let initial = fetch(port, "/ready", 200)?
+        let database = std.sys.Fs.read(db)?
+        assert !database.is_empty()
+
+        let version = "$root/framework/vamp_web/package.blood"
+        let old = std.sys.Fs.read_text(version)?
+        assert old.contains("version: \"0.0.20\"")
+        let manifest = std.sys.Fs.read_text("$root/package.blood")?
+        let lock = std.sys.Fs.read_text("$root/package.lock")?
+        let record = std.sys.Fs.read_text("$root/.vamp/generators/new.json")?
+        let custom = "$root/app/pages/vamp_seo.blood"
+        let code = std.sys.Fs.read_text(custom)?.replace("origin: \"\"", "origin: \"https://custom.example.invalid\"")
+        assert code.contains("custom.example.invalid")
+        let legacy = code.replace("namespace ledger\n", "namespace ledger;\n")
+        assert code != legacy
+        std.sys.write_text(custom, legacy)?
+        let first = project_upgrade_call(cli, root, web)?
+        let plan = first.get("upgrade")?
+        let approval = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        assert approval.len() == 64 && plan.get("applied")? == .Bool(false)
+        assert plan.get("previous")? == .Str("0.0.20") && plan.get("framework")? == .Str("0.0.21")
+        assert std.json.encode(plan.get("manual")?).contains("app/pages/vamp_seo.blood")
+        assert std.json.encode(plan.get("rewritten")?).contains("app/pages/vamp_seo.blood")
+        assert std.sys.Fs.read_text(custom)? == legacy
+        let conflict = manifest.replace("tag: \"v0.0.1\"", "tag: \"v9.9.9\"")
+        assert conflict != manifest
+        std.sys.write_text("$root/package.blood", conflict)?
+        let _ = project_upgrade_call(cli, root, web, "", "VAMP_UPGRADE_EXTENSION")?
+        assert std.sys.Fs.read_text("$root/package.blood")? == conflict
+        std.sys.write_text("$root/package.blood", manifest)?
+
+        // Only the moved release refuses startup. The development build and
+        // test suite still pass, so this exercises the final readiness gate.
+        let main = std.sys.Fs.read_text("$root/main.blood")?
+        let broken = main.replace("if !schema_ready()?", "if RELEASE_BUILD || !schema_ready()?")
+        assert main != broken
+        std.sys.write_text("$root/main.blood", broken)?
+        let _ = project_upgrade_call(cli, root, web, approval, "VAMP_UPGRADE_STALE")?
+        let failing = project_upgrade_call(cli, root, web)?
+        let second = failing.get("upgrade")?.get("approval")?.as_str() ?? fail std.NotFound {}
+        let _ = project_upgrade_call(cli, root, web, second, "VAMP_RELEASE_READY")?
+        assert fetch(port, "/ready", 200)? == initial && std.sys.Fs.read(db)? == database
+        assert std.sys.Fs.read_text(version)? == old && std.sys.Fs.read_text("$root/main.blood")? == broken
+        assert std.sys.Fs.read_text(custom)? == legacy && std.sys.Fs.read_text("$root/.vamp/generators/new.json")? == record
+        assert std.sys.Fs.read_text("$root/package.lock")? == lock
+        std.sys.write_text("$root/main.blood", main)?
+        let result = project_upgrade_call(cli, root, web, approval)?
+        assert result.get("upgrade")?.get("applied")? == .Bool(true)
+        assert result.get("upgrade")?.get("verified")? == .Str("Server reached readiness and stopped")
+        assert (result.get("ci")?.get("passed")?.as_u64() ?? 0) > 0
+        assert std.sys.Fs.read_text(custom)? == code && std.sys.Fs.read_text(version)?.contains("version: \"0.0.21\"")
+        assert fetch(port, "/ready", 200)? == initial && std.sys.Fs.read(db)? == database
+        let again = project_upgrade_call(cli, root, web)?
+        assert !std.json.encode(again).contains("\"changes\"")
+        assert again.get("upgrade")?.get("approval")? == .Str("") && std.sys.Fs.read_text(custom)? == code
+        stop(mut child)?
+    }
+}

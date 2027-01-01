@@ -40,7 +40,10 @@ priv fn pulled_schema(project: u64, source: str, raw: str, expected: Option<str>
     success("db schema pull", Data { summary: canonical })
 }
 
-priv fn run_schema_pull(options: SchemaPullOptions) -> Reply needs { std.sys.Fs, std.sys.Env, http.Client } {
+// Cloud schema migration needs a separate reader. The plain pull command
+// continues to take a single VAMP_SCHEMA_KEY from its caller's environment.
+priv fn run_schema_pull(options: SchemaPullOptions, reader: Option<str> = .None) -> Reply
+    needs { std.sys.Fs, std.sys.Env, http.Client } {
     if options.output is .Some(path) {
         if options.check is .Some { return spec_error("db schema pull", "--output", "Choose --output or --check") }
         if !safe_relative(path) { return spec_error("db schema pull", "--output", "Choose a relative filename inside the app") }
@@ -53,7 +56,7 @@ priv fn run_schema_pull(options: SchemaPullOptions) -> Reply needs { std.sys.Fs,
         let doc = hc_schema.parse(bytes.to_str() ?? "") ?? return failure("db schema pull", backend_schema_issue())
         expected = .Some(hc_schema.encode(doc) ?? return failure("db schema pull", backend_schema_issue()))
     }
-    let key = std.sys.Env.var("VAMP_SCHEMA_KEY") ?? ""
+    let key = reader ?? (std.sys.Env.var("VAMP_SCHEMA_KEY") ?? "")
     if !schema_hex(key) { return schema_pull_error("Set VAMP_SCHEMA_KEY to a local schema key or Cloud schema reader key.") }
     let request = http.ClientRequest.get("${target.origin}/deploy/schema/${target.project}")
         .with_max_response_bytes(hc_schema.MAX_BYTES).with_timeout(.{ total_ms: 15000 })

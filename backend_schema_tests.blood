@@ -135,3 +135,159 @@ test "schema types emits Rails definitions and rejects unsupported targets" {
         assert !bad.body.ok && bad.body.data.summary.is_empty()
     }
 }
+
+priv const APP_SCHEMA_FIXTURE: str = r#"{"format":"hemocortex-schema","version":1,"tables":[
+    {"name":"notes","kind":"text","columns":[{"name":"done","kind":"boolean"},{"name":"internal_memo","kind":"text"}]},
+    {"name":"articles","kind":"text","columns":[{"name":"rank","kind":"number"}]},
+    {"name":"private_ledger","kind":"number","columns":[]}
+]}"#
+
+priv const APP_ACCESS_FIXTURE: str = r#"{"format":"hemocortex-access","version":1,"tables":[
+    {"name":"articles","kind":"text","policy":"public","columns":[{"name":"rank","kind":"number","exposed":true}]},
+    {"name":"notes","kind":"text","policy":"owner","columns":[
+        {"name":"internal_memo","kind":"text","exposed":false},{"name":"done","kind":"boolean","exposed":true}]},
+    {"name":"private_ledger","kind":"number","policy":"closed","columns":[]}
+]}"#
+
+test "schema check counts app definitions and schema types projects only visible fields with explicit access" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let file = temp.join("full.json")?
+        let rules = temp.join("access.json")?
+        std.sys.write_text(file, APP_SCHEMA_FIXTURE)?
+        std.sys.write_text(rules, APP_ACCESS_FIXTURE)?
+        let plan = dispatch(["db", "schema", "check", "--file", file.clone(), "--access", rules.clone()])
+        let .BackendSchema(name, options) = plan.action else { fail std.NotFound {} }
+        let checked = run_backend_schema(name, options)
+        assert checked.body.ok && checked.body.data.summary.contains("2 of 3 tables and 2 exposed fields")
+        let report = std.json.encode(checked.body)
+        assert !report.contains("notes") && !report.contains("private_ledger") && !report.contains("internal_memo")
+        for lang in ["typescript", "ruby"] {
+            let args = dispatch(["db", "schema", "types", "--file", file.clone(), "--access", rules.clone(), "--lang", lang.clone()])
+            let .BackendSchema(command, config) = args.action else { fail std.NotFound {} }
+            let output = run_backend_schema(command, config)
+            let types = output.body.data.summary
+            assert output.body.ok && types.contains("notes") && types.contains("articles")
+            assert !types.contains("private_ledger") && !types.contains("internal_memo")
+            if lang == "ruby" {
+                assert types.contains("\"done\" => :boolean") && types.contains("\"rank\" => :number")
+            } else {
+                assert types.contains("done?: boolean | null") && types.contains("rank?: number | null")
+            }
+            let full = backend_schema_result(command, APP_SCHEMA_FIXTURE, lang)?
+            assert full.contains("private_ledger") && full.contains("internal_memo")
+        }
+        let closed = APP_ACCESS_FIXTURE.replace("public", "closed").replace("owner", "closed")
+        assert backend_schema_result("db schema types", APP_SCHEMA_FIXTURE, "typescript", .Some(closed))? == "export type Database = {\n}"
+    }
+}
+
+test "schema access rejects missing, unreadable or mismatched exports without leaking private names" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let file = temp.join("full.json")?
+        let rules = temp.join("access.json")?
+        let link = temp.join("link.json")?
+        std.sys.write_text(file, APP_SCHEMA_FIXTURE)?
+        std.sys.Fs.symlink(rules, link)?
+        for verb in ["check", "types"] {
+            assert exit_code(immediate(["db", "schema", verb.clone(), "--access"]).status) == 2
+            let name = "db schema $verb"
+            let config = BackendSchemaOptions { file: file.clone(), lang: .None, access: .Some(rules.clone()) }
+            assert !run_backend_schema(name, config).body.ok
+            std.sys.write_text(rules, APP_ACCESS_FIXTURE)?
+            let linked = BackendSchemaOptions { file: file.clone(), lang: .None, access: .Some(link.clone()) }
+            assert !run_backend_schema(name, linked).body.ok
+            for (input, code) in [
+                (APP_ACCESS_FIXTURE.replace("owner", "invalid"), "VAMP_BACKEND_ACCESS"),
+                ("$APP_ACCESS_FIXTURE${std.text.repeat(" ", hc_schema.MAX_ACCESS_BYTES)}", "VAMP_BACKEND_ACCESS"),
+                (APP_ACCESS_FIXTURE.replace("internal_memo", "renamed"), "VAMP_ACCESS_MISMATCH"),
+                (APP_ACCESS_FIXTURE.replace("boolean", "number"), "VAMP_ACCESS_MISMATCH"),
+            ] {
+                std.sys.write_text(rules, input)?
+                let output = run_backend_schema(name, config)
+                let report = std.json.encode(output.body)
+                assert !output.body.ok && output.body.data.summary.is_empty() && report.contains(code)
+                assert !report.contains("private_ledger") && !report.contains("internal_memo")
+            }
+            std.sys.Fs.remove(rules)?
+        }
+    }
+}
+
+test "schema diff access ignores table and field order and reports changes in both directions" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let source = temp.join("source.json")?
+        let target = temp.join("target.json")?
+        std.sys.write_text(source, APP_ACCESS_FIXTURE)?
+        let reordered = r#"{"format":"hemocortex-access","version":1,"tables":[
+            {"name":"private_ledger","kind":"number","policy":"closed","columns":[]},
+            {"name":"notes","kind":"text","policy":"owner","columns":[
+                {"name":"done","kind":"boolean","exposed":true},{"name":"internal_memo","kind":"text","exposed":false}]},
+            {"name":"articles","kind":"text","policy":"public","columns":[{"name":"rank","kind":"number","exposed":true}]}
+        ]}"#
+        std.sys.write_text(target, reordered)?
+        let plan = dispatch(["db", "schema", "diff", "--access", "--source", source.clone(), "--target", target.clone()])
+        let .SchemaDiff(options) = plan.action else { fail std.NotFound {} }
+        assert options.access && !options.check
+        let same = run_schema_diff(options)
+        assert same.body.ok && same.body.data.schema_diff is .None
+        let empty = same.body.data.access_diff ?? fail std.NotFound {}
+        assert empty.source_only.is_empty() && empty.target_only.is_empty() && empty.types.is_empty()
+        assert empty.policies.is_empty() && empty.exposures.is_empty()
+        let gate = dispatch(["db", "schema", "diff", "--source", target.clone(), "--target", source.clone(), "--access", "--check"])
+        let .SchemaDiff(reverse) = gate.action else { fail std.NotFound {} }
+        assert reverse.access && reverse.check
+        let clean = run_schema_diff(reverse)
+        assert clean.body.ok && exit_code(clean.status) == 0 && clean.body.data.access_diff is .None
+        let changed = reordered.replace("private_ledger", "other_ledger").replace("boolean", "number")
+            .replace("owner", "public").replace("false", "true")
+        std.sys.write_text(target, changed)?
+        let output = run_schema_diff(options)
+        assert output.body.ok && output.body.data.schema_diff is .None
+        let diff = output.body.data.access_diff ?? fail std.NotFound {}
+        assert diff.source_only == [hc_schema.Definition { table: "private_ledger", source: "number" }]
+        assert diff.target_only == [hc_schema.Definition { table: "other_ledger", target: "number" }]
+        assert diff.types == [hc_schema.Definition { table: "notes", column: "done", source: "boolean", target: "number" }]
+        assert diff.policies == [hc_schema.Definition { table: "notes", source: "owner", target: "public" }]
+        assert diff.exposures == [hc_schema.Definition { table: "notes", column: "internal_memo", source: "hidden", target: "exposed" }]
+        assert render(output).contains("internal_memo") && render(output).contains("private_ledger")
+        reverse.check = false
+        let back = run_schema_diff(reverse).body.data.access_diff ?? fail std.NotFound {}
+        assert back.source_only[0].table == "other_ledger" && back.target_only[0].table == "private_ledger"
+        assert back.exposures[0].source == "exposed" && back.exposures[0].target == "hidden"
+    }
+}
+
+test "schema diff access check detects hidden or closed drift and keeps errors private" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let source = temp.join("source.json")?
+        let target = temp.join("target.json")?
+        std.sys.write_text(source, APP_ACCESS_FIXTURE)?
+        for (other, code) in [
+            (APP_ACCESS_FIXTURE.replace("internal_memo", "renamed_memo"), "VAMP_ACCESS_DRIFT"),
+            (APP_ACCESS_FIXTURE.replace("false", "true"), "VAMP_ACCESS_DRIFT"),
+            (APP_ACCESS_FIXTURE.replace("private_ledger", "other_ledger"), "VAMP_ACCESS_DRIFT"),
+            (APP_ACCESS_FIXTURE.replace("closed", "invalid"), "VAMP_BACKEND_ACCESS"),
+            ("{private_ledger", "VAMP_BACKEND_ACCESS"),
+            (APP_SCHEMA_FIXTURE.clone(), "VAMP_BACKEND_ACCESS"),
+        ] {
+            std.sys.write_text(target, other)?
+            for (left, right) in [(source.clone(), target.clone()), (target.clone(), source.clone())] {
+                let options = SchemaDiffOptions { source: left.clone(), target: right.clone(), access: true, check: true }
+                let reply = run_schema_diff(options)
+                assert !reply.body.ok && exit_code(reply.status) == 1 && reply.body.data.access_diff is .None
+                for text in [render(reply), std.json.encode(reply.body)] {
+                    assert text.contains(code) && !text.contains("internal_memo") && !text.contains("renamed_memo")
+                    assert !text.contains("private_ledger") && !text.contains("other_ledger") && !text.contains("notes")
+                }
+            }
+        }
+    }
+}

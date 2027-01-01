@@ -76,6 +76,21 @@ test "managed retention retires an approved older generation and recovers the ne
         assert inventory.get("generations")?.at(1)?.get("generation")? == .Str(latest.clone())
         assert inventory.get("unique_files")?.as_u64() == .Some(2)
         assert inventory.get("unique_bytes")?.as_u64() == .Some(old_bytes + kept_bytes)
+        // Keep only the replica destination and key aliases. The pin recorded
+        // at the first publication must locate the newer managed generation.
+        let independent = cmd.clone()
+        independent.env = .Some([operator.clone(), secondary.clone(), key.clone()])
+        let pinned = ["replica-head", receipts.clone(), "standby-2", old.clone()]
+        let head = protection_call(independent, pinned)?
+        assert head.get("known_generation")? == .Str(old.clone()) && head.get("generation")? == .Str(latest.clone())
+        assert head.get("known_publication")?.as_u64() == .Some(1) && head.get("publication")?.as_u64() == .Some(2)
+        assert head.get("status")? == .Str("verified") && head.get("recorded_lag")? == .Str("unmeasured")
+        let timeline = head.get("timeline")?
+        assert timeline.get("id")? == .Str(copies[1].clone())
+        let sampled = head.get("sampled_ns")?.as_u64() ?? fail std.NotFound {}
+        let through = timeline.get("through_ns")?.as_u64() ?? fail std.NotFound {}
+        assert sampled >= through && head.get("age_ns")?.as_u64() == .Some(sampled - through)
+        assert protection_call(cmd, list)? == inventory
         let current = ["replica-plan", state.clone(), "standby-2", receipts.clone(), latest.clone()]
         assert protection_call(cmd, current, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
         let preview = protection_call(cmd, ["replica-preview", state.clone(), "standby-2", receipts.clone(), old.clone()])?
@@ -111,6 +126,11 @@ test "managed retention retires an approved older generation and recovers the ne
         std.sys.Fs.remove_tree(vault)?
         std.sys.Fs.remove_tree("$root/$state")?
         cmd.env = .Some([operator, secondary, key])
+        assert protection_call(cmd, pinned, 2)?.get("code")? == .Str("VAMP_PROTECTION_USAGE")
+        let surviving = protection_call(cmd, ["replica-head", receipts.clone(), "standby-2", latest.clone()])?
+        assert surviving.get("generation")? == .Str(latest.clone()) && surviving.get("timeline")? == timeline
+        assert surviving.get("known_publication")? == surviving.get("publication")?
+        assert surviving.get("publication")?.as_u64() == .Some(2)
         let set = "$receipts/$latest"
         assert protection_call(cmd, ["timeline", set.clone(), "latest"])?.get("id")? == .Str(copies[1].clone())
         let _ = sealed_call(cmd, ["recover", set, copies[1].clone(), "latest", "recovered"])?

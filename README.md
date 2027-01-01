@@ -8,11 +8,13 @@
 
 Our ambition is to make Vamp CLI **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. We want one command to take you from choosing a Blood version to creating, testing, building and deploying a project. Blood version management should work in any Blood project, even one that doesn’t use Web.
 
-**Vamp CLI 0.0.21** creates and runs Web apps, installs extensions, opens Hemocortex Studio, runs tests and builds release packages.
+**Vamp CLI 0.0.23** creates and runs Web apps, installs extensions, opens Hemocortex Studio, runs tests and builds release packages.
 
-Vamp CLI 0.0.21 also [manages Blood versions](#manage-blood-toolchains), [starts local database services](#open-hemocortex-studio), [reviews backend schemas](#check-a-hemocortex-backend-schema) and [previews deployments](#preview-a-deployment). Check `vamp commands --json` for the options in your build.
+Vamp CLI 0.0.23 also [manages Blood versions](#manage-blood-toolchains), [starts local database services](#open-hemocortex-studio), [reviews backend schemas](#check-a-hemocortex-backend-schema) and [previews deployments](#preview-a-deployment). Check `vamp commands --json` for the options in your build.
 
-**Development builds** also [set up Blood projects](#set-up-a-blood-project), [generate complete features](docs/features.md), [test account email](docs/offline-mail.md) and [rehearse Cloud releases](#connect-a-local-cloud-editor).
+**Development builds** also [connect existing apps to Hemocortex](#set-up-an-existing-app), [set up Blood projects](#set-up-a-blood-project), [generate complete features](docs/features.md), [test account email](docs/offline-mail.md) and [rehearse Cloud releases](#connect-a-local-cloud-editor).
+
+For distribution and maintenance, development builds can [publish a library](docs/pkg-publish.md), [ship a project tool](docs/tools.md), [rehearse a Web release](docs/release-rehearsal.md) and [review an app upgrade](docs/upgrade.md).
 
 **[Hemocortex Studio](#open-hemocortex-studio)** — Run `vamp db studio` to open a local Hemocortex database in your browser. Edit records and connect your app to the same server.
 
@@ -29,7 +31,7 @@ From a Blood package or workspace, use `vamp check`, `vamp lint`, `vamp test` an
 
 Run Blood directly through Vamp with `map`, `show`, `guide`, `rewrite` and `toolchain`. For overlapping commands use `vamp blood new`, `vamp blood check`, `vamp blood lint`, `vamp blood test` or `vamp blood build`. These use the project pin, Blood output (including native JSON) and its exit code. Use `-h` for Blood options.
 
-The 0.0.21 archive forwards `run`, `bench`, `profile` and `pkg` directly to Blood. Development builds add Vamp workflows at these paths. Use `vamp blood run`, `vamp blood bench`, `vamp blood profile` or `vamp blood pkg` for the original compiler interface. Package commands without a Vamp workflow, such as `vamp pkg fetch`, still go straight to Blood.
+The 0.0.23 archive forwards `run`, `bench`, `profile` and `pkg` directly to Blood. Development builds add Vamp workflows at these paths. Use `vamp blood run`, `vamp blood bench`, `vamp blood profile` or `vamp blood pkg` for the original compiler interface. Package commands without a Vamp workflow, such as `vamp pkg fetch`, still go straight to Blood.
 
 ```sh
 vamp blood new hello
@@ -52,16 +54,16 @@ The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.s
 
 ### Manual installation
 
-Download [Vamp CLI 0.0.21 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.21/vamp-0.0.21-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.21/SHA256SUMS)
+Download [Vamp CLI 0.0.23 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.23/vamp-0.0.23-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.23/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.21 &&
-  tar -xf vamp-0.0.21-linux-x64.tar -C vamp-0.0.21 &&
-  ./vamp-0.0.21/bin/vamp install
+  mkdir vamp-0.0.23 &&
+  tar -xf vamp-0.0.23-linux-x64.tar -C vamp-0.0.23 &&
+  ./vamp-0.0.23/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Hemocortex Studio and the matching
@@ -109,14 +111,14 @@ For application development install Blood 0.0.30 and run the
 Vamp selects this installed toolchain for its Blood commands without
 changing the compiler you use outside Vamp.
 
-Vamp CLI 0.0.21 selects Blood 0.0.30 for Web tools, including staged
+Vamp CLI 0.0.23 selects Blood 0.0.30 for Web tools, including staged
 builds, checks and tests. Automatic toolchain installation stays disabled.
 
 ```sh
 vamp new journal
 ```
 
-In **0.0.21**, press Enter four times or run `vamp new journal --yes`
+In **0.0.23**, press Enter four times or run `vamp new journal --yes`
 to create a static Hemocortex blog with Studio, daisyUI and
 [automatic enhancement](#create-an-independent-app). The first build
 needs access to the pinned Hemocortex packages.
@@ -208,6 +210,22 @@ permissions and file changes before repeating the command with
 `--apply DIGEST`. To [install a tagged library](docs/pkg-change.md#install-a-tagged-library),
 use `--github OWNER/REPO --tag vX.Y.Z`. Vamp pins the resolved commit.
 
+Before tagging a library, [rehearse the release](docs/pkg-rehearse.md) with
+`vamp pkg rehearse`. Review committed files and public signature changes,
+print Markdown with `--docs`, or pass `--consumer example/consumer_tests.blood`
+to test the commit from a fresh Blood package. To [publish a reviewed Git
+tag](docs/pkg-publish.md), run the following preview and check the version,
+revision and destination before applying the approval digest.
+
+```sh
+vamp pkg publish --remote origin --consumer example/consumer_tests.blood
+```
+
+For a standalone executable, [package and pin a tool](docs/tools.md) with
+`vamp tool package` and `vamp tool install`. Commit `vamp.tools.json` to
+restore the same tool in CI. Use `vamp tool update` and `vamp tool rollback`
+to change the project pin.
+
 For a repeatable operation, declare [workspace tasks](docs/workspace-tasks.md)
 in each package’s `vamp.tasks.json`. Run `vamp tasks` to list them and
 `vamp tasks run verify --dry-run --json` to review the order. Omit
@@ -250,6 +268,10 @@ Web projects in this release still require 0.0.30.
 
 ### Check a plain Blood project
 
+Try the [developer tools walkthrough](docs/developer-tools.md) to replay a
+failed CI test in the terminal or JB Blood, search dependency APIs offline,
+save a compiler reproducer and generate shell completions.
+
 Run these commands in a Blood library or executable package. A workspace
 member uses the workspace pin. Compiler commands prefer that project
 selection over the shell or launcher default. In an unpinned package they
@@ -279,6 +301,12 @@ the removal, move that directory back to `~/.blood/toolchains/vVERSION`
 while the destination is absent.
 
 ## Preview a deployment
+
+For plain Blood services and Blood Web exports, [select a workspace package
+and verify the result locally](docs/cloud-operations.md) with `vamp cloud verify`.
+You can also follow a specific local Cloud editor check with `--release ID`.
+For a rendered Canvas site, [check the export offline](docs/cloud-operations.md#review-a-canvas-export)
+with `vamp cloud canvas --assets dist`.
 
 Development builds can check an app's private `config/deployment.json`
 before packaging. Serialize the current Web route plan with
@@ -325,6 +353,13 @@ digest in `tmp/vamp/cloud-link.json`. If a value changes, check the new
 destination and lock first. Use `vamp cloud link --project 3 --replace` to
 accept the change. Logs show the most recent 12 release checks.
 
+The short forms `vamp login`, `vamp whoami`, `vamp logout`, `vamp logs` and
+`vamp rollback` use the same local Cloud session, options and approvals.
+Use `vamp logs --limit 3` for the latest three checks. After submitting a
+check, [follow its exact ID](docs/cloud-operations.md#follow-a-local-cloud-check)
+with `vamp cloud status --release 7 --wait --timeout 120 --json`. Replace 7
+with the ID returned by the editor.
+
 For a prepared local fixture, review `vamp deploy --rehearse --edition 1`.
 Check the project and artifact digests and repeat with `--apply CODE` to
 queue verification. Cloud owns the queue and records the result after the
@@ -342,7 +377,9 @@ separate permissions.
 
 ## Build from source
 
-Use Blood 0.0.30, CLI v0.0.21 and [Web fd18283](https://github.com/VampiricHQ/web/tree/fd1828385a659fbab7a5ae2e9e20b72ad20a6363). The patch below sets the shared distribution version in the temporary copy. Start with the Web checkout next to this one or set WEB_ROOT.
+To reproduce the published CLI, use the [v0.0.23 build instructions](https://github.com/VampiricHQ/cli/blob/v0.0.23/README.md#build-from-source) from that tag with [Web fd18283](https://github.com/VampiricHQ/web/tree/fd1828385a659fbab7a5ae2e9e20b72ad20a6363).
+
+For this development branch, use Blood 0.0.30 and [Web 9f316e7](https://github.com/VampiricHQ/web/tree/9f316e70356cde6f218caefdd712e5d6dfdcb222). The patch below sets the shared development version in the temporary copy. Start with the Web checkout next to this one or set WEB_ROOT.
 
 ```sh
 work=$(mktemp -d)
@@ -381,7 +418,11 @@ cp dev/toolchains/web-0.0.19/vamp/*.blood "$work/framework/vamp/"
 That release has different test packages and probes. Its [compatibility
 adapter](dev/toolchains/web-0.0.19/vamp/deployment.blood) refuses projects
 that require a deployment contract because the release cannot validate it.
-Use paired development sources for those projects. The
+The [starter adapter](dev/toolchains/web-0.0.19/vamp/publication_runtime.blood)
+keeps ordinary job workers available and denies queue control operations,
+including retry. Use paired development sources for queue operators
+and deployment contracts. Keep each adapter with its matching runtime.
+The
 [two-compiler workflow](.github/workflows/blood-toolchains.yml) checks
 the adapter and verifies that fetching packages preserves the lock.
 
@@ -426,6 +467,8 @@ VAMP_TEST_HC_STUDIO="$PWD/tmp/bin/hc_studio" blood test --frozen --engine native
 blood test --frozen --engine native vamp/db_backup_tests.blood test/db_backup_smoke_tests.blood
 VAMP_TEST_HC_MAINTAIN=/path/to/hc_maintain VAMP_TEST_HC_FIXTURES=/path/to/hemocortex/test/fixtures \
   blood test --frozen --engine native test/db_backup_integration_tests.blood
+VAMP_TEST_HC_MAINTAIN=/path/to/hc_maintain VAMP_TEST_HC_HISTORY_EXAMPLE=/path/to/hc_example \
+  blood test --frozen --engine native vamp/db_recovery_graph_tests.blood test/db_recovery_graph_integration_tests.blood
 blood test --frozen --engine native test/command_contract_tests.blood test/jobs_smoke_tests.blood test/db_reset_smoke_tests.blood
 VAMP_TEST_SCHEMA_STUDIO=/path/to/development/hc_studio blood test --frozen --engine native hc_schema/ vamp/backend_schema_tests.blood test/schema_deployment_smoke_tests.blood
 ```
@@ -433,6 +476,22 @@ VAMP_TEST_SCHEMA_STUDIO=/path/to/development/hc_studio blood test --frozen --eng
 The compiler smoke test copies Blood 0.0.30 and 0.0.28 into a disposable
 home and runs offline. The separate install test downloads 0.0.28 into a disposable home to exercise interruption and concurrent installs. The database smoke test uses the matching Studio
 binary. Keep `VAMP_CLI` set to the build under test.
+
+For the distribution and upgrade tests, use the pinned compiler with a
+populated Git package cache. [Prepare the previous-release fixture](docs/upgrade.md#reproduce-the-previous-release-test)
+and set `VAMP_TEST_UPGRADE_FIXTURE` to its absolute path. The publication
+test pushes to a disposable local Git repository. The release and upgrade
+tests start temporary loopback servers.
+
+```sh
+export VAMP_TEST_BLOOD_STORE="$HOME/.blood/toolchains"
+export VAMP_TEST_BLOOD_MIRRORS="$HOME/.cache/blood/v1/pkgs/git"
+blood test --frozen --engine native test/pkg_rehearse_smoke_tests.blood \
+  test/pkg_publish_smoke_tests.blood test/pkg_tag_smoke_tests.blood \
+  test/standalone_tool_smoke_tests.blood
+blood test --frozen --engine native test/release_rehearsal_smoke_tests.blood \
+  test/upgrade_smoke_tests.blood
+```
 
 ## Work inside an application
 
@@ -610,6 +669,18 @@ Run `vamp docs toolkit`, `vamp docs testing` or `vamp docs debugging` for the
 offline guide. The CLI uses the app's Blood workspace and test providers for
 every run. No separate test package, Node installation or watcher is required.
 
+Vamp CLI 0.0.23 includes [49 extensions](https://vampiric.dev/ecosystem/). Use `vamp docs NAME` to inspect the purpose, dependency pin and required access for one package. For an older app, review `vamp web update --dry-run` before updating its paired runtime.
+
+| Workflow | New names for `vamp add` |
+| --- | --- |
+| Publishing | `docs`, `theme`, `content`, `cms`, `feeds`, `search` |
+| Teams | `signin`, `audit`, `presence`, `notifications`, `mail_ingress` |
+| Commerce and events | `billing`, `cart`, `recurrence`, `maps`, `reports` |
+| APIs and data | `openapi`, `graphql`, `webhooks`, `media`, `retrieval` |
+| Operations | `flags`, `analytics`, `redis`, `otel`, `job_dashboard` |
+
+The Docs, Theme and Job Dashboard starters need HTML. Linked sign-in uses the native Botan 3 library. Weekly schedules use system time zone data. When a package needs workspace grants, review the preview and commit `workspace.blood` with the manifest, lock and starter. The new starters leave routes, migrations and provider connections to the app.
+
 ```sh
 vamp dev
 # In another terminal, from the same project
@@ -646,6 +717,10 @@ See [the toolkit comparison](https://github.com/VampiricHQ/web/blob/main/extensi
 
 ## Add an extension
 
+Development builds support [authoring, testing and publishing an extension](docs/extensions.md).
+Use `vamp extension search` to browse reviewed packages offline and
+`vamp extension info NAME` to check one before installing.
+
 Run these from a generated app using Blood 0.0.30.
 
 ```sh
@@ -661,6 +736,19 @@ Both `permissions` and `vamp_permissions` resolve to the same reviewed tag. Prev
 The [catalog](https://github.com/VampiricHQ/web/blob/main/extensions/README.md) explains the setup for each package. `auth` and `sqlite` require explicit native dependencies. `daisyui` adjusts the generated CSS recipe and leaves compilation to your Tailwind workflow. No initializer loads external services automatically. See [the staff example](https://github.com/VampiricHQ/web/blob/main/examples/staff/README.md) for sign-in, MFA and a permission-scoped admin area.
 
 For OpenID Connect, install Botan 3 and run `vamp add oidc`. The starter in `app/services/vamp_oidc.blood` supports [issuer discovery and automatic JWKS rotation](https://github.com/VampiricHQ/vamp_oidc/tree/v0.0.2) alongside a pinned RSA key option. Configure trusted origins on the server and reuse one client per configuration. Evaluate with `http.Client.Stub` and fictional data.
+
+### Add a documentation site
+
+In a generated HTML app, run
+
+```sh
+vamp docs docs
+vamp add docs --dry-run --json
+vamp add docs
+vamp check
+```
+
+This pins [vamp_docs v0.0.1](https://github.com/VampiricHQ/vamp_docs/tree/v0.0.1) and installs an editable two-page guide in `app/pages/vamp_docs.blood` without extra grants or a setup prompt. The installer leaves your routes and current pages alone. For a fresh static app, use `extension_docs_pages()` in `site_pages()` and `extension_docs(page.path, stylesheet)?` in `render_site_page`. Follow the [Field Notes example](https://vampiric.dev/ecosystem/docs/#guide) for the complete functions and tests. The alias `vamp add vamp_docs` preserves your edits on repeat installs.
 
 ### Run local setup
 
@@ -805,6 +893,7 @@ The CLI looks beside its own executable and then on `PATH`. For a
 
 | To work with | Run |
 | --- | --- |
+| A [disposable app backend](#start-a-disposable-backend) with the development CLI and Studio | `vamp db studio --sandbox --app-origin http://localhost:3000` |
 | A local data API on a separate file | `vamp db studio --backend --database tmp/reader.hcx` |
 | An existing Hemocortex file after stopping the embedded app | `vamp db studio --database tmp/trial.hcx` |
 | A compatible running server without reopening its file | `vamp db studio --database hc://127.0.0.1:4949` |
@@ -869,6 +958,11 @@ both processes. All data lives in disposable directories.
 
 Vamp CLI 0.0.19 installs the Web 0.0.19 examples with fingerprinted
 stylesheets and optional gzip delivery.
+The development CLI also supports these [three catalog revisions](docs/release-verification.md#install-the-catalog-examples)
+for installation, database preparation and status, routes and local servers.
+It verifies their original framework files and lock. Keep the installation
+receipt and use the examples' pinned compiler for other development tasks.
+
 Use Blood 0.0.30, GitHub access, `curl` and `tar`.
 Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
@@ -1226,8 +1320,16 @@ the environment. Use uppercase letters and replace each hyphen with an
 underscore in the environment variable names.
 
 ```json
-{"version":1,"destination":"offsite","keyRef":"backup-key","dailyUTC":"02:00","retainDaily":2,"drill":"weekly"}
+{"version":1,"destination":"offsite","keyRef":"backup-key","dailyUTC":"02:00","retainDaily":2,"drill":"weekly","retainDays":7}
 ```
+
+This example keeps the latest two verified backups plus every copy
+younger than seven 24-hour periods. If a week passes without a successful
+capture, the newest two copies stay protected. Set `retainDaily` to a
+count from 1 to 366. The optional `retainDays` takes a whole number from
+1 to 365. Omit it for count-only retention. A value of zero or `null`
+is invalid. Use an operator that accepts the field and confirm
+`data.backup.policy.retainDays` in the plan before applying it.
 
 ```sh
 export VAMP_HC_MAINTAIN=/opt/hemocortex/hc_maintain
@@ -1240,6 +1342,25 @@ Review the scope, downtime, estimated space, next UTC run and expiring IDs
 in `data.backup`. Replace `APPROVAL` with the exact `data.backup.approval`
 from this review. For a page store, append its numeric identity to both
 `plan` and `apply`. A stale approval requires a fresh review.
+
+With a current development operator, `plan`, `apply`, `status` and
+`cancel` include `data.backup.retention` in capture order. Match each
+`id` to its receipt. After the first capture in this example,
+`newer_copies` is 0 and `additional_copies` is 2. The copy must also
+reach `age_floor_at`, seven days after capture. Count-only policies
+show a null age floor.
+
+`projected_expiry` is the first scheduled UTC time when both limits
+would allow expiry if each future capture succeeds on time. Both times
+use Unix seconds. A null projection means no forecast is available.
+This happens after cancellation, once a slot has passed, while cleanup
+is pending or when clock or capacity limits prevent a forecast.
+
+For active schedules, `data.backup.expires` lists IDs that could expire
+at the next scheduled capture. Cancellation clears that list. Hemocortex
+checks age again at capture and expires old copies only after verifying
+a fresh replacement. Changing either retention setting requires a new
+plan and approval.
 
 ```sh
 vamp db backup apply daily.json live.hcx state APPROVAL
@@ -1434,6 +1555,8 @@ external scheduler call it regularly with the same executable and aliases,
 using absolute paths. The operator can recheck an unchanged export. Inspect
 `last_verified`, `missed`, `overdue` and `copies` before relying on coverage.
 Preserve interrupted work and check `pending`, `last_unclaimed` and `retiring`.
+Use [recorded lag](#check-recorded-lag) to check for publications waiting
+for protection between exports.
 
 ```sh
 vamp db protection cancel protection-state
@@ -1599,7 +1722,8 @@ interrupted plan and resume it with the same generation and approval.
 
 Choose an older `GENERATION` from the list. The newest generation and
 the scheduler's `last_replica` are protected. Substitute the complete
-64-character lowercase hex ID.
+64-character lowercase hex ID. Before retiring a generation you have
+saved independently for recovery, [verify and save its replacement](#verify-the-newest-managed-replica-without-the-primary).
 
 ```sh
 vamp db protection replica-preview protection-state managed "$receipts" GENERATION
@@ -1638,6 +1762,42 @@ After success, confirm `status` is `retired` in the expiry report and
 check the remaining inventory. The retired receipt moves to
 `.retired-GENERATION`. Its original directory no longer provides a
 recovery set. Rehearse recovery from the replacement generation.
+
+#### Verify the newest managed replica without the primary
+
+Use a trusted operator whose `protection --replica-head-version` prints
+`hemocortex 0.0.1 protection_replica_head=1`. This read-only command works
+with a managed replica registered by `replica-init`. Keep the trusted
+receipts directory, the replica destination and the required key files
+available. The primary database, policy state and original store can be
+offline.
+
+Replace `KNOWN_GENERATION` with a 64-character lowercase hex generation ID
+saved independently when replication succeeded. It must still be
+registered. Supply the **receipts root** as the first argument.
+
+```sh
+export HC_BACKUP_DEST_MANAGED=/mnt/standby/managed
+receipts=/mnt/trusted/managed-receipts
+vamp db protection replica-head "$receipts" managed KNOWN_GENERATION --json
+```
+
+Check `status` is `verified` under `data.protection`. The operator checks
+the saved ID and publication order, then verifies the newest registered
+generation. Compare `known_publication` with `publication` and save the
+returned `generation` independently. A saved ID establishes a lower bound.
+An older copy of the entire receipts directory can still omit later
+publications. Keep your independent record current.
+
+Review `timeline.id` and `timeline.through_ns`. The reported `age_ns` is
+the elapsed time between that publication and `sampled_ns`, including
+any idle time. Without the live writer, `recorded_lag` is `unmeasured`.
+Use the returned generation and copy ID to rehearse recovery.
+
+```sh
+vamp db protection drill "$receipts/GENERATION" 3600 600 --json
+vamp db history recover "$receipts/GENERATION" ID latest recovered
+```
 
 #### Require a replica before primary expiry
 
@@ -1693,6 +1853,41 @@ Their expiry lists cover the known publication in that window. A single
 `tick` can catch up by verifying later numbered windows and expire
 additional copies in the same run. Check `status` afterward and verify
 coverage separately with `timeline`.
+
+#### Check recorded lag
+
+Use a trusted operator whose `protection --lag-version` prints
+`hemocortex 0.0.1 protection_lag=1`. Supply the local schedule state and
+a goal of 1 to 31536000 whole seconds. This example allows five minutes.
+
+```sh
+vamp db protection lag protection-state 300 --json
+```
+
+The check reads the recorder history and trusted status without running
+an export or restore. Keep the source available. The target is the latest
+protected primary copy unless the policy requires a replica. For that
+policy, set the configured receipts alias, such as
+`HC_BACKUP_RECEIPTS_RECOVERY`. The operator uses the last recorded replica
+even when the primary is ahead. Vamp forwards only `HC_BACKUP_RECEIPTS_*`
+aliases. No vault or decryption key is required.
+
+**Check `data.protection.alert` even on exit 0.** It is true when the
+schedule is inactive, replication is pending or the goal is missed or
+unmeasured. Inspect `status`, `active`, `replica_pending` and `target`.
+
+- When measured, `observation.lag_ns` is the age of the first recorded
+  publication beyond the protected sequence. It is zero when the two
+  sequences match, even after a long idle period. Compare
+  `pending_sequences` and `first_pending_ns` across samples.
+- When `status` is `unmeasured`, `observation` is null. Check `reason`
+  for `no_copy`, `receipt_unavailable`, `source_unavailable` or
+  `clock_regression`.
+
+The result covers recorded publications only. A saved status can miss
+newer writes. Verify client acknowledgments separately and run a
+[recovery drill](#rehearse-a-retained-recovery-window) to check that
+the backup still opens.
 
 #### Rehearse a retained recovery window
 
@@ -1914,7 +2109,8 @@ vamp db protection status /private/daily/state --json
 If interrupted, retry with the same approval, unchanged group file and
 original paths. Once confirmed, `status`, `tick` and `cancel` report
 `retired`. The state cannot be reactivated. Keep the state, backups,
-receipts and keys for recovery indefinitely. For future collections,
+receipts and keys while their recovery points are needed. Preserve the
+retirement guard with the live original directory. For future collections,
 use a new group file listing the remaining schedules, or use
 `original-plan` with the sole remaining state.
 
@@ -1970,6 +2166,10 @@ For an original, compare `allocated_bytes` with the logical length in
 files selected for removal and `shared_allocated_bytes` covers files still
 needed by other generations. Compare these with `replica.bytes` and
 `replica.shared_bytes`.
+
+To review allocation in Studio, paste the complete plain output without
+`--json` into the original or replica review form. Keep the approval
+from the separate plan on the operator host.
 
 The filesystem reports allocation in 512-byte units. Sparse files can
 occupy zero blocks. Snapshots and shared storage can retain blocks after
@@ -2136,6 +2336,159 @@ shows numeric IDs, revisions, access counts and checks. It omits table
 names, owner identity, row contents, archive digests and approval.
 Compare its review ID with the trusted operator's output. Apply still
 requires the original private approval.
+
+#### Find incoming references before choosing rows
+
+Use `graph-incoming` to find which rows in an earlier backup referenced
+one parent. Select a trusted operator whose `recovery --incoming-version`
+prints `hemocortex 0.0.1 recovery_incoming=1`. Use the same two embedded
+journal backups and current access file as for related-row recovery.
+The operator needs a private, writable parent directory for `current`
+to rehearse access on disposable copies. The search leaves both backups
+unchanged.
+
+Save an owner-only `incoming.json` of at most 64 KiB outside the backups.
+Supply current grants for the parent and 1 to 15 distinct child tables.
+Each child table must be different from the parent and reference it
+directly. Read grants exposing `id`, `revision` and every foreign key ID
+are sufficient. This example looks for comments that referenced story 7.
+
+```json
+{
+  "version": 1, "project": 8, "owner": 12, "role": 1,
+  "parent": {"role": 1, "table": "stories", "visible": ["id", "revision", "section_id"]},
+  "row": 7,
+  "children": [
+    {"role": 1, "table": "comments", "visible": ["id", "revision", "story_id", "section_id"]}
+  ]
+}
+```
+
+```sh
+vamp db recovery graph-incoming before current access.json incoming.json --json
+```
+
+Read `data.recovery.matches` in child and row order. For example,
+`{"child":1,"row":41,"revision":4,"links":[1],"current_revision":0}`
+means comment 41 referenced the story through its first declared
+foreign key and is now absent. Child numbers follow the
+order of grants in `children`. The search stops with an error above
+64 matches. It never expands to other tables or issues an approval.
+
+For the parent and each match, `revision` comes from the earlier backup.
+A zero `current_revision` means the ID is absent in the current backup.
+A positive value means the ID exists. The row may have changed, lost
+the link or been replaced. Review these results before explicitly
+selecting rows for recovery.
+
+#### Find the parents of a deleted row
+
+Use `graph-outgoing` when you know the child ID and need the parent IDs
+for your recovery selection. Select a trusted operator whose
+`recovery --outgoing-version` prints `hemocortex 0.0.1 recovery_outgoing=1`.
+Use the same private backups, scratch space and current access file as
+for [incoming references](#find-incoming-references-before-choosing-rows).
+
+Save an owner-only `outgoing.json` of at most 64 KiB outside the backups.
+Provide the child grant and one grant for each distinct direct parent
+table, up to 15. Use current read grants exposing `id`, `revision` and
+the foreign key IDs. This example starts from comment 41.
+
+```json
+{
+  "version": 1, "project": 8, "owner": 12, "role": 1,
+  "child": {"role": 1, "table": "comments", "visible": ["id", "revision", "story_id", "section_id"]},
+  "row": 41,
+  "parents": [
+    {"role": 1, "table": "stories", "visible": ["id", "revision", "section_id"]},
+    {"role": 1, "table": "sections", "visible": ["id", "revision"]}
+  ]
+}
+```
+
+```sh
+vamp db recovery graph-outgoing before current access.json outgoing.json --json
+```
+
+Read `data.recovery.links` in foreign key declaration order, up to 16
+entries. Each `parent` number counts from one in the supplied `parents`
+array. Two keys pointing to the same row produce two entries. In this
+example, story 7 has `current_revision` zero and is missing. Section 5
+went from revision 2 to 6. A current ID can have been reused, so check
+the record before keeping it. Search story 7 separately to follow its
+own links. Discovery leaves the backups unchanged and issues no approval.
+
+#### Recover several connected SQL rows
+
+Use a trusted `VAMP_HC_MAINTAIN` whose `recovery --graph-version` prints
+`hemocortex 0.0.1 recovery_graph=1`. The two embedded journal backups,
+new destination and current access authority follow the same rules as
+single-child recovery. Save the selection in a separate owner-only
+`graph.json` of at most 64 KiB, outside both backups.
+
+Select 2 to 16 rows for one project, owner and current role. In this
+example a deleted comment points to a deleted story. Both point to a
+section that an editor has since updated. The replacement IDs 73 and 18
+are reserved for the new rows. A zero replacement keeps section 5 at its
+current revision.
+
+```json
+{
+  "version": 1, "project": 8, "owner": 12, "role": 1,
+  "rows": [
+    {"row": 41, "replacement": 73, "grant": {
+      "role": 1, "table": "comments", "create": true,
+      "visible": ["id", "revision", "story_id", "section_id", "body"],
+      "editable": ["story_id", "section_id", "body"]
+    }},
+    {"row": 7, "replacement": 18, "grant": {
+      "role": 1, "table": "stories", "create": true,
+      "visible": ["id", "revision", "section_id", "title"],
+      "editable": ["section_id", "title"]
+    }},
+    {"row": 5, "replacement": 0, "grant": {
+      "role": 1, "table": "sections", "visible": ["id", "revision"]
+    }}
+  ]
+}
+```
+
+Use grants from trusted host configuration. Reuse the same grant for
+each appearance of a table. Include `id`, `revision` and every foreign key
+ID in its visible fields. For restored rows, require creation rights and
+make every payload field visible and editable. Put a restored row first.
+Include every referenced parent explicitly. Select any incoming children
+you want to restore individually. All selected rows must connect without
+cycles. Retained rows may reference only other retained rows. The limit is
+16 references per row and 64 overall.
+
+```sh
+umask 077
+vamp db recovery graph-plan before current recovered access.json graph.json > private-graph.json
+vamp db recovery graph-preview private-graph.json > graph-preview.json
+```
+
+Review the table names, replacements, revisions, access changes and
+checks in the private plan. The operator restores parents first and
+rewrites references to their new IDs. Each restored row starts at
+revision 1. The plan lists rows in selection order. Each `parents` entry
+is a one-based row number in that list. Repeated numbers mean multiple
+foreign keys point to the same row.
+
+Paste only `graph-preview.json` into standalone Studio at
+`/local/backup/access`. The version 4 preview numbers tables in order of
+first appearance. Compare its review ID with a fresh preview generated
+on the trusted host. With `--json`, extract only `data.recovery` before
+saving either document, preserving exact integers and field order.
+
+```sh
+vamp db recovery graph-apply before current recovered access.json graph.json APPROVAL
+```
+
+Use the private plan's exact `approval`. The public review ID cannot
+authorize recovery. Keep all input files and paths unchanged. A successful
+apply leaves the new directory offline. An exact retry verifies the same
+output and reports `replayed`. Keep incomplete copies isolated.
 
 #### Find deleted Studio rows
 
@@ -2696,6 +3049,15 @@ package pins stay unchanged. The update leaves HTTP as the default.
 
 ## Upgrade a generated application
 
+To [try local Web, Server, extension or Studio changes](docs/trial.md)
+first, use `vamp trial`. It repeats the selected tests on the original
+pins in a second disposable app.
+
+In a development build, [`vamp upgrade`](docs/upgrade.md) previews
+project changes against your installed distribution. It can also stage
+a Blood rewrite and verify the candidate with frozen CI and a release
+rehearsal before applying edits.
+
 On Linux x64, run `vamp update` to install the
 [latest published release](https://github.com/VampiricHQ/cli/releases/latest).
 Inside a generated app this also updates its runtime and template. Commit
@@ -2993,6 +3355,20 @@ Review the proposal, apply without `--dry-run` and run `blood pkg lock`.
 The [native reader guide](NATIVE.md) covers platform libraries, local testing,
 public fields, keyboard navigation and cancellation.
 
+## Rehearse a release or project upgrade
+
+For a CLI distribution, [check the example applications and public
+guides](docs/release-verification.md) against the chosen builds.
+
+Run [`vamp release rehearse --json`](docs/release-rehearsal.md) in a Web
+project to verify static output or start a moved server and exercise
+shutdown. The report identifies the build inputs, settings and artifacts.
+
+Use [`vamp upgrade --json`](docs/upgrade.md) to review a project upgrade
+from the installed distribution or pass `--local WEB`. Include a Blood
+migration with `--rewrite PASS`. Applying the reviewed digest runs frozen
+CI and rehearses the staged release before changing project files.
+
 ## Package a native release
 
 From a generated Linux x64 application run `vamp doctor` and `vamp build --release --json`.
@@ -3122,6 +3498,45 @@ API routes and engine mounts in registration order. Computed mounts or routes
 that do not follow those declarations require a manual route review.
 `vamp routes` and `vamp context` still use the application inspector.
 
+### Start a disposable backend
+
+Use matching **development builds** of Vamp and Hemocortex Studio. From an existing Next.js, JavaScript or Rails project, start a fresh local backend for one test run.
+
+```sh
+vamp db studio --sandbox --app-origin http://localhost:3000 --port 45217 --no-open
+```
+
+Use the exact app origin, including the scheme and any non-default port. Studio accepts HTTP or HTTPS on `localhost` or `127.0.0.1`. Omit any path or trailing slash. The sandbox registers that origin as client 1 in project 2. It starts with private `notes` for each signed-in user and public-read `posts`. Both use text bodies. Notes also expose an optional boolean `done` field.
+
+Leave Studio running. In another terminal, check the public table and preview [setup for your app](#set-up-an-existing-app).
+
+```sh
+vamp db query --origin http://127.0.0.1:45217 --project 2 --client 1 --app-origin http://localhost:3000 --table posts
+vamp db connect --origin http://127.0.0.1:45217 --project 2 --client 1 --app-origin http://localhost:3000 --setup nextjs --dry-run
+```
+
+For JavaScript or Rails, replace `nextjs` with `javascript` or `rails`. To try your own tables, download the **full schema** and **access** files from the same Studio project revision. Supply both files at launch. Paths start in the directory where you run the command. Keep both exports private.
+
+```sh
+vamp db studio --sandbox --app-origin http://localhost:3000 --schema hemocortex.json --access hemocortex-access.json
+```
+
+For automated sign-in tests, add `--approve-test-users` at launch. This allows automatic approval of ordinary sign-ins for email addresses ending in `.test` on this sandbox registration only. Recovery still requires manual approval.
+
+For a test runner, omit the port to let Studio select one and pass `--json`. This skips opening a browser and replaces the private launch notice with a **ready event on stderr**. Wait for a line like this before starting your app.
+
+```sh
+vamp db studio --sandbox --app-origin http://localhost:3000 --approve-test-users --json
+```
+
+```json
+{"event":"ready","mode":"sandbox","url":"http://127.0.0.1:45217/api/v1/2","client":1,"origin":"http://localhost:3000","approve_test_users":true}
+```
+
+Use `url`, `client` and `origin` as `HEMOCORTEX_URL`, `HEMOCORTEX_CLIENT_ID` and `HEMOCORTEX_APP_ORIGIN`. The event contains public app settings only. The CLI reserves stdout for its final JSON report when Studio exits.
+
+Press **Ctrl+C** to stop Studio. Each sandbox starts fresh. It implies `--backend`, skips the project database and cannot be combined with `--database` or `--mcp`. Use [ordinary backend mode](#open-hemocortex-studio) to keep your data across runs.
+
 ### Verify a Hemocortex app registration
 
 Start a matching development Studio with `vamp db studio --backend --port 45217`. Register the exact loopback browser origin under **API clients**. Run the command from **Connect an app** in any project. A typical local invocation is
@@ -3135,6 +3550,44 @@ After Studio confirms the project, client and origin, copy `HEMOCORTEX_URL`, `HE
 To create a new Next.js settings file, append `--output .env.local`. Keep this file out of Git. For generated types append `--types typescript --output database.ts` or `--types ruby --output app/models/hemocortex_schema.rb`. Use a relative path in an existing directory. Vamp stages the verified result and links it into place without replacing an existing file. With `--output PATH --json`, read the path in `data.files`. The response omits file contents. Choose a fresh path if you get `VAMP_CONNECT_OUTPUT`. Use `--check` separately for drift detection.
 
 For a Cloud HTTPS listener you can register a deployed browser origin such as `https://notes.example.test`. With a local TLS rehearsal, append `--ca tmp/https/ca.pem` to `vamp db connect`, `vamp db schema push` or `vamp db schema pull`. The public PEM bundle replaces system roots only for that command. Use a regular file up to 64 KiB. Keep the server private key on the server.
+
+### Set up an existing app
+
+Use [client verification and migration review](docs/client-verification.md)
+to check generated definitions, exercise private data in a sandbox and
+review additive schema changes against a live destination.
+
+Use the development CLI from the app root. Install the JavaScript package or Rails gem separately. Preview the files with the command in Studio’s **API clients → Connect an app**, then omit `--dry-run` to create them.
+
+```sh
+vamp db connect --origin http://127.0.0.1:45217 --project 2 --client 1 --app-origin http://localhost:3000 --setup nextjs --dry-run
+vamp db connect --from-env --setup javascript --dry-run
+vamp db connect --from-env --setup rails --dry-run
+```
+
+Explicit registration flags create `.env.local` for Next.js or `.env.hemocortex` for Node.js and Rails. Keep those files out of Git. Load the settings in your server. With `--from-env`, export the three variables first. Vamp leaves environment files alone in this mode.
+
+| Target | Existing app | Generated integration |
+| --- | --- | --- |
+| `nextjs` | `package.json` and exactly one of `app/` or `src/app/` | App Router handler for `POST /api/session`, `lib/hemocortex` server helper and `lib/hemocortex-schema.d.ts` under the same root as the app directory. A root `tsconfig.json` selects TypeScript. JavaScript routes require ES module support, so an explicit `"type": "commonjs"` stops JavaScript setup. |
+| `javascript` | `package.json` | `hemocortex.mjs` and `hemocortex-schema.d.ts`. Import `{hemocortex}` in your server and run `await hemocortex().verify()`. |
+| `rails` | `config/routes.rb` | Session controller, route fragment and `app/models/hemocortex_schema.rb`. Add `draw :hemocortex` inside the routes block. |
+
+Vamp verifies the registration and app-visible schema before creating files. Matching files stay unchanged. A conflict stops the entire setup. Run `--types`, `--output` and `--check` separately. With `--json`, inspect `data.changes` and `data.connection`. Setup omits file contents. Exit 1 indicates a registration, schema or filesystem failure. Invalid setup options exit 2.
+
+### Query public app data
+
+In the development Studio, open **API clients → Explore**, choose a public table and preview a request. Copy the Vamp command from **HTTP request**. It uses the registered project, client and browser origin. You can also export the three server settings from [db connect](#verify-a-hemocortex-app-registration) and run the same reads from an app directory.
+
+```sh
+vamp db query --from-env --table weather --query 'field=height&gte=-2&lt=10&order=asc&limit=2'
+vamp db query --from-env --table weather --count --query 'field=height&is_null=true' --json
+vamp db query --from-env --table weather --row 42
+```
+
+Use `--query` with a URL-encoded query string up to 2,304 bytes. Omit the leading question mark and quote the argument so the shell preserves ampersands. Lists accept `order`, `limit` and `after`. Counts accept the same filters without page controls. A single row ID takes no filters. For a local TLS rehearsal add `--ca PATH`.
+
+The command only sends the public registration. Studio, user and schema credentials in the environment stay out of the request. Use an app SDK with a signed-in user to read private data. On success, `--json` returns the list, single row or count object in `data.query`. An invalid command exits 2. A refused request, network failure or invalid response exits 1. Keep public results and any filter values out of logs when appropriate.
 
 ### Generate live app types
 
@@ -3161,6 +3614,68 @@ vamp db schema types --lang ruby > hemocortex_schema.rb
 ```
 
 Both commands accept `--file PATH` and work outside a Blood project. TypeScript is the default. Use the generated Database type with @vampiric/hemocortex. For the hemocortex-rails 0.9.0 preview, put the Ruby file in `app/models/hemocortex_schema.rb` and pass `schema: HemocortexSchema` to the client. Offline generation includes every definition in its input. Keep full deployment exports private because they contain hidden names. Neither command connects to a server or modifies the database.
+
+### Check an access file and generate app types
+
+With a development Studio build, use **Schema → Download schema** and **Transfer API access → Download access** from the same project. Both files can contain private names. Keep them out of public assets and logs.
+
+```sh
+vamp db schema check --file hemocortex.json --access hemocortex-access.json --json
+vamp db schema types --file hemocortex.json --access hemocortex-access.json > database.d.ts
+vamp db schema types --file hemocortex.json --access hemocortex-access.json --lang ruby > hemocortex_schema.rb
+```
+
+The CLI requires matching complete sets of tables and fields, including hidden ones. Ordering follows the schema. With `--access`, the types include only owner and public tables and exposed fields. A malformed access document returns `VAMP_BACKEND_ACCESS`. A mismatch returns `VAMP_ACCESS_MISMATCH`. Neither produces types. Use fresh output paths for shell redirection.
+
+Deploy definitions separately. Review access in the destination Studio or use a [dedicated access key](#review-and-deploy-api-access) in the development CLI. A schema deployment grant cannot apply access files. The destination may have additional tables, so regenerate from its own exports or check the registered app with `vamp db connect --from-env --types typescript --check database.d.ts`. Type checks cannot tell public and owner-only access apart.
+
+### Compare API access between environments
+
+Download the access file from each owner dashboard. The development CLI compares names and types, table policies and field exposure, including hidden fields on closed tables. It ignores file ordering. Compare private exports on a trusted machine.
+
+```sh
+vamp db schema diff --access --source expected-access.json --target cloud-access.json
+vamp db schema diff --access --source expected-access.json --target cloud-access.json --check --json
+```
+
+Without `--check`, the report can contain private names. JSON groups the results under `data.access_diff` by `source_only`, `target_only`, `types`, `policies` and `exposures`. The check returns exit 0 for a match or exit 1 with `VAMP_ACCESS_DRIFT` for any difference, including destination-only tables. Invalid inputs return `VAMP_BACKEND_ACCESS`. Check mode omits the detailed report. This compares the files you supply. Download new exports when settings change.
+
+### Review and deploy API access
+
+Use matching **development builds** of Vamp and Studio. Deploy the table and field definitions first. Changing access can expose existing rows immediately or interrupt connected apps. Review the destination, audience and field names before applying.
+
+The backend owner issues separate credentials for reading and publishing. Each key works for one operation on one backend. Supply the appropriate key as `VAMP_ACCESS_KEY` through your secret manager. Keep keys out of command arguments, logs, source control and browser settings. These commands ignore `VAMP_SCHEMA_KEY` and application sign-in credentials.
+
+| Host | Read policies and field visibility | Review or apply changes |
+| --- | --- | --- |
+| Standalone Studio | Sign in and open `/local/schema` → **Reveal access reader key** | On the same page, choose **Reveal access publish key**. Both local keys last for this launch. |
+| Vampiric Cloud | Backend **Settings → API access deployment → Create access reader** | Choose **Create access key**. Revoke either grant under **Project keys**. |
+
+**Pull a private snapshot.** Set the reader key for the source backend. A snapshot includes closed tables and hidden fields. Choose a fresh relative filename in an existing directory. The CLI confirms the project and validates the file before publishing it with owner-only permissions. It leaves existing files untouched and never prints the definitions.
+
+```sh
+vamp db access pull --origin http://127.0.0.1:4181 --project 2 --output hemocortex-access.json
+vamp db access pull --origin http://127.0.0.1:4181 --project 2 --check hemocortex-access.json --json
+```
+
+Choose either `--output PATH` or `--check PATH`. The check compares the full export by name, including types, policies and field visibility. Ordering does not matter. Differences exit 1 with `VAMP_ACCESS_DRIFT`. To inspect drift privately, pull a second file and [compare the exports](#compare-api-access-between-environments).
+
+**Review changes on the destination.** Switch to the destination's publish key. Choose `--origin URL --project ID` or set `HEMOCORTEX_URL` to the destination API URL ending in `/api/v1/ID` and use `--from-env`. Both access commands require HTTPS or loopback HTTP. An invalid or ambiguous destination exits 2 with `VAMP_ACCESS_TARGET` before any request. For a private HTTPS certificate authority, add `--ca PATH` with a PEM bundle. Requests do not follow redirects.
+
+```sh
+vamp db access push --from-env --file hemocortex-access.json
+vamp db access push --from-env --check --json
+```
+
+The default file is `hemocortex-access.json`. Include at least one table and all its fields, with matching types. Omitted tables retain their access. The publish key cannot read row contents or change the schema. The review lists the changed policies and fields, the row and client counts, and any connected dependencies. Check affected Canvas pages in Studio before continuing. With `--json`, read the report under `data.access_push`. Keep it private. A CI check exits 1 with `VAMP_ACCESS_PENDING` when changes are pending and omits the names, approval and confirmation.
+
+**Apply a reviewed change.** Repeat the review command with both `--apply` and `--confirm`. Use the exact code and phrase from your review. For example, a review widening access across a batch of two changed tables might require the following command.
+
+```sh
+vamp db access push --from-env --apply CODE --confirm 'WIDEN 2 TABLES'
+```
+
+The phrase counts changed tables. A reduction on one table uses `APPLY 1 TABLE`. The service reports `current`, `review`, `applied` or `replayed`. After a lost response, retry the same approved request. A stale review requires a new review. For denied requests, verify the project and key type. For incompatible definitions, compare the schemas before trying again.
 
 ### Push a reviewed backend schema
 

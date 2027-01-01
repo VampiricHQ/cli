@@ -253,7 +253,7 @@ priv fn read_context(app: Project, req: InspectRequest) -> Reply
 priv fn execute_inspect(req: InspectRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
     try {
         if req.command is .Some(name) { return command_focus(std.sys.Fs.resolve(".")?, name)? }
-        let app = compatible_project(std.sys.Fs.resolve(".")?)?
+        let app = local_example_project(std.sys.Fs.resolve(".")?, req.name == "routes")?
         if req.name == "about" {
             return success(req.name, Data { version: vamp_web.version(), summary: "${app.name}  Blood ${app.pin}" })
         }

@@ -1,0 +1,157 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct AccessPushOptions {
+    ca: Option<str>
+    from_env: bool = false
+    origin: Option<str>
+    project: Option<u64>
+    @cli.Command(default: "hemocortex-access.json")
+    file: str
+    apply: Option<str>
+    confirm: Option<str>
+    check: bool = false
+}
+
+priv fn access_pull_command() -> Command {
+    Command { handler: .AccessPull, info: CommandInfo {
+        path: "db access pull", mutating: true,
+        usage: "vamp db access pull (--from-env | --origin URL --project ID) (--output PATH | --check PATH) [--ca PATH]",
+        description: "Use VAMP_ACCESS_KEY to save a private access export or check a file for drift by name. --from-env reads HEMOCORTEX_URL. Neither mode prints definitions.",
+        arguments: ["--from-env | --origin URL --project ID", "--output PATH | --check PATH", "[--ca PATH]"],
+        examples: ["vamp db access pull --from-env --output hemocortex-access.json",
+                   "vamp db access pull --origin http://127.0.0.1:4181 --project 2 --check hemocortex-access.json --json"],
+    } }
+}
+
+priv fn access_push_command() -> Command {
+    Command { handler: .AccessPush, info: CommandInfo {
+        path: "db access push", mutating: true,
+        usage: "vamp db access push (--from-env | --origin URL --project ID) [--file PATH] [--check | --apply CODE --confirm PHRASE] [--ca PATH]",
+        description: "Review table policies and field visibility from hemocortex-access.json with VAMP_ACCESS_KEY. --from-env reads HEMOCORTEX_URL. Check privately in CI with --check or apply with both the returned code and exact confirmation.",
+        arguments: ["--from-env | --origin URL --project ID", "[--file PATH]", "[--check | --apply CODE --confirm PHRASE]", "[--ca PATH]"],
+        examples: ["vamp db access push --origin http://127.0.0.1:4181 --project 2",
+                   "vamp db access push --from-env --check --json",
+                   "vamp db access push --from-env --apply CODE --confirm 'WIDEN 2 TABLES'"],
+    } }
+}
+
+priv fn access_flags(command: str, message: str) -> Reply {
+    usage_error(command, code: "VAMP_ACCESS_FLAGS", message: message.clone(), next: "vamp help $command")
+}
+
+priv fn access_error(command: str, message: str) -> Reply {
+    let code = if command == "db access pull" { "VAMP_ACCESS_PULL" } else { "VAMP_ACCESS_PUSH" }
+    failure(command, Diagnostic { code, message: message.clone() })
+}
+
+priv fn access_http_error(command: str, status: u16) -> Reply {
+    let message = match status {
+        403 => "Access denied. Check the destination and VAMP_ACCESS_KEY grant.",
+        409 => "The review is stale. Review the destination again without --apply or --confirm.",
+        422 => "Check the access file, table names, field types and confirmation against the destination.",
+        _ => "The access service returned HTTP $status.",
+    }
+    access_error(command, message)
+}
+
+// Access deployments never use schema or application credentials.
+priv fn access_key() -> Option<str> needs { std.sys.Env } {
+    let key = std.sys.Env.var("VAMP_ACCESS_KEY") ?? return .None
+    if !schema_hex(key) { return .None }
+    .Some(key)
+}
+
+priv fn run_access_pull(options: SchemaPullOptions) -> Reply needs { std.sys.Fs, std.sys.Env, http.Client } {
+    let command = "db access pull"
+    if (options.output is .Some) == (options.check is .Some) {
+        return access_flags(command, "Choose exactly one of --output PATH and --check PATH.")
+    }
+    if options.output is .Some(path) && !safe_relative(path) {
+        return access_flags(command, "Choose a new relative filename inside the app for --output.")
+    }
+    let target = schema_destination(options.from_env, options.origin, options.project)
+        ?? return schema_destination_error(command, "VAMP_ACCESS_TARGET")
+    if !db_ca_valid(target.origin, options.ca) { return access_error(command, "Use --ca PATH with an HTTPS backend.") }
+    let key = access_key() ?? return access_error(command, "Set VAMP_ACCESS_KEY to an access key issued by the destination backend.")
+    let expected: Option<hc_schema.AccessDocument> = .None
+    if options.check is .Some(path) {
+        expected = .Some(diff_access_document(path) ?? return failure(command, backend_access_issue()))
+    }
+    let project = target.project
+    let request = http.ClientRequest.get("${target.origin}/deploy/access/$project")
+        .with_max_response_bytes(hc_schema.MAX_ACCESS_BYTES).with_timeout(.{ total_ms: 15000 })
+    request.headers.append("Authorization", "Bearer $key") ?? return access_error(command, "Invalid access key.")
+    let response = http.Client.execute(request) ?? return access_error(command, "The access service did not reply.")
+    if response.status != 200 { return access_http_error(command, response.status) }
+    if response.headers.get_all("X-Access-Project") != ["$project"] {
+        return access_error(command, "The access service did not confirm the requested project.")
+    }
+    let doc = hc_schema.parse_access(response.text() ?? "") ?? return access_error(command, "Expected a valid access v1 export.")
+    if expected is .Some(file) {
+        let same = hc_schema.compare_access(file, doc) == hc_schema.AccessComparison {}
+        if !same {
+            return failure(command, Diagnostic { code: "VAMP_ACCESS_DRIFT",
+                message: "Project $project differs from the supplied access file. Pull to a separate file to review privately." })
+        }
+        return success(command, Data { summary: "Project $project matches the supplied access file." })
+    }
+    let path = options.output ?? return access_flags(command, "Choose an output file.")
+    let text = hc_schema.encode_access(doc) ?? return access_error(command, "Invalid access export.")
+    save_backend_file(path, text) ?? return failure(command, Diagnostic { code: "VAMP_ACCESS_OUTPUT",
+        message: "Choose an unused filename in an existing writable directory. Check for symlinks and case collisions." })
+    success(command, Data { summary: "Saved private access file for project $project.", files: [path.clone()] })
+}
+
+priv fn access_phrase(wider: bool, count: u64) -> str {
+    let verb = if wider { "WIDEN" } else { "APPLY" }
+    let noun = if count == 1 { "TABLE" } else { "TABLES" }
+    "$verb $count $noun"
+}
+
+priv fn valid_access_confirmation(phrase: str, limit: u64) -> bool {
+    let parts = phrase.split(" ")
+    if parts.len() != 3 { return false }
+    let count = connect_id(parts[1]) ?? return false
+    count <= limit && phrase == access_phrase(parts[0] == "WIDEN", count)
+}
+
+priv fn run_access_push(options: AccessPushOptions) -> Reply needs { std.sys.Fs, std.sys.Env, http.Client } {
+    let command = "db access push"
+    if (options.apply is .Some) != (options.confirm is .Some) || (options.check && options.apply is .Some) {
+        return access_flags(command, "Choose --check, review without flags, or pass --apply and --confirm together.")
+    }
+    let target = schema_destination(options.from_env, options.origin, options.project)
+        ?? return schema_destination_error(command, "VAMP_ACCESS_TARGET")
+    if !db_ca_valid(target.origin, options.ca) { return access_error(command, "Use --ca PATH with an HTTPS backend.") }
+    let key = access_key() ?? return access_error(command, "Set VAMP_ACCESS_KEY to an access key issued by the destination backend.")
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(options.file, hc_schema.MAX_ACCESS_BYTES) ?? return failure(command, backend_access_issue())
+    let raw = bytes.to_str() ?? return failure(command, backend_access_issue())
+    let file = hc_schema.parse_access(raw) ?? return failure(command, backend_access_issue())
+    if file.tables.is_empty() { return access_error(command, "Choose an access file containing at least one table.") }
+    let request = http.ClientRequest.post("${target.origin}/deploy/access/${target.project}").with_json_body(raw)
+        .with_max_response_bytes(131072).with_timeout(.{ total_ms: 15000 })
+    request.headers.append("Authorization", "Bearer $key") ?? return access_error(command, "Invalid access key.")
+    if options.apply is .Some(code) && options.confirm is .Some(phrase) {
+        if code == key || !schema_hex(code) || !valid_access_confirmation(phrase, file.tables.len()) {
+            return access_flags(command, "Use the review code and exact confirmation from db access push.")
+        }
+        request.headers.append("X-Access-Approval", code) ?? return access_error(command, "Invalid review code.")
+        request.headers.append("X-Access-Confirm", phrase) ?? return access_error(command, "Invalid confirmation.")
+    }
+    let response = http.Client.execute(request) ?? return access_error(command, "The access service did not reply. Retry with the same arguments.")
+    if response.status != 200 { return access_http_error(command, response.status) }
+    let report = response.json<AccessPushReport>() ?? return access_error(command, "Invalid access deployment report.")
+    if std.json.encode(report).contains(key) || !valid_access_report(target, options, file, report) {
+        return access_error(command, "The access report does not match the destination, file or requested operation.")
+    }
+    if options.check {
+        if report.state == "review" {
+            return failure(command, Diagnostic { code: "VAMP_ACCESS_PENDING",
+                message: "Project ${target.project} needs access changes. Review privately without --check." })
+        }
+        return success(command, Data { summary: "Project ${target.project} needs no access changes." })
+    }
+    let summary = "${target.origin} · project ${target.project} · ${std.json.encode(report.name)}"
+    success(command, Data { summary, access_push: .Some(report) })
+}

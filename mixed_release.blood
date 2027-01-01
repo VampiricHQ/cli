@@ -33,15 +33,18 @@ priv fn promote_mixed(root: str, stage: str, mode: str, at: i64)
 
 // Local proof only. Build a single frozen host executable. That same
 // executable owns both the snapshot query and the request-time routes.
-priv fn build_mixed(app: Project, options: ReportOptions, mode: str) -> Reply
+priv fn build_mixed(app: Project, options: ReportOptions, mode: str, preview_root: Option<str> = .None) -> Reply
     needs { std.sys.Clock, std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     check_deployment(app.root, .Native)?
     if !server_bundle(host_spelling()) { fail release_error("The local mixed release requires a Linux host.") }
-    let db = development_file(app.root, "development.sqlite3")?
-    if !inspect_path(app.root, db, false)? { fail site_error(db, "Prepare the SQLite development database first.") }
-    if !inspect_path(app.root, "tmp", true)? { std.sys.Fs.create_dir("${app.root}/tmp")? }
-    let parent = "${app.root}/tmp/releases"
-    if !inspect_path(app.root, "tmp/releases", true)? { std.sys.Fs.create_dir(parent)? }
+    // Rehearsals use a private database and output without changing which
+    // workspace supplies the deployment contract and frozen executable.
+    let root = preview_root ?? app.root
+    let db = development_file(root, "development.sqlite3")?
+    if !inspect_path(root, db, false)? { fail site_error(db, "Prepare the SQLite development database first.") }
+    if !inspect_path(root, "tmp", true)? { std.sys.Fs.create_dir("$root/tmp")? }
+    let parent = "$root/tmp/releases"
+    if !inspect_path(root, "tmp/releases", true)? { std.sys.Fs.create_dir(parent)? }
     let temp = std.r#test.TempDir.new_in(parent, "mixed-build")?
     defer temp.close_quiet()
     let stage = temp.path()
@@ -50,9 +53,9 @@ priv fn build_mixed(app: Project, options: ReportOptions, mode: str) -> Reply
     let result = compile_app(target, "$stage/server", options, true, false)?
     if !result.body.ok { return result }
     let at = std.sys.Clock.wall().ns / 1_000_000_000
-    let command = tool_command(app.root, "$stage/server", ["package", "${app.root}/$db", "$at", "$stage/bundle", mode.clone()])
+    let command = tool_command(root, "$stage/server", ["package", "$root/$db", "$at", "$stage/bundle", mode.clone()])
     if ToolRunner.run(command)?.status != 0 { fail release_error("Mixed publication failed before promotion.") }
-    promote_mixed(app.root, stage, mode, at)?
+    promote_mixed(root, stage, mode, at)?
     success("build", Data { summary: "Packaged $MIXED_OUTPUT at Unix time $at ($mode detail).",
         binary: "$MIXED_OUTPUT/bin/server", files: ["$MIXED_OUTPUT/mixed.json"] })
 }

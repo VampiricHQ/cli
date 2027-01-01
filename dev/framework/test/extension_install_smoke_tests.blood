@@ -1,0 +1,65 @@
+namespace vamp_test
+
+// Opt in with an extracted release. Each case must resolve a published tag
+// in a clean app, without relying on another starter having run first.
+@timeout(ms: 7_200_000)
+test "Vamp installs the reviewed extension tags in independent Web applications" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let binary = std.sys.Env.var("VAMP_TEST_EXTENSION_CLI") ?? ""
+        if binary.is_empty() { std.r#test.skip("Set VAMP_TEST_EXTENSION_CLI to an extracted bin/vamp with Git access") }
+        let cli = std.sys.Fs.resolve(binary)?
+        let names: Vec<str> = [
+            "docs", "theme", "content", "cms", "feeds", "search", "signin", "audit", "presence",
+            "notifications", "mail_ingress", "billing", "cart", "recurrence", "maps", "reports",
+            "openapi", "graphql", "webhooks", "media", "retrieval", "flags", "analytics",
+            "redis", "otel", "job_dashboard",
+        ]
+        let only = std.sys.Env.var("VAMP_TEST_EXTENSION_NAME") ?? ""
+        if !only.is_empty() {
+            for selected in only.split(",") { assert names.contains(selected) }
+        }
+        let seed = std.r#test.TempDir.new()?
+        defer seed.close_quiet()
+        let create = app_invoke(cli, seed.path(), ["new", "garden", "--full-stack", "--no-wasm", "--json"])?
+        std.r#test.assert_eq(create.stdout, create.status, .Code(0))
+        let original = seed.join("garden")?
+        for name in names {
+            if !only.is_empty() && !only.split(",").contains(name) { continue }
+            let tmp = std.r#test.TempDir.new()?
+            defer tmp.close_quiet()
+            let root = tmp.join("garden")?
+            let copy = app_invoke("cp", tmp.path(), ["-R", original.clone(), root.clone()])?
+            std.r#test.assert_eq(copy.stderr, copy.status, .Code(0))
+            let folder = if name == "theme" || name == "job_dashboard" || name == "docs" { "pages" } else { "services" }
+            let path = "app/$folder/vamp_$name.blood"
+            let pin = "github:VampiricHQ/vamp_$name@v0.0.1"
+            let docs = app_invoke(cli, root, ["docs", name.clone(), "--json"])?
+            std.r#test.assert_eq(docs.stdout, docs.status, .Code(0))
+            assert docs.stdout.contains(pin)
+            let inputs = ["workspace.blood", "package.blood", "package.lock"]
+            let before = Vec.new<str>()
+            for file in inputs { before.push(std.sys.Fs.read_text("$root/$file")?) }
+            let preview = app_invoke(cli, root, ["add", name.clone(), "--dry-run", "--json"])?
+            std.r#test.assert_eq(preview.stdout, preview.status, .Code(0))
+            assert preview.stdout.contains(pin) && preview.stdout.contains(path)
+            assert !std.sys.Fs.exists("$root/$path")?
+            for i in 0..inputs.len() { assert std.sys.Fs.read_text("$root/${inputs[i]}")? == before[i] }
+            let install = app_invoke(cli, root, ["add", name.clone(), "--json"])?
+            std.r#test.assert_eq("$name ${install.stdout}", install.status, .Code(0))
+            assert install.stdout.contains("Installed") && install.stdout.contains(pin)
+            let lock = std.sys.Fs.read_text("$root/package.lock")?
+            assert lock.contains("url: \"https://github.com/VampiricHQ/vamp_$name.git\"\n      version: \"0.0.1\"\n      ref: \"refs/tags/v0.0.1\"")
+            let starter = std.sys.Fs.read_text("$root/$path")?
+            assert starter.contains("vamp_$name.")
+            let custom = "$starter\n// Local edits\n"
+            std.sys.write_text("$root/$path", custom)?
+            let repeat = app_invoke(cli, root, ["add", "vamp_$name", "--json"])?
+            std.r#test.assert_eq(repeat.stdout, repeat.status, .Code(0))
+            assert repeat.stdout.contains("Already installed")
+            assert std.sys.Fs.read_text("$root/$path")? == custom && std.sys.Fs.read_text("$root/package.lock")? == lock
+            let verify = app_invoke(cli, root, ["check", "--json"])?
+            std.r#test.assert_eq("$name ${verify.stdout}", verify.status, .Code(0))
+            std.sys.Stdio.eprintln("Verified vamp_$name v0.0.1")
+        }
+    }
+}

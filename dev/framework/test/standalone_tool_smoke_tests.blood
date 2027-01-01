@@ -1,0 +1,109 @@
+namespace vamp_test
+
+priv fn ship_call(cli: str, cwd: str, args: [str], status: u8 = 0) -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let result = app_invoke(cli, cwd, args)?
+    std.r#test.assert_eq("${result.stdout}\n${result.stderr}", result.status, .Code(status))
+    let reply = std.json.decode<CliResponse>(result.stdout)?
+    assert reply.ok == (status == 0) && reply.command == "tool ${args[1]}"
+    if status != 0 { return reply.errors[0].clone() }
+    reply.data.get("standalone")?
+}
+
+priv fn ship_build(cli: str, root: str, version: str) -> (str, str)
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, std.NotFound, std.Malformed } {
+    std.sys.write_text("$root/package.blood", r#"Package {
+    name: "olive"
+    version: "VERSION"
+    entry: "olive.main"
+    toolchain: "0.0.30"
+    caps: [.Env, .Stdio]
+}
+"#.replace("VERSION", version))?
+    std.sys.write_text("$root/main.blood", r#"namespace olive
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    std.sys.Stdio.write_out("VERSION ${std.json.encode(args)}\n")?
+    if args.contains("fail") { std.sys.Stdio.eprintln("rejected"); return 19 }
+    0
+}
+"#.replace("VERSION", version))?
+    let report = ship_call(cli, root, ["tool", "package", "--commands", "check,report", "--json"])?
+    let digest = report.get("sha256")?.as_str() ?? fail std.NotFound {}
+    let path = report.get("directory")?.as_str() ?? fail std.NotFound {}
+    let dir = "$root/$path"
+    assert digest == std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read_text("$dir/tool.json")?))
+    let bundle = report.get("bundle")?
+    assert bundle.get("blood")? == .Str("0.0.30") && bundle.get("files")?.len() == 4
+    assert bundle.get("runtime")?.get("libraries")?.len() > 0
+    for leaf in ["olive.bash", "olive.fish", "_olive"] {
+        assert std.sys.Fs.read_text("$dir/completions/$leaf")?.contains("check")
+    }
+    (dir, digest.clone())
+}
+
+@timeout(ms: 1_500_000)
+test "a clean consumer verifies, installs, runs, updates and restores a standalone native tool" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let source = temp.join("source")?
+        let app = temp.join("consumer")?
+        let ci = temp.join("ci")?
+        let manifest = "Package { name: \"orchard\", version: \"0.1.0\", toolchain: \"0.0.30\" }\n"
+        let lock = "Lock { deps: [] }\n"
+        for dir in [source.clone(), app.clone(), ci.clone()] {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/package.lock", lock)?
+            std.sys.write_text("$dir/package.blood", manifest)?
+        }
+        let (first, a) = ship_build(cli, source, "1.0.0")?
+        let bad = ship_call(cli, app, ["tool", "install", first.clone(), "--sha256", std.text.repeat("0", 64), "--json"], 1)?
+        assert bad.get("code")? == .Str("VAMP_TOOL_INTEGRITY")
+        let missing = ship_call(cli, app, ["tool", "install", first.clone(), "--json"], 1)?
+        assert missing.get("code")? == .Str("VAMP_TOOL_PIN") && !std.sys.Fs.exists("$app/vamp.tools.json")?
+        let install: Vec<str> = ["tool", "install", first.clone(), "--sha256", a.clone(), "--json"]
+        let original = ship_call(cli, app, install)?
+        assert original.get("sha256")? == .Str(a.clone())
+        let previous = std.sys.Fs.read_text("$app/vamp.tools.json")?
+        assert ship_call(cli, app, install)? == original && std.sys.Fs.read_text("$app/vamp.tools.json")? == previous
+
+        std.sys.write_text("$ci/vamp.tools.json", previous)?
+        assert ship_call(cli, ci, ["tool", "install", first.clone(), "--json"])? == original
+        let cmd = std.sys.command(cli)
+        cmd.env = .Some(["PATH=/nonexistent", "HOME=$ci"])
+        let raw = run_fixture(cmd, ci, ["tool", "run", "olive", "--", "report", "two words"])?
+        std.r#test.assert_eq("${raw.stdout}\n${raw.stderr}", raw.status, .Code(0))
+        assert raw.stdout == "1.0.0 [\"report\",\"two words\"]\n" && raw.stderr.is_empty()
+        let failure = app_invoke(cli, ci, ["tool", "run", "olive", "--json", "--", "fail", "--json"])?
+        assert failure.status == .Code(19) && failure.stderr.is_empty()
+        let reply = std.json.decode<CliResponse>(failure.stdout)?
+        assert !reply.ok && reply.data.get("child_status")?.as_u64() == .Some(19)
+        assert reply.data.get("run")?.get("stdout")? == .Str("1.0.0 [\"fail\",\"--json\"]\n")
+        assert reply.data.get("run")?.get("stderr")? == .Str("rejected\n")
+
+        let (second, b) = ship_build(cli, source, "1.1.0")?
+        let update: Vec<str> = ["tool", "update", "olive", second.clone(), "--sha256", b.clone(), "--json"]
+        let changed = ship_call(cli, app, update)?
+        assert changed.get("previous")?.get("sha256")? == .Str(a.clone())
+        assert ship_call(cli, app, update)? == changed
+        assert ship_call(cli, app, ["tool", "info", "olive", "--json"])? == changed
+        let run: Vec<str> = ["tool", "run", "olive"]
+        assert app_invoke(cli, app, run)?.stdout == "1.1.0 []\n"
+        let bin = "$app/.vamp/tools/$b/bin/olive"
+        std.sys.Fs.remove(bin)?
+        std.sys.write_text(bin, "broken")?
+        let refused = ship_call(cli, app, ["tool", "run", "olive", "--json"], 1)?
+        assert refused.get("code")? == .Str("VAMP_TOOL_INTEGRITY")
+        assert ship_call(cli, app, ["tool", "rollback", "olive", "--json"])? == original
+        assert app_invoke(cli, app, run)?.stdout == "1.0.0 []\n"
+        std.sys.write_text("$second/completions/olive.bash", "altered\n")?
+        assert ship_call(cli, app, update, 1)?.get("code")? == .Str("VAMP_TOOL_INTEGRITY")
+        assert std.sys.Fs.read_text("$app/vamp.tools.json")? == previous
+        assert std.sys.Fs.read_text("$app/package.blood")? == manifest && std.sys.Fs.read_text("$app/package.lock")? == lock
+    }
+}

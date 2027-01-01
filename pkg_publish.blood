@@ -1,0 +1,136 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct PublishOptions {
+    remote: str = ""
+    consumer: str = ""
+    caps: Option<str> = .None
+    apply: Option<str> = .None
+}
+
+priv struct PublicationCheck { options: PublishOptions, url: str }
+
+@derive(std.Json, Eq)
+priv struct PackagePublication {
+    name: str
+    version: str
+    tag: str
+    commit: str
+    blood: str
+    remote: str
+    destination_sha256: str
+    consumer: str
+    caps: Vec<str>
+    approval: str
+    applied: bool = false
+    published: bool = false
+    @std.Json(omit_empty) verified_tests: Option<u64> = .None
+}
+
+priv fn pkg_publish_command() -> Command {
+    Command { handler: .PkgPublish, info: .{
+        path: "pkg publish", usage: "vamp pkg publish --remote NAME --consumer TEST.blood [--caps LIST] [--apply DIGEST]",
+        description: "Rehearse a trusted consumer and review a Git release tag. Apply a matching approval to publish and test the remote tag.",
+        arguments: ["--remote NAME", "--consumer TEST.blood", "[--caps LIST]", "[--apply DIGEST]"],
+        examples: ["vamp pkg publish --remote origin --consumer example/consumer_tests.blood --json"], mutating: true,
+    } }
+}
+
+priv fn parse_pkg_publish(args: [str]) -> Action {
+    let bad = usage_error("pkg publish", code: "VAMP_PKG_ARGUMENTS",
+        message: "Choose a named Git remote, a committed consumer test and optional grants.",
+        next: "vamp help pkg publish")
+    let opts = cli.parse<PublishOptions>(args.to_vec()) ?? return .Print(bad)
+    if !pkg_label(opts.remote) || !safe_relative(opts.consumer) || opts.consumer.starts_with("-") ||
+        !opts.consumer.ends_with(".blood") || (opts.caps is .Some(caps) && !pkg_labels(caps.split(","))) ||
+        (opts.apply is .Some(token) && !schema_hex(token)) { return .Print(bad) }
+    .PkgPublish(opts)
+}
+
+priv fn publish_version(version: str, base: str) -> bool {
+    if !vamp_distribution.valid_version(version) { return false }
+    if base.is_empty() { return true }
+    if !release_tag(base) { return false }
+    let next = version.split(".")
+    let previous = base[1..base.len()].clone().split(".")
+    for i in 0..3 {
+        let a = next[i].parse_u64() ?? return false
+        let b = previous[i].parse_u64() ?? return false
+        if a != b { return a > b }
+    }
+    false
+}
+
+priv fn publication_review(repo: str, url: str, options: PublishOptions, review: PackageRehearsal)
+    -> PackagePublication fails { Diagnostic } {
+    if !publish_version(review.version, review.base) {
+        fail Diagnostic { code: "VAMP_PKG_VERSION", message: "Commit a stable X.Y.Z package version newer than the previous release." }
+    }
+    let caps: Vec<str> = if options.caps is .Some(list) { list.split(",") } else { [] }
+    let release = PackagePublication { name: review.name.clone(), version: review.version.clone(), tag: "v${review.version}",
+        commit: review.commit.clone(), blood: review.blood.clone(), remote: options.remote.clone(),
+        destination_sha256: std.enc.hex_str(std.crypto.sha256(url)), consumer: options.consumer.clone(), caps, approval: "" }
+    // Bind the inputs, including the complete resolved graph. Check before
+    // executing native tests, which must pass afresh on every invocation.
+    let candidate = review.clone()
+    candidate.consumer_passed = .None
+    let inputs: Vec<str> = ["vamp.pkg.publish.v1", repo.clone(), std.json.encode(release), std.json.encode(candidate)]
+    release.approval = std.enc.hex_str(std.crypto.sha256(std.json.encode(inputs)))
+    if options.apply is .Some(token) && token != release.approval {
+        fail Diagnostic { code: "VAMP_PKG_STALE", message: "The approval does not match this release. Preview it again." }
+    }
+    release
+}
+
+priv fn publish_package(start: str, options: PublishOptions) -> Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let repo = tool_project(start)?.root
+    let url = publish_destination(repo, options.remote)?
+    let check = PublicationCheck { options: options.clone(), url: url.clone() }
+    let review = rehearse_package(start, .{ consumer: .Some(options.consumer.clone()), caps: options.caps.clone() }, .Some(check))?
+    let release = publication_review(repo, url, options, review)?
+    let local = publish_local_ref(repo, release.tag)?
+    let remote = published_ref(repo, url, release.tag)?
+    if (!local.is_empty() && local != release.commit) || (!remote.is_empty() && remote != release.commit) {
+        fail publish_conflict()
+    }
+    release.published = !remote.is_empty()
+    let text = package_summary(review)
+    text.push("\nRelease  ${release.tag}  Remote  ${release.remote}\nDestination SHA-256  ${release.destination_sha256}")
+    if options.apply is .Some {
+        if candidate_revision(repo)? != release.commit || publish_destination(repo, options.remote)? != url {
+            fail Diagnostic { code: "VAMP_PKG_STALE", message: "The release inputs changed. Preview again." }
+        }
+        publish_tag(repo, url, release)?
+        release.published = true
+        release.applied = true
+        let verified: Option<u64> = try published_consumer(repo, url, release)
+        if verified is .None {
+            let failed = failure("pkg publish", Diagnostic { code: "VAMP_PKG_VERIFY",
+                message: "The tag was published but the fresh consumer could not verify it.",
+                hint: .Some("Check the remote tag and retry with the same approval. Publish a new version for any source changes.") })
+            failed.body.data.publication = .Some(release)
+            return failed
+        }
+        release.verified_tests = verified
+        text.push("\nVerified remote tag  ${verified ?? 0} consumer tests passed")
+    } else {
+        if release.published { text.push("\nAlready published. Apply to verify the existing tag.") }
+        text.push("\nRepeat with --apply ${release.approval} to publish and verify this release.")
+    }
+    success("pkg publish", Data { summary: text, publication: .Some(release), rehearsal: .Some(review) })
+}
+
+priv fn execute_pkg_publish(options: PublishOptions) -> Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, ToolRunner } {
+    try {
+        publish_package(std.sys.Fs.resolve(".")?, options)?
+    } catch {
+        std.sys.IoError { .. } => failure("pkg publish", Diagnostic { code: "VAMP_PKG_IO", message: "Could not stage the release." }),
+        issue => {
+            let reply = failure("pkg publish", issue.clone())
+            if issue.code == "VAMP_PKG_STALE" || issue.code == "VAMP_PKG_TAG_CONFLICT" { reply.status = .Conflict }
+            reply
+        },
+    }
+}

@@ -7,6 +7,12 @@ priv struct DeployOptions {
     @cli.Command(default: "preview")
     environment: str
     target: Option<str> = .None
+    package: Option<str> = .None
+    mode: Option<str> = .None
+    assets: Option<str> = .None
+    port: Option<u16> = .None
+    ready: Option<str> = .None
+    storage: Option<str> = .None
 }
 
 priv struct DeployRequest { name: str, options: DeployOptions }
@@ -31,6 +37,7 @@ priv struct DeployPlan {
     remote_verified: bool = false
     built: bool = false
     deployed: bool = false
+    @std.Json(omit_empty) workload: Option<DeployWorkload> = .None
 }
 
 priv fn deploy_slug(value: str) -> bool {
@@ -46,9 +53,10 @@ priv fn parse_deploy_plan(name: str, args: Vec<str>) -> Action {
     // Never return a supplied value in a diagnostic. A mistyped option may
     // contain a credential intended for a different CLI.
     let invalid = usage_error(name, code: "VAMP_DEPLOY_OPTIONS",
-        message: "Use --dry-run and --project SLUG. Choose preview, staging or production and at most one Linux target.",
+        message: if name == "cloud verify" { "Select one local project, executable package and preview mode." }
+            else { "Use --dry-run and --project SLUG. Choose preview, staging or production and at most one Linux target." },
         next: "vamp help $name")
-    for flag in ["--dry-run", "--project", "--environment", "--target"] {
+    for flag in ["--dry-run", "--project", "--environment", "--target", "--package", "--mode", "--assets", "--port", "--ready", "--storage"] {
         let seen = false
         for arg in args {
             if arg == flag || arg.starts_with("$flag=") {
@@ -62,9 +70,14 @@ priv fn parse_deploy_plan(name: str, args: Vec<str>) -> Action {
         return .Print(usage_error(name, code: "VAMP_DEPLOY_OPTIONS", next: "vamp help $name",
             message: "Choose a project slug of 1–63 lowercase letters, digits or internal hyphens."))
     }
-    if !options.dry_run ||
+    let verify = name == "cloud verify"
+    if options.dry_run == verify ||
         (options.environment != "preview" && options.environment != "staging" && options.environment != "production") ||
         (options.target is .Some(target) && !server_bundle(target)) { return .Print(invalid) }
+    if !valid_workload_options(options, verify) {
+        return .Print(usage_error(name, code: "VAMP_DEPLOY_OPTIONS", next: "vamp help $name",
+            message: "Choose --package NAME with --mode static --assets DIR or --mode server --port PORT --ready PATH --storage stateless. Use cloud verify only for local previews."))
+    }
     .Deploy(DeployRequest { name: name.clone(), options })
 }
 
@@ -164,8 +177,10 @@ priv fn deploy_plan_at(root: str, request: DeployRequest, host: str) -> Reply ne
     }
 }
 
-priv fn execute_deploy_plan(request: DeployRequest) -> Reply needs { std.sys.Fs, std.sys.Env } {
+priv fn execute_deploy_plan(request: DeployRequest) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner, std.sys.Process, std.sys.Clock, std.sys.Net, http.Client } {
     let root = std.sys.Fs.resolve(".") ?? return failure(request.name,
         Diagnostic { code: "VAMP_DEPLOY_INPUT", message: "Cannot locate the project directory." })
+    if request.options.package is .Some { return run_workload(root, request) }
     deploy_plan_at(root, request, host_spelling())
 }

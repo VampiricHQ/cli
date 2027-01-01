@@ -1,5 +1,107 @@
 namespace vamp
 
+test "replica head uses its own probe, a saved pin and only destination and key aliases" {
+    let pin = std.text.repeat("a", 64)
+    let request = dispatch(["db", "protection", "replica-head", "private receipts", "mirror-2", pin.clone(), "--json"])
+    let .DbProtection(name, args) = request.action else { fail std.NotFound {} }
+    assert request.json && name == "db protection replica-head"
+    assert args == ["protection", "replica-head", "private receipts", "mirror-2", pin.clone()]
+    let (probe, capability, limit) = protection_probe("replica-head")
+    assert probe == "--replica-head-version" && capability == "protection_replica_head=1" && limit == 4096
+    let help = immediate(["help", "db", "protection", "replica-head"])
+    let info = help.body.data.commands[0]
+    assert help.body.ok && !info.mutating && !info.requires_app && info.description.contains(capability)
+    assert info.usage == "vamp db protection replica-head RECEIPTS DESTINATION KNOWN_GENERATION"
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HC_BACKUP_DEST_MIRROR_2", "/mirror")
+        std.sys.Env.Test.set("HC_BACKUP_KEY_KEY", "/key")
+        std.sys.Env.Test.set("HC_BACKUP_ORIGINALS_MEDIA", "/media")
+        std.sys.Env.Test.set("HC_BACKUP_RECEIPTS_COPY", "/receipts")
+        std.sys.Env.Test.set("DATABASE_URL", "fixture-private")
+        assert maintenance_invocation("/operator", ["protection", probe]).env == .Some([])
+        let aliases = protection_command("/operator", args).env ?? fail std.NotFound {}
+        assert aliases.len() == 2 && aliases.contains("HC_BACKUP_DEST_MIRROR_2=/mirror")
+        assert aliases.contains("HC_BACKUP_KEY_KEY=/key")
+    }
+    for invalid in ["latest", pin.upper(), std.text.repeat("a", 63), std.text.repeat("g", 64), std.text.repeat("a", 65)] {
+        let bad = immediate(["db", "protection", "replica-head", "fixture-private", "mirror-2", invalid.clone()])
+        assert bad.status is .Usage && !render(bad).contains("fixture-private")
+    }
+    for alias in ["", "Mirror", "../fixture-private", "mirror_2", std.text.repeat("m", 49)] {
+        assert immediate(["db", "protection", "replica-head", "receipts", alias.clone(), pin.clone()]).status is .Usage
+    }
+    assert immediate(["db", "protection", "replica-head", "", "mirror-2", pin.clone()]).status is .Usage
+    assert immediate(["db", "protection", "replica-head", "receipts", "mirror-2"]).status is .Usage
+    assert immediate(["db", "protection", "replica-head", "state", "mirror-2", "receipts", pin]).status is .Usage
+}
+
+priv fn replica_head_fixture() -> ReplicaHead {
+    let through = 1_798_783_516_681_001_164i64
+    let plan = HistoryWindow { database: std.text.repeat("e", 64), lineage: std.text.repeat("f", 64),
+        journal: 2, oldest_ns: 10, newest_ns: through, target_ns: through, selected_ns: through,
+        sequence: 7, journal_bytes: 1024, segments: 2 }
+    let timeline = ProtectionTimeline { id: "0123456789abcdef0123456789abcdef", plan, originals: true,
+        windows: 2, copies: 3, oldest_ns: 0, through_ns: through, retained_seconds: 0, target_met: false, bytes: 4096 }
+    ReplicaHead { status: "verified", destination: "mirror-2", known_generation: std.text.repeat("a", 64),
+        generation: std.text.repeat("b", 64), known_publication: 2, publication: 5,
+        sampled_ns: through + 7, age_ns: 7, recorded_lag: "unmeasured", timeline }
+}
+
+test "replica head reports exact age from the latest verified timeline even when the saved pin is current" {
+    let report = replica_head_fixture()
+    let args = ["protection", "replica-head", "fixture-private", "mirror-2", report.known_generation.clone()]
+    for same in [false, true] {
+        if same {
+            report.generation = report.known_generation.clone()
+            report.known_publication = report.publication
+            report.sampled_ns = report.timeline.through_ns
+            report.age_ns = 0
+        }
+        let raw = std.json.encode(report)
+        let reply = protection_output("db protection replica-head", args, original_group_stdout(raw))
+        assert reply.body.ok && render(reply) == "$raw\n" && raw.contains("1798783516681001164")
+        reply.json = true
+        assert render(reply).contains("\"protection\":$raw") && !render(reply).contains("fixture-private")
+        assert !protection_result(["protection", "replica-list", "state", "mirror-2", "receipts"], std.json.Value.parse(raw)?)
+    }
+}
+
+test "replica head rejects a mismatched pin, reversed publications, false lag claims or unsafe timestamps" {
+    let r = replica_head_fixture()
+    let args = ["protection", "replica-head", "fixture-private", "mirror-2", r.known_generation.clone()]
+    let name = "db protection replica-head"
+    let raw = std.json.encode(r)
+    for bad in [raw.replace("verified", "pending"), raw.replace("mirror-2", "other"),
+        raw.replace(r.known_generation, std.text.repeat("c", 64)), raw.replace(r.generation, r.generation.upper()),
+        raw.replace(r.generation, r.known_generation), raw.replace("\"known_publication\":2", "\"known_publication\":5"),
+        raw.replace("\"known_publication\":2", "\"known_publication\":0"),
+        raw.replace("\"publication\":5", "\"publication\":0"), raw.replace("\"publication\":5", "\"publication\":1"),
+        raw.replace("unmeasured", "met"), raw.replace("\"age_ns\":7", "\"age_ns\":8"),
+        raw.replace("1798783516681001171", "-9223372036854775808"),
+        raw.replace("1798783516681001171", "1798783516681001163").replace("\"age_ns\":7", "\"age_ns\":-1"),
+        raw.replace("\"target_ns\":1798783516681001164", "\"target_ns\":10"),
+        raw.replace("\"through_ns\":1798783516681001164", "\"through_ns\":1798783516681001165"),
+        raw.replace("\"copies\":3", "\"copies\":1"), raw.replace("\"target_met\":false", "\"target_met\":true"),
+        raw.replace("\"age_ns\":7,", ""), raw.replace("\"age_ns\":7", "\"age_ns\":7,\"age_ns\":7"),
+        raw.replace("\"timeline\":", "\"path\":\"fixture-private\",\"timeline\":"),
+        raw.replace("\"plan\":", "\"key\":\"fixture-private\",\"plan\":"),
+        raw.replace("\"known_publication\":2,\"publication\":5", "\"publication\":5,\"known_publication\":2"),
+        "$raw\n$raw", " $raw"] {
+        let failed = protection_output(name, args, original_group_stdout(bad))
+        assert !failed.body.ok && !render(failed).contains("fixture-private") && !render(failed).contains(r.known_generation)
+    }
+    let partial = original_group_stdout(raw)
+    partial.truncated = true
+    assert !protection_output(name, args, partial).body.ok
+    for code in [1u8, 2] {
+        let result = original_group_stdout(raw)
+        result.status = .Code(code)
+        let reply = protection_output(name, args, result)
+        assert exit_code(reply.status) == code && !render(reply).contains("fixture-private")
+        assert !render(reply).contains(r.known_generation) && !render(reply).contains("approval")
+    }
+}
+
 test "managed replicas expose standalone commands and restrict generation and approval arguments" {
     let generation = std.text.repeat("b", 64)
     let approval = std.text.repeat("a", 64)

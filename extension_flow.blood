@@ -1,0 +1,133 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct ExtensionFlowOptions {
+    @cli.Command(positional: true)
+    words: Vec<str>
+    app: Option<str>
+    catalog: Option<str>
+    from: Option<str>
+    tag: Option<str>
+    remote: Option<str>
+    apply: Option<str>
+    dry_run: bool = false
+}
+
+priv struct ExtensionRequest {
+    command: str
+    name: str
+    options: ExtensionFlowOptions
+}
+
+@derive(std.Json, Eq)
+priv struct ExtensionDetails {
+    name: str
+    version: str
+    summary: str
+    blood: str = VAMP_BLOOD
+    web: str = ""
+    reviewed: bool = false
+    grants: Vec<str> = []
+    workspace_grants: Vec<str> = []
+    native: Vec<str> = []
+    allow_ffi: bool = false
+    setup: str = ""
+    pin: str = ""
+    @std.Json(omit_empty) commit: str = ""
+    @std.Json(omit_empty) source_sha256: str = ""
+    @std.Json(omit_empty) approval: str = ""
+    tests: u64 = 0
+    web_tests: u64 = 0
+}
+
+priv fn extension_flow_commands() -> Vec<Command> {
+    let entries = Vec.new<Command>()
+    let commands: Vec<(str, str, str, str)> = [
+        ("new", "NAME [--dry-run]", "Create a Blood extension, descriptor, offline example and guide.", "new payments"),
+        ("check", "[NAME] [--catalog FILE]", "Check the local extension or compare a reviewed entry with a website catalog.", "check"),
+        ("test", "[--app DIR]", "Run native extension tests and optionally exercise a disposable Web app.", "test --app ../garden"),
+        ("publish", "[--remote NAME] [--apply DIGEST]", "Preview and publish a checked extension tag, then verify it in a fresh consumer.", "publish --remote origin --json"),
+        ("search", "[QUERY] [--from GIT --tag TAG]", "Search reviewed extensions offline or inspect an explicit community tag.", "search mail"),
+        ("info", "NAME [--from GIT --tag TAG]", "Show the source, grants, native requirements and setup without installing anything.", "info image --json"),
+    ]
+    for (verb, args, description, example) in commands {
+        let path = "extension $verb"
+        entries.push(.{ handler: .ExtensionFlow, info: .{ path: path.clone(), usage: "vamp $path $args",
+            description: description.clone(), arguments: [args.clone()], examples: ["vamp extension $example"],
+            mutating: verb == "new" || verb == "publish" } })
+    }
+    entries
+}
+
+priv fn community_name(name: str) -> bool {
+    let reserved: Vec<str> = ["web", "server", "public", "client", "live", "test"]
+    name.len() <= 48 && valid_identifier(name) && !name.starts_with("vamp_") &&
+        !reserved.contains(name) && find_extension(name) is .None
+}
+
+priv fn extension_origin(value: str) -> bool {
+    publish_target(value) && (std.path.is_abs(value) || value.starts_with("https://"))
+}
+
+priv fn parse_extension_flow(command: str, args: [str]) -> Action {
+    let bad = usage_error(command, code: "VAMP_EXTENSION_ARGUMENTS", message: "Review the extension name, options and release tag.",
+        next: "vamp help $command")
+    let opts = cli.parse<ExtensionFlowOptions>(args.to_vec()) ?? return .Print(bad)
+    let name = opts.words.get(0) ?? ""
+    let discover = command == "extension search" || command == "extension info"
+    let publishing = command == "extension publish"
+    if opts.words.len() > 1 || (opts.dry_run && command != "extension new") ||
+        ((opts.remote is .Some || opts.apply is .Some) && !publishing) ||
+        (opts.remote is .Some(remote) && !pkg_label(remote)) ||
+        (opts.apply is .Some(token) && !schema_hex(token)) ||
+        (opts.app is .Some(path) && (path.is_empty() || command != "extension test")) ||
+        (opts.catalog is .Some(file) && (file.is_empty() || command != "extension check")) ||
+        ((opts.from is .Some || opts.tag is .Some) && (!discover || !extension_origin(opts.from ?? "") || !release_tag(opts.tag ?? ""))) ||
+        (command == "extension new" && !community_name(name)) ||
+        (command == "extension info" && !pkg_label(name)) ||
+        ((publishing || command == "extension test") && !opts.words.is_empty()) ||
+        (command == "extension check" && !name.is_empty() && (opts.catalog is .None || !pkg_label(name))) {
+        return .Print(bad)
+    }
+    .ExtensionFlow(.{ command: command.clone(), name, options: opts })
+}
+
+priv fn extension_summary(item: ExtensionDetails) -> str {
+    let source = if item.reviewed { "reviewed" } else { "community" }
+    let text = "${item.name}  ${item.pin}  $source  Blood ${item.blood}  Web ${item.web}\n${item.summary}"
+    if !item.commit.is_empty() { text.push("\nCommit  ${item.commit}  Source SHA-256  ${item.source_sha256}") }
+    let grants = if item.grants.is_empty() { "none" } else { std.text.join(item.grants, ", ") }
+    text.push("\nGrants  $grants  FFI  ${item.allow_ffi}")
+    for grant in item.workspace_grants { text.push("\nWorkspace  $grant") }
+    for need in item.native { text.push("\nNative  $need") }
+    if !item.setup.is_empty() { text.push("\nSetup  ${item.setup}") }
+    if item.tests > 0 { text.push("\nNative tests  ${item.tests}") }
+    if item.web_tests > 0 { text.push("\nWeb tests  ${item.web_tests}") }
+    text
+}
+
+priv fn execute_extension_flow(request: ExtensionRequest) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner } {
+    let command = request.command
+    try {
+        let root = std.sys.Fs.resolve(".")?
+        if command == "extension new" { return create_extension(root, request.name, request.options.dry_run)? }
+        if command == "extension search" || command == "extension info" { return discover_extensions(request)? }
+        if command == "extension check" && !request.name.is_empty() {
+            let item = find_extension(request.name) ?? fail extension_invalid("Choose a reviewed catalog name")
+            let details = reviewed_details(item)
+            check_site_entry(request.options.catalog ?? "", details)?
+            return success(command, Data { summary: extension_summary(details), extensions: [details] })
+        }
+        author_extension(root, request)?
+    } catch {
+        std.sys.IoError { .. } => failure(command, extension_invalid("Check access to the extension, catalog and temporary directory")),
+        issue => {
+            let result = failure(command, issue.clone())
+            if issue.code == "VAMP_PLAN_CONFLICT" || issue.code == "VAMP_PKG_STALE" || issue.code == "VAMP_PKG_TAG_CONFLICT" {
+                result.status = .Conflict
+            }
+            result
+        },
+    }
+}

@@ -14,34 +14,108 @@ priv fn backup_call(base: std.sys.Command, args: [str], status: u8 = 0) -> std.j
     if status == 0 { reply.data.get("backup")? } else { reply.errors[0].clone() }
 }
 
+priv fn daily_backup_fixture(root: str) -> std.sys.Command
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.r#test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.NotFound } {
+    let exe = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+    let fixtures = std.sys.Env.var("VAMP_TEST_HC_FIXTURES")
+    if exe is .None || fixtures is .None {
+        std.r#test.skip("Set VAMP_TEST_HC_MAINTAIN and VAMP_TEST_HC_FIXTURES for the offline Hemocortex recovery exercise")
+    }
+    let cli = "$root/vamp"
+    stage_cli(cli)?
+    let source = fixtures ?? fail std.NotFound {}
+    std.sys.Fs.write("$root/example.hcx", std.sys.Fs.read("$source/likes-v1.bin")?)?
+    std.sys.Fs.write("$root/example.hcx.head", std.sys.Fs.read("$source/likes-v1-head.bin")?)?
+    std.sys.Fs.create_dir_mode("$root/state", 448)?
+    std.sys.Fs.create_dir_mode("$root/backup store", 448)?
+    std.sys.Fs.write("$root/test-key.bin", std.sys.Random.bytes(32)?)?
+    let cmd = std.sys.command(cli)
+    let helper = exe ?? fail std.NotFound {}
+    cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", "HC_BACKUP_DEST_OFFSITE=$root/backup store",
+                     "HC_BACKUP_KEY_BACKUP_KEY=$root/test-key.bin"])
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 15_000_000_000
+    move cmd
+}
+
+@timeout(ms: 180_000)
+test "daily retainDays protects a young verified copy beyond the next count-only expiry estimate" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cmd = daily_backup_fixture(root)?
+        let file = "$root/policy.json"
+        let count = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","dailyUTC":"02:00","retainDaily":1,"drill":"weekly"}"#
+        let window = count.replace("}", ",\"retainDays\":7}")
+        let plan = ["plan", "policy.json", "example.hcx", "state"]
+        for invalid in ["0", "366", "null", "\"7\""] {
+            std.sys.write_text(file, window.replace(":7}", ":$invalid}"))?
+            assert backup_call(cmd, plan, 2)?.get("code")? == .Str("VAMP_BACKUP_USAGE")
+        }
+        assert std.sys.Fs.list("$root/state")?.is_empty()
+        std.sys.write_text(file, count)?
+        let initial = backup_call(cmd, plan)?
+        assert (try initial.get("policy")?.get("retainDays")) is .Err(_)
+        assert std.json.encode(initial.get("retention")?) == "[]"
+        let first = initial.get("approval")?.as_str() ?? fail std.NotFound {}
+        let started = backup_call(cmd, ["apply", "policy.json", "example.hcx", "state", first])?
+        assert started.get("retention")? == initial.get("retention")?
+        let saved = backup_call(cmd, ["run", "state"])?
+        let id = saved.get("id")?.as_str() ?? fail std.NotFound {}
+        let status = backup_call(cmd, ["status", "state"])?
+        let prior = backup_call(cmd, plan)?
+        assert prior.get("expires")?.at(0)? == .Str(id.clone()) && status.get("expires")? == prior.get("expires")?
+        let counted = prior.get("retention")?.at(0)?
+        assert counted.get("id")? == .Str(id.clone()) && counted.get("newer_copies")?.as_u64() == .Some(0)
+        assert counted.get("additional_copies")?.as_u64() == .Some(1) && counted.get("age_floor_at")? == .Null
+        assert counted.get("projected_expiry")? == prior.get("next_run")?
+        assert status.get("retention")? == prior.get("retention")?
+        let stale = prior.get("approval")?.as_str() ?? fail std.NotFound {}
+
+        std.sys.write_text(file, window)?
+        let protected = backup_call(cmd, plan)?
+        assert protected.get("policy")?.get("retainDaily")?.as_u64() == .Some(1)
+        assert protected.get("policy")?.get("retainDays")?.as_u64() == .Some(7)
+        assert std.json.encode(protected.get("expires")?) == "[]"
+        let captured = status.get("receipts")?.at(0)?.get("time")?.as_u64() ?? fail std.NotFound {}
+        let floor = captured + 7 * 86_400
+        let next = protected.get("next_run")?.as_u64() ?? fail std.NotFound {}
+        let forecast = protected.get("retention")?.at(0)?
+        assert forecast.get("id")? == .Str(id.clone()) && forecast.get("additional_copies")?.as_u64() == .Some(1)
+        assert forecast.get("age_floor_at")?.as_u64() == .Some(floor)
+        let expiry = forecast.get("projected_expiry")?.as_u64() ?? fail std.NotFound {}
+        assert expiry >= floor && expiry < floor + 86_400 && expiry >= next && (expiry - next) % 86_400 == 0
+        let approval = protected.get("approval")?.as_str() ?? fail std.NotFound {}
+        assert approval != stale
+        let refused = backup_call(cmd, ["apply", "policy.json", "example.hcx", "state", stale], 2)?
+        assert refused.get("code")? == .Str("VAMP_BACKUP_STALE")
+        let applied = backup_call(cmd, ["apply", "policy.json", "example.hcx", "state", approval])?
+        let active = backup_call(cmd, ["status", "state"])?
+        assert applied.get("policy")? == protected.get("policy")? && active.get("policy")? == protected.get("policy")?
+        assert applied.get("retention")? == protected.get("retention")? && active.get("retention")? == protected.get("retention")?
+        assert active.get("receipts")? == status.get("receipts")? && active.get("expires")? == protected.get("expires")?
+        let stopped = backup_call(cmd, ["cancel", "state"])?
+        let retained = stopped.get("retention")?.at(0)?
+        assert retained.get("age_floor_at")?.as_u64() == .Some(floor) && retained.get("projected_expiry")? == .Null
+        assert stopped.get("retention")? == backup_call(cmd, ["status", "state"])?.get("retention")?
+        assert backup_call(cmd, ["restore", "state", id, "retained"])?.get("status")? == .Str("restored")
+        assert std.sys.Fs.read("$root/retained/database.hcx")? == std.sys.Fs.read("$root/example.hcx")?
+    }
+}
+
 @timeout(ms: 180_000)
 test "backup plan, capture, drill and restore round trip a fictional Hemocortex journal through Vamp" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
-        let exe = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
-        let fixtures = std.sys.Env.var("VAMP_TEST_HC_FIXTURES")
-        if exe is .None || fixtures is .None {
-            std.r#test.skip("Set VAMP_TEST_HC_MAINTAIN and VAMP_TEST_HC_FIXTURES for the offline Hemocortex recovery exercise")
-        }
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
-        let cli = temp.join("vamp")?
-        stage_cli(cli)?
         let root = std.sys.Fs.resolve(temp.path())?
-        let source = fixtures ?? fail std.NotFound {}
-        let wal = std.sys.Fs.read("$source/likes-v1.bin")?
-        let head = std.sys.Fs.read("$source/likes-v1-head.bin")?
-        std.sys.Fs.write("$root/example.hcx", wal)?
-        std.sys.Fs.write("$root/example.hcx.head", head)?
-        std.sys.Fs.create_dir_mode("$root/state", 448)?
-        std.sys.Fs.create_dir_mode("$root/backup store", 448)?
-        std.sys.Fs.write("$root/test-key.bin", std.sys.Random.bytes(32)?)?
+        let cmd = daily_backup_fixture(root)?
+        let wal = std.sys.Fs.read("$root/example.hcx")?
+        let head = std.sys.Fs.read("$root/example.hcx.head")?
         let policy = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","dailyUTC":"02:00","retainDaily":2,"drill":"weekly"}"#
         std.sys.write_text("$root/policy.json", policy)?
-        let cmd = std.sys.command(cli)
-        cmd.env = .Some(["VAMP_HC_MAINTAIN=${exe ?? fail std.NotFound {}}", "HC_BACKUP_DEST_OFFSITE=$root/backup store",
-                         "HC_BACKUP_KEY_BACKUP_KEY=$root/test-key.bin"])
-        cmd.cwd = root.clone()
-        cmd.timeout_ns = 15_000_000_000
         let plan = backup_call(cmd, ["plan", "policy.json", "example.hcx", "state"])?
         assert plan.get("sequence")?.as_u64() == .Some(4)
         assert std.sys.Fs.list("$root/state")?.is_empty() && std.sys.Fs.list("$root/backup store")?.is_empty()
@@ -54,12 +128,22 @@ test "backup plan, capture, drill and restore round trip a fictional Hemocortex 
         assert saved.get("sequence")?.as_u64() == .Some(4)
         let state = backup_call(cmd, ["status", "state"])?
         assert state.get("receipts")?.at(0)?.get("id")? == .Str(id.clone())
+        let next = state.get("next_run")?.as_u64() ?? fail std.NotFound {}
+        let retained = state.get("retention")?.at(0)?
+        assert retained.get("id")? == .Str(id.clone()) && retained.get("newer_copies")?.as_u64() == .Some(0)
+        assert retained.get("additional_copies")?.as_u64() == .Some(2) && retained.get("age_floor_at")? == .Null
+        assert retained.get("projected_expiry")?.as_u64() == .Some(next + 86_400)
         let drill = backup_call(cmd, ["drill", "state", id.clone()])?
         assert drill.get("status")? == .Str("drilled")
-        let _ = backup_call(cmd, ["cancel", "state"])?
+        let stopped = backup_call(cmd, ["cancel", "state"])?
+        assert std.json.encode(stopped.get("expires")?) == "[]"
+        let held = stopped.get("retention")?.at(0)?
+        assert held.get("id")? == .Str(id.clone()) && held.get("projected_expiry")? == .Null
+        assert held.get("additional_copies")?.as_u64() == .Some(2) && held.get("age_floor_at")? == .Null
         let tick = backup_call(cmd, ["tick", "state"])?
         assert tick.get("status")? == .Str("cancelled")
         let cancelled = backup_call(cmd, ["status", "state"])?
+        assert cancelled.get("retention")? == stopped.get("retention")? && cancelled.get("expires")? == stopped.get("expires")?
         let latest = cancelled.get("receipts")?.at(0)?.get("id")?.as_str() ?? fail std.NotFound {}
         let zero = std.text.repeat("0", 32)
         let other = if latest == zero { std.text.repeat("1", 32) } else { zero.clone() }

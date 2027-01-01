@@ -1,0 +1,160 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct TrialOptions {
+    web: Option<str> = .None
+    extension: Option<str> = .None
+    studio: Option<str> = .None
+    test_path: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+priv struct TrialInput {
+    component: str
+    source: str
+    version: str
+    sha256: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct TrialReport {
+    blood: str
+    app: str
+    test_path: str
+    lock_sha256: str
+    local: Vec<TrialInput> = []
+    pinned: Vec<TrialInput> = []
+    local_passed: u64 = 0
+    pinned_passed: u64 = 0
+}
+
+priv fn trial_command() -> Command {
+    Command { handler: .Trial, info: .{
+        path: "trial", usage: "vamp trial [--web DIR] [--extension DIR] [--studio BIN] [--test-path FILE]",
+        arguments: ["[--web DIR]", "[--extension DIR]", "[--studio BIN]", "[--test-path FILE]"],
+        description: "Test local components in a disposable app, then repeat with the app's original release pins.",
+        requires_app: true, examples: ["vamp trial --web ../web/framework/web --json", "vamp trial --extension ../vamp_seo --test-path test/profile_tests.blood"],
+    } }
+}
+
+priv fn parse_trial(options: TrialOptions) -> Action {
+    let bad = usage_error("trial", code: "VAMP_TRIAL_INPUT", message: "Select a local component and optionally one app test file.", next: "vamp help trial")
+    if options.web is .None && options.extension is .None && options.studio is .None { return .Print(bad) }
+    for input in [options.web.clone(), options.extension.clone(), options.studio.clone()] {
+        if input is .Some(path) && path.trim().is_empty() { return .Print(bad) }
+    }
+    if options.test_path is .Some(path) && (!safe_relative(path) || !path.starts_with("test/") || !path.ends_with("_tests.blood")) { return .Print(bad) }
+    .Trial(options.clone())
+}
+
+priv fn trial_error(message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_TRIAL", message: message.clone(), hint: .Some("Use trusted sources matching the app's installed versions. Recheck the app with vamp doctor.") }
+}
+
+priv fn trial_component(root: str, input: TrialInput) -> TrialInput
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let files: Vec<ReleaseFile> = []
+    upgrade_inputs(root, input.component, mut files)?
+    let license = "${input.component}/LICENSE"
+    if inspect_path(root, license, false)? { files.push(digest_file(root, license)?) }
+    files.sort_by { a, b => a.path.cmp(b.path) }
+    if files.is_empty() { fail trial_error("Expected component sources.") }
+    let result = input.clone()
+    result.sha256 = upgrade_digest(std.json.encode(files))
+    result
+}
+
+// Run the exact same native selection twice. No checkout paths or
+// application credentials are added to the compiler's environment.
+priv fn trial_tests(root: str, selection: str, stage: str, studio: Option<str>) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let app = compatible_project(root)?
+    let inputs = trial_listing(root, false)?
+    let cmd = test_command(app, ["test", selection.clone(), "--engine", "native"], 0, true)
+    if studio is .Some(path) {
+        let env = cmd.env ?? []
+        env.push("VAMP_TEST_HC_STUDIO=$path")
+        cmd.env = .Some(env)
+    }
+    let output = ToolRunner.run(cmd)?
+    let report = std.json.decode<Report>(output.stdout) ?? Report {}
+    if output.status != 0 || !complete_tests(report) || report.skipped > 0 || report.choices.len() != report.passed {
+        fail Diagnostic { code: "VAMP_TRIAL_TEST", message: "The $stage run failed, selected no tests or skipped a case.",
+            hint: .Some("Run vamp test $selection in the matching checkout and check the project pins.") }
+    }
+    if trial_listing(root, false)? != inputs { fail trial_error("The $stage test modified staged sources or lockfile.") }
+    let names: Vec<str> = []
+    for choice in report.choices { names.push(choice.name.clone()) }
+    names.sort_by { a, b => a.cmp(b) }
+    names
+}
+
+priv fn trial_run(options: TrialOptions) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let app = compatible_project(std.sys.Fs.resolve(".")?)?
+    if app.plain || app.member != "." { fail trial_error("Run from a generated root Web application.") }
+    let original_app = plan_upgrade(app, true)?
+    let inputs = trial_listing(app.root)?
+    let selection = options.test_path.clone() ?? "."
+    if selection != "." && !inputs.any({ file => file.path == selection }) { fail trial_error("Choose a test from this application.") }
+    let report = TrialReport { app: app.name.clone(), blood: app.pin.clone(), test_path: selection.clone(),
+        lock_sha256: digest_file(app.root, "package.lock")?.sha256 }
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let base = std.sys.Fs.resolve(temp.path())?
+    if base.starts_with("${app.root}/") || find_root(base, "workspace.blood")? is .Some {
+        fail trial_error("Use a temporary directory outside the project and any Blood workspace.")
+    }
+    let local = "$base/local"
+    let pinned = "$base/pinned"
+    std.sys.Fs.create_dir(local)?
+    std.sys.Fs.create_dir(pinned)?
+    let candidate = if options.web is .Some(web) { plan_runtime(app, web, original_app)? } else { original_app.clone() }
+    copy_upgrade(app, local, candidate, inputs)?
+    copy_upgrade(app, pinned, original_app, inputs)?
+    for member in ["web", "server"] {
+        let dir = "framework/vamp_$member"
+        let from = if options.web is .Some(web) {
+            let path = std.sys.Fs.resolve(web)?
+            if member == "web" { path.clone() } else { std.path.join(std.path.parent(path) ?? fail trial_error("Expected paired Web sources."), "server") }
+        } else { dir.clone() }
+        report.local.push(trial_component(local, .{ component: dir.clone(), source: from, version: vamp_web.version() })?)
+        report.pinned.push(trial_component(pinned, .{ component: dir.clone(), source: dir.clone(), version: vamp_web.version() })?)
+    }
+    if options.extension is .Some(dir) { trial_extension(local, pinned, std.sys.Fs.resolve(dir)?, mut report)? }
+    let local_studio: Option<str> = .None
+    let release_studio: Option<str> = .None
+    if options.studio is .Some(binary) {
+        let released = std.sys.Fs.resolve(studio_program()?)?
+        let expected = upgrade_studio(true)?
+        let candidate_path = std.sys.Fs.resolve(binary)?
+        let baseline = trial_studio(pinned, released)?
+        if baseline.sha256 != expected { fail trial_error("The Studio distribution changed.") }
+        let selected = trial_studio(local, candidate_path)?
+        if baseline.version != selected.version { fail trial_error("Studio protocol versions differ.") }
+        report.local.push(selected)
+        report.pinned.push(baseline)
+        local_studio = .Some(candidate_path)
+        release_studio = .Some(released)
+    }
+    let local_names = trial_tests(local, selection, "local", local_studio)?
+    report.local_passed = local_names.len()
+    if digest_file(pinned, "package.lock")?.sha256 != report.lock_sha256 || trial_listing(pinned)? != inputs {
+        fail trial_error("The original input snapshot changed before the pinned run.")
+    }
+    let pinned_names = trial_tests(pinned, selection, "release-pinned", release_studio)?
+    if pinned_names != local_names { fail trial_error("The local and pinned runs selected different tests.") }
+    report.pinned_passed = pinned_names.len()
+    if trial_listing(app.root)? != inputs { fail trial_error("The app changed during the trial. Run again.") }
+    let summary = "${app.name}  Blood ${app.pin}  Local ${report.local_passed} passed  Pinned ${report.pinned_passed} passed"
+    for item in report.local { summary.push("\n${item.component}  ${item.version}  ${item.source}  ${item.sha256}") }
+    summary.push("\nRelease lock  ${report.lock_sha256}")
+    success("trial", Data { summary, trial: .Some(report) })
+}
+
+priv fn execute_trial(options: TrialOptions) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner } {
+    try { trial_run(options)? } catch {
+        std.sys.IoError { .. } => failure("trial", trial_error("Could not stage the app or read the selected component.")),
+        issue => failure("trial", issue),
+    }
+}

@@ -433,7 +433,7 @@ priv fn development_command(move cmd: std.sys.Command) -> std.sys.Command {
 }
 
 priv fn development_project(app: Project) -> Project needs { std.sys.Fs } fails { Diagnostic } {
-    let candidate = compatible_project(app.root)?
+    let candidate = local_example_project(app.root)?
     if candidate.root != app.root || candidate.workspace != app.workspace || candidate.name != app.name {
         fail Diagnostic { code: "VAMP_DEV_PROJECT", message: "Restart vamp dev after changing the application or workspace." }
     }
@@ -583,7 +583,7 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
 priv fn run_server(request: ServerRequest, json: bool) -> Reply
     needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
     try {
-        let app = compatible_project(std.sys.Fs.resolve(".")?)?
+        let app = local_example_project(std.sys.Fs.resolve(".")?)?
         if request.options.profile is .Some {
             let plan = dev_preflight(app, request.options)?
             if !plan.body.ok || request.options.dry_run { return plan }

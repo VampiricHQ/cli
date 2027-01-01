@@ -1,0 +1,141 @@
+namespace vamp
+
+// The installed SDK owns request cookies and session policy. Generated code
+// reads settings at request time so building an app needs no live credentials.
+priv fn setup_helper(typed: bool, js_schema: str) -> str {
+    let sdk = "import {createBackend} from '@vampiric/hemocortex/server'\n"
+    let types = if typed { "import type {Database} from './hemocortex-schema'\n\n" }
+        else { "\n/** @returns {ReturnType<typeof createBackend<import('$js_schema').Database>>} */\n" }
+    let generic = if typed { "<Database>" } else { "" }
+    "$sdk${types}export function hemocortex() {\n  return createBackend$generic(process.env)\n}\n"
+}
+
+priv struct AppSetup {
+    files: Vec<Proposal> = []
+    alternatives: Vec<str> = []
+    next_typescript: Option<bool> = .None
+    guide: str
+}
+
+priv fn setup_files(root: str, kind: str, settings: Option<str>, schema: str) -> AppSetup
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let marker = if kind == "rails" { "config/routes.rb" } else { "package.json" }
+    if !inspect_path(root, marker, false)? {
+        fail plan_problem(marker, "Run --setup $kind in the existing app root")
+    }
+    let setup = AppSetup { guide: "" }
+    if settings is .Some(values) {
+        let path = if kind == "nextjs" { ".env.local" } else { ".env.hemocortex" }
+        setup.guide = "Keep $path out of Git. "
+        if kind != "nextjs" { setup.guide.push("Load $path into the server environment. ") }
+        setup.files.push(Proposal { path, content: "$values\n" })
+    }
+    if kind == "rails" {
+        setup.files.push(Proposal { path: "app/models/hemocortex_schema.rb", content: "$schema\n" })
+        setup.files.push(Proposal { path: "app/controllers/hemocortex_sessions_controller.rb", content: r#"class HemocortexSessionsController < ApplicationController
+  include Hemocortex::Sessions
+  protect_from_forgery with: :exception
+
+  def create
+    handle_hemocortex_session
+  end
+end
+"# })
+        setup.files.push(Proposal { path: "config/routes/hemocortex.rb", content: "post \"/api/session\", to: \"hemocortex_sessions#create\"\n" })
+        setup.guide.push("Install hemocortex-rails and add draw :hemocortex inside the existing config/routes.rb block.")
+    } else if kind == "javascript" {
+        setup.files.push(Proposal { path: "hemocortex-schema.d.ts", content: "$schema\n" })
+        setup.files.push(Proposal { path: "hemocortex.mjs", content: setup_helper(false, "./hemocortex-schema.js") })
+        setup.guide.push("Install @vampiric/hemocortex and import {hemocortex} from './hemocortex.mjs' on the server. Use hemocortex().verify() to check the connection.")
+    } else {
+        let top = inspect_path(root, "app", true)?
+        let nested = inspect_path(root, "src/app", true)?
+        if top == nested {
+            fail plan_problem("app", "Expected exactly one Next.js App Router directory, app or src/app")
+        }
+        let prefix = if top { "" } else { "src/" }
+        let typed = inspect_path(root, "tsconfig.json", false)?
+        setup.next_typescript = .Some(typed)
+        let ext = if typed { "ts" } else { "js" }
+        let route = "${prefix}app/api/session"
+        let helper = "${prefix}lib/hemocortex"
+        // Avoid installing a second handler or shadowing the imported helper.
+        for suffix in ["ts", "js", "tsx", "jsx"] {
+            setup.alternatives.push("$route/page.$suffix")
+            if suffix != ext {
+                setup.alternatives.push("$route/route.$suffix")
+                setup.alternatives.push("$helper.$suffix")
+            }
+        }
+        let request = if typed { "request: Request" } else { "request" }
+        setup.files.push(Proposal { path: "$helper-schema.d.ts", content: "$schema\n" })
+        setup.files.push(Proposal { path: "$helper.$ext", content: setup_helper(typed, "./hemocortex-schema") })
+        setup.files.push(Proposal { path: "$route/route.$ext",
+            content: "import {hemocortex} from '../../../lib/hemocortex'\n\nexport function POST($request) {\n  return hemocortex().POST(request)\n}\n" })
+        setup.guide.push("Install @vampiric/hemocortex and restart Next.js. Send session requests to POST /api/session.")
+    }
+    setup
+}
+
+// There are no replace or merge operations. Unchanged files remain in the
+// read set for the lock-time recheck, even when only one file is missing.
+priv fn prepare_setup(root: str, setup: AppSetup) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
+    let paths = proposal_paths(setup.files)
+    for path in setup.alternatives { paths.push(path.clone()) }
+    if setup.next_typescript is .Some {
+        paths.push("package.json")
+        paths.push("tsconfig.json")
+    }
+    let state = snapshot(root, paths)?
+    if setup.next_typescript is .Some(typed) {
+        // Recheck both inputs under the apply lock. Next compiles .js routes
+        // as ES modules, even in a package explicitly marked CommonJS.
+        if (original(state, "tsconfig.json")? is .Some) != typed {
+            fail plan_problem("tsconfig.json", "Project layout changed. Preview setup again")
+        }
+        let invalid = plan_problem("package.json", "Expected a JSON object in the Next.js package manifest")
+        let manifest = std.json.decode<std.json.Value>(original(state, "package.json")? ?? "") ?? fail invalid
+        if !(manifest is .Object { .. }) { fail invalid }
+        let module_type = manifest.get("type") ?? std.json.Value.Null
+        if !typed && module_type == .Str("commonjs") {
+            fail plan_problem("package.json", "Next.js JavaScript routes use ES modules. Review the explicit CommonJS setting or use a TypeScript app")
+        }
+    }
+    for path in setup.alternatives {
+        if original(state, path)? is .Some {
+            fail plan_problem(path, "Another file already handles this route or module. Integrate the SDK manually")
+        }
+    }
+    let plan = Plan {}
+    for file in setup.files {
+        let path = file.path
+        let before = original(state, path)?
+        if before is .Some(value) && value != file.content {
+            let hint = if path.starts_with(".env.") { "Export the three app settings and use --from-env to keep this file" }
+                else { "Review the existing file. Setup only creates missing files" }
+            fail plan_problem(path, hint)
+        }
+        let change = Change { path: path.clone(), operation: if before is .None { "create" } else { "unchanged" }, reason: "Hemocortex" }
+        plan.edits.push(Edit { change, before, after: .Some(file.content.clone()) })
+    }
+    Prepared { state, plan, receipt: "" }
+}
+
+priv fn setup_backend(root: str, kind: str, settings: Option<str>, verified: Data, preview: bool) -> Reply needs { std.sys.Fs } {
+    try {
+        let setup = setup_files(root, kind, settings, verified.summary)?
+        let work = prepare_setup(root, setup)?
+        let reply = plan_reply("db connect", work.plan)
+        let changed = false
+        for edit in work.plan.edits { if edit.before is .None { changed = true } }
+        if changed && !preview { apply_plan(root, work)? }
+        reply.body.data.connection = verified.connection.clone()
+        reply.body.next = []
+        reply.body.data.summary = if preview { "Preview only. Omit --dry-run to create missing files.\n${setup.guide}" }
+            else { "Verified $kind setup.\n${setup.guide}" }
+        reply
+    } catch {
+        Diagnostic { code, message, path, .. } => failure("db connect", Diagnostic { code, message, path }),
+        std.sys.IoError { .. } => connect_error("Cannot inspect the app. Check its directory and file permissions."),
+    }
+}

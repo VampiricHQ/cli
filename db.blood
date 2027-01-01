@@ -101,7 +101,7 @@ priv fn execute_database(request: DatabaseRequest) -> Reply needs { std.sys.Env,
 priv fn run_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, ToolRunner } {
     let name = request.name
     try {
-        let app = compatible_project(std.sys.Fs.resolve(".")?)?
+        let app = local_example_project(std.sys.Fs.resolve(".")?, name == "db prepare" || name == "db status")?
         if name == "db fixtures load" { return execute_fixtures(app)? }
         if name == "db reset" { return reset_database(app, request)? }
         let path = database_target(app, request.options)?

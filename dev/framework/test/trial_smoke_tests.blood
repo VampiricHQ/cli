@@ -1,0 +1,94 @@
+namespace vamp_test
+
+@timeout(ms: 2_400_000)
+test "a local runtime, extension and Studio trial repeats on the original app pins" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let source = std.sys.Env.var("VAMP_TEST_TRIAL_SEO") ?? ""
+        let studio = std.sys.Env.var("VAMP_TEST_HC_STUDIO") ?? ""
+        if source.is_empty() || studio.is_empty() {
+            std.r#test.skip("Supply VAMP_TEST_TRIAL_SEO, VAMP_TEST_HC_STUDIO and the matching release VAMP_HC_STUDIO")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(cli, temp.path(), ["new", "garden", "--local", web.clone()])?
+        let root = temp.join("garden")?
+        let lock = std.sys.Fs.read("$root/package.lock")?
+        let manifest = std.sys.Fs.read("$root/package.blood")?
+        let workspace = std.sys.Fs.read("$root/workspace.blood")?
+        std.sys.Fs.make_dir_all("$root/storage/databases")?
+        let db = "$root/storage/databases/development.sqlite3"
+        std.sys.write_text(db, "must stay private")?
+        let checkout = temp.join("local_seo")?
+        let _ = scaffold_ok("/usr/bin/cp", temp.path(), ["-R", "--", source.clone(), checkout.clone()])?
+        let pkg = "$checkout/package.blood"
+        let original = std.sys.Fs.read_text(pkg)?
+        std.sys.write_text(pkg, original.replace("0.0.1", "8.0.0"))?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 1_500_000_000_000
+        cmd.args = ["trial", "--web", web.clone(), "--extension", checkout.clone(), "--studio", studio.clone(),
+            "--test-path", "test/profile_tests.blood", "--json"]
+        let bad = std.sys.Process.run_status(cmd)?
+        assert bad.status != .Code(0) && bad.stdout.contains("VAMP_TRIAL")
+        std.sys.write_text(pkg, original)?
+        std.sys.write_text("$checkout/local.blood", "namespace vamp_seo\npub fn trial_label() -> str { \"local\" }\n")?
+        let out = std.sys.Process.run_status(cmd)?
+        std.r#test.assert_eq(out.stdout, out.status, .Code(0))
+        let response = std.json.decode<CliResponse>(out.stdout)?
+        let trial = response.data.get("trial")?
+        assert (trial.get("local_passed")?.as_u64() ?? 0) > 0
+        assert trial.get("local_passed")? == trial.get("pinned_passed")?
+        assert trial.get("local")?.len() == 4 && trial.get("pinned")?.len() == 4
+        assert !out.stdout.contains("must stay private") && out.stdout.contains("local_seo")
+        assert std.sys.Fs.read("$root/package.lock")? == lock && std.sys.Fs.read("$root/package.blood")? == manifest
+        assert std.sys.Fs.read("$root/workspace.blood")? == workspace && std.sys.Fs.read_text(db)? == "must stay private"
+        assert !std.sys.Fs.exists("$root/vendor/vamp_seo")?
+    }
+}
+
+@timeout(ms: 2_400_000)
+test "a community trial uses the edited public module and only a verified installed baseline" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("garden")?
+        let author = temp.join("vamp_badge")?
+        let _ = author_call(cli, temp.path(), ["extension", "new", "badge"])?
+        fixture_git(author, ["init", "-q"])?
+        fixture_git(author, ["add", "."])?
+        fixture_git(author, ["commit", "-qm", "badge"])?
+        fixture_git(author, ["tag", "v0.1.0"])?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(cli, temp.path(), ["new", "garden", "--local", web, "--full-stack", "--no-wasm", "--no-seo"])?
+        author_apply(cli, root, ["add", "badge", "--offline", "--from", author.clone(), "--tag", "v0.1.0"])?
+        let args: Vec<str> = ["trial", "--extension", author.clone(), "--test-path", "test/badge_tests.blood", "--json"]
+        let test_path = "$root/test/badge_tests.blood"
+        let source = "namespace garden\n\ntest \"app calls the extension\" { assert !extension_badge_label().is_empty() }\n"
+        std.sys.write_text(test_path, source)?
+        let installed = "$root/vendor/vamp_badge/extension.blood"
+        let receipt = "$root/.vamp/extensions/community-badge.json"
+        let original = std.sys.Fs.read_text(installed)?
+        let record = std.sys.Fs.read_text(receipt)?
+        let lock = std.sys.Fs.read("$root/package.lock")?
+        std.sys.write_text(installed, "$original\n// local edit")?
+        assert app_invoke(cli, root, args)?.status != .Code(0)
+        std.sys.write_text(installed, original)?
+        std.sys.Fs.remove(receipt)?
+        assert app_invoke(cli, root, args)?.status != .Code(0)
+        std.sys.write_text(receipt, record)?
+        std.sys.write_text("$author/extension.blood", original.replace("\"badge\"", "\"changed\""))?
+        let report = std.json.decode<CliResponse>(scaffold_ok(cli, root, args)?)?.data.get("trial")?
+        assert report.get("local_passed")?.as_u64() == .Some(1)
+        assert report.get("local")?.at(2)?.get("sha256")? != report.get("pinned")?.at(2)?.get("sha256")?
+        std.sys.write_text(test_path, source.replace("!extension_badge_label().is_empty()", "extension_badge_label() == \"changed\""))?
+        let failed = app_invoke(cli, root, args)?
+        assert failed.status != .Code(0) && failed.stdout.contains("release-pinned")
+        assert std.sys.Fs.read_text(receipt)? == record && std.sys.Fs.read_text(installed)? == original
+        assert std.sys.Fs.read("$root/package.lock")? == lock
+    }
+}

@@ -17,6 +17,7 @@ priv struct DocsResult {
     source: str = "vamp docs"
     @std.Json(omit_empty) topics: Vec<DocTopic> = []
     @std.Json(omit_empty) generators: Vec<CommandInfo> = []
+    @std.Json(omit_empty) commands: Vec<CommandInfo> = []
 }
 
 @derive(Show, Copy)
@@ -36,7 +37,12 @@ priv fn docs_answer(name: str, arguments: str) -> DocsResult fails { Unsupported
     let key = query.query.trim()
     if key.is_empty() || key.len() > 128 { fail invalid }
     let commands = discovery(registry())
-    if name == "generator_schema" {
+    if name == "command_schema" {
+        for item in commands {
+            if item.path == key { result.commands.push(item.clone()) }
+        }
+        if result.commands.len() != 1 { fail invalid }
+    } else if name == "generator_schema" {
         for item in commands {
             if item.path == "generate $key" { result.generators.push(item.clone()) }
         }
@@ -62,6 +68,7 @@ priv fn docs_catalog() -> mcp.Catalog fails { mcp.Error } {
     let hints = mcp.Tool.Annotations { read_only_hint: .Some(true), destructive_hint: .Some(false),
         idempotent_hint: .Some(true), open_world_hint: .Some(false) }
     for row in [("version", "Installed Vampiric framework version."), ("topic", "One exact installed documentation topic."),
+        ("command_schema", "The installed arguments, examples and effects of one command."),
         ("search", "Find up to five installed topics."), ("generator_schema", "Static usage and fields of a named generator.")] {
         let schema = if row.0 == "version" {
             mcp.Schema.empty_object()

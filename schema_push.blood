@@ -66,8 +66,8 @@ priv fn schema_destination(from_env: bool, origin: Option<str>, project: Option<
     .Some(BackendEndpoint { origin: base, project: id })
 }
 
-priv fn schema_destination_error(command: str) -> Reply {
-    usage_error(command, code: "VAMP_SCHEMA_TARGET",
+priv fn schema_destination_error(command: str, code: str = "VAMP_SCHEMA_TARGET") -> Reply {
+    usage_error(command, code: code.clone(),
         message: "Use --origin and --project together or --from-env with HEMOCORTEX_URL ending in /api/v1/ID. Use HTTPS or loopback HTTP.",
         next: "vamp help $command")
 }

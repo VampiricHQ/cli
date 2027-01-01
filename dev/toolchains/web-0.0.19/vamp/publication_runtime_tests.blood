@@ -1,0 +1,39 @@
+namespace vamp
+
+test "Web 0.0.19 generates SQLite and Hemocortex jobs without unauthenticated controls" {
+    for hemocortex in [false, true] {
+        let files = bundled_app("sample")
+        if hemocortex { install_database_provider("sample", mut files)? }
+        let before = files.clone()
+        adapt_starter_jobs(mut files)?
+        let jobs = upgrade_file(files, "config/jobs.blood")?
+        let main = upgrade_file(files, "main.blood")?
+        assert !jobs.contains("QueueOperator") && !jobs.contains("QueueAction") && !main.contains("AppQueueOperator")
+        for method in ["retry_job", "queue_stats", "pause_queue", "resume_queue", "cancel_job"] {
+            assert !jobs.contains("vamp_server.$method(")
+        }
+        let denied = jobs.split_once("return task_error(1, \"queue_control\")?") ?? fail std.NotFound {}
+        for command in ["retry", "status", "pause", "resume", "cancel"] {
+            assert denied.before.contains("operation == \"$command\"")
+        }
+        for command in ["tick", "list", "once", "work"] {
+            assert denied.after.contains("operation == \"$command\"")
+        }
+        assert jobs.contains("// vamp:begin job_handlers") && main.contains("// vamp:begin job_providers")
+        assert main.contains("vamp_hemocortex.Open(path)") == hemocortex
+        for file in before {
+            if file.path == "config/jobs.blood" || file.path == "main.blood" { continue }
+            assert upgrade_file(files, file.path)? == file.content
+        }
+    }
+}
+
+test "Web 0.0.19 refuses drift in the packed queue dispatch" {
+    let files = bundled_app("sample")
+    for i in 0..files.len() {
+        if files[i].path == "config/jobs.blood" {
+            files[i].content = files[i].content.replace("operation == \"once\"", "operation == \"next\"")
+        }
+    }
+    assert (try adapt_starter_jobs(mut files)) is .Err
+}

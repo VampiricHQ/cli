@@ -1,0 +1,29 @@
+namespace vamp
+
+priv const FACTORY_RUNTIME: str = "1cb6a772f6412d1982b9800a35797a6b479b91e5564cd49ff7a4cc8c062ad0fe"
+
+// The published Web 0.0.19 predates authenticated queue operators. Never
+// fall back to its unauthenticated retry. Keep the ordinary job workers and
+// the generator registration markers in both database templates.
+priv fn adapt_starter_jobs(mut files: Vec<Proposal>) fails { Diagnostic } {
+    for i in 0..files.len() {
+        let path = files[i].path
+        if path == "main.blood" {
+            files[i].content = files[i].content.replace(" AppQueueOperator,", "")
+        }
+        if path != "config/jobs.blood" { continue }
+        let invalid = plan_problem(path, "Repack the supported Web 0.0.19 job template")
+        let source = files[i].content
+        let layer = source.split_once("// Bind the authenticated operator") ?? fail invalid
+        let registry = layer.after.split_once("priv fn app_jobs()") ?? fail invalid
+        let controls = registry.after.split_once("} else if operation == \"status\" {") ?? fail invalid
+        let worker = controls.after.split_once("} else if operation == \"once\" {") ?? fail invalid
+        let op = "let operation = args[1]"
+        if controls.before.count(op) != 1 || !worker.before.contains("vamp_server.retry_job(") { fail invalid }
+        let deny = "$op\n    // Web 0.0.19 has no authenticated queue controls.\n    if operation == \"retry\" || operation == \"status\" || operation == \"pause\" || operation == \"resume\" || operation == \"cancel\" {\n        return task_error(1, \"queue_control\")?\n    }"
+        let dispatch = controls.before.replace("        vamp_web.QueueOperator,\n", "").replace(op, deny)
+        let content = "${layer.before}priv fn app_jobs()$dispatch} else if operation == \"once\" {${worker.after}"
+        if content.contains("QueueOperator") || content.contains("vamp_server.retry_job(") { fail invalid }
+        files[i].content = content
+    }
+}

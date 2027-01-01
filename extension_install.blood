@@ -1,0 +1,73 @@
+namespace vamp
+
+priv fn valid_community_options(name: str, from: Option<str>, tag: Option<str>, apply: Option<str>,
+    dry: bool, offline: bool, removing: bool) -> bool {
+    if !community_name(name) || (apply is .Some(approval) && (dry || !schema_hex(approval))) { return false }
+    if removing { return from is .None && tag is .None }
+    let url = from ?? return false
+    extension_origin(url) && (!offline || std.path.is_abs(url)) && release_tag(tag ?? "")
+}
+
+priv fn community_usage(command: str) -> Reply {
+    usage_error(command, code: "VAMP_EXTENSION_ARGUMENTS",
+        message: "Use a community name and explicit repository and tag to install or upgrade. Removal needs only the name. Omit setup flags.",
+        next: "vamp help $command")
+}
+
+priv fn community_approval(command: str, root: str, work: Prepared, details: ExtensionDetails) -> str {
+    let fields: Vec<str> = ["vamp.extension.install.v1", command.clone(), root.clone(), std.json.encode(details)]
+    for file in work.state.files {
+        fields.push(file.path.clone())
+        fields.push(if file.content is .Some(text) { upgrade_digest(text) } else { "absent" })
+    }
+    for edit in work.plan.edits {
+        fields.push(std.json.encode(edit.change))
+        fields.push(if edit.after is .Some(text) { upgrade_digest(text) } else { "absent" })
+    }
+    upgrade_digest(std.json.encode(fields))
+}
+
+priv fn community_install(command: str, app: Project, name: str, from: Option<str>, tag: Option<str>, apply: Option<str>)
+    -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try {
+        let source: Option<CommunitySource> = if from is .Some(url) {
+            .Some(fetch_community_extension(url, tag ?? "")?)
+        } else { .None }
+        let work = community_change(app, name, source, command == "extension upgrade")?
+        let details = if source is .Some(package) { package.details.clone() } else {
+            let text = original(work.state, work.receipt)? ?? fail plan_problem(work.receipt, "Restore the receipt before removal")
+            let previous = community_record(work.receipt, text, name)?
+            ExtensionDetails { name: name.clone(), version: previous.version.clone(), pin: "v${previous.version}",
+                web: vamp_web.version(), summary: "Remove this vendored package and retain a locally edited starter.",
+                commit: previous.commit.clone(), source_sha256: previous.source_sha256.clone() }
+        }
+        let preview = plan_reply(command, work.plan)
+        let summary = extension_summary(details)
+        if !work.plan.edits.is_empty() { details.approval = community_approval(command, app.root, work, details) }
+        if apply is .Some(digest) {
+            if details.approval.is_empty() || details.approval != digest {
+                fail plan_problem(work.receipt, "The extension or app changed. Review a new preview")
+            }
+            let temp = std.r#test.TempDir.new()?
+            defer temp.close_quiet()
+            let stage = std.sys.Fs.resolve(temp.path())?
+            stage_community(app, work, stage)?
+            let check = blood_command(stage, ["--json", "check", ".", "--frozen"], app.pin)
+            let output = ToolRunner.run(check)?
+            let valid = std.json.decode<PackageCheck>(output.stdout) ?? fail extension_invalid("Could not check the staged app")
+            if output.status != 0 || !valid.ok || !valid.packages.contains(app.name) {
+                fail plan_problem("package.blood", "Staged check failed. Review the starter and application references")
+            }
+            apply_plan(app.root, work)?
+            summary.push("\nApplied  $command $name")
+        } else if details.approval.is_empty() { summary.push("\nAlready installed.") }
+        else { summary.push("\nRepeat with the same source and --apply ${details.approval} to apply these changes.") }
+        preview.body.data.summary = summary
+        preview.body.data.extensions = [details]
+        preview.body.next = if apply is .Some { ["vamp check", "vamp test"] } else { [] }
+        preview
+    } catch {
+        std.sys.IoError { .. } => failure(command, extension_invalid("Could not stage the community extension")),
+        issue => plan_reply(command, Plan { errors: [issue] }),
+    }
+}

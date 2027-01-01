@@ -70,6 +70,33 @@ priv fn publication_text(root: str, file: str) -> str needs { std.sys.Fs } fails
     std.text.from_utf8_slice(bytes.view_of()) ?? fail site_error(file, "Expected UTF-8 for page inspection.")
 }
 
+priv fn check_html_links(plan: vamp_web.PublicationPlan, base: str, html: str, view: str,
+                         paths: Map<str, u64>, declared: Set<str>, check_metadata: bool = false) fails { Diagnostic } {
+    for node in seo_elements(html, true) {
+        if node.name == "base" { fail site_error(view, "Use the declared site mount for all URLs.") }
+        if check_metadata && node.name == "meta" {
+            let content = node.attrs.get("content") ?? ""
+            let property = node.attrs.get("property") ?? (node.attrs.get("name") ?? "")
+            if property == "og:image" || property == "twitter:image" {
+                check_public_link(plan, base, content, view, paths, declared, true)?
+            }
+            if (node.attrs.get("http-equiv") ?? "").eq_ignore_ascii_case("refresh") {
+                let bad = site_error(view, "Invalid redirect in $base.")
+                let pair = content.split_once(";") ?? fail bad
+                let target = pair.after.split_once("=") ?? fail bad
+                if !target.before.trim().eq_ignore_ascii_case("url") || target.after.trim().is_empty() { fail bad }
+                check_public_link(plan, base, target.after.trim(), view, paths, declared, false)?
+            }
+        }
+        let rel = node.attrs.get("rel") ?? ""
+        let loaded = node.name == "link" && rel != "canonical" && rel != "alternate" && rel != "next" && rel != "prev"
+        check_public_link(plan, base, node.attrs.get("href") ?? "", view, paths, declared, loaded)?
+        for field in ["src", "poster", "data-bw-src"] {
+            check_public_link(plan, base, node.attrs.get(field) ?? "", view, paths, declared, true)?
+        }
+    }
+}
+
 priv fn check_page_links(root: str, plan: vamp_web.PublicationPlan, page: vamp_web.PageReport, paths: Map<str, u64>)
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     if paths.lookup(page.file) != .Some(page.eager.html) {
@@ -78,15 +105,7 @@ priv fn check_page_links(root: str, plan: vamp_web.PublicationPlan, page: vamp_w
     let declared = Set.new<str>()
     for item in page.references { let _ = declared.insert(item.file.clone()) }
     let html = publication_text(root, page.file)?
-    for node in seo_elements(html, true) {
-        if node.name == "base" { fail site_error(page.view, "Use the declared site mount for all URLs.") }
-        let rel = node.attrs.get("rel") ?? ""
-        let loaded = node.name == "link" && rel != "canonical" && rel != "alternate" && rel != "next" && rel != "prev"
-        check_public_link(plan, page.url, node.attrs.get("href") ?? "", page.view, paths, declared, loaded)?
-        for field in ["src", "poster", "data-bw-src"] {
-            check_public_link(plan, page.url, node.attrs.get(field) ?? "", page.view, paths, declared, true)?
-        }
-    }
+    check_html_links(plan, page.url, html, page.view, paths, declared)?
     for item in page.references {
         if item.file.ends_with(".css") {
             let css = publication_text(root, item.file)?

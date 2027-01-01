@@ -1,0 +1,188 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct SchemaMigrateOptions {
+    ca: Option<str> = .None
+    from_env: bool = false
+    origin: Option<str> = .None
+    project: Option<u64> = .None
+    @cli.Command(default: "hemocortex.json")
+    file: str
+    output: Option<str> = .None
+    apply: Option<str> = .None
+    receipt: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+priv struct SchemaMigrationReview {
+    version: u64 = 1
+    origin: str
+    project: u64
+    source_sha256: str
+    before_sha256: str
+    migration_sha256: str
+    after_sha256: str = ""
+    state: str
+    additions: Vec<hc_schema.Definition>
+    retained: u64
+    ordering: u64
+    @std.Json(omit_empty) approval: str = ""
+}
+
+priv fn schema_migrate_command() -> Command {
+    Command { handler: .SchemaMigrate, info: CommandInfo {
+        path: "db schema migrate", mutating: true,
+        usage: "vamp db schema migrate (--from-env | --origin URL --project ID) [--file PATH] [--output PATH | --apply DIGEST [--receipt PATH]] [--ca PATH]",
+        description: "Compare schema v1 with a live backend. Generate permanent additions, then recheck and apply the approved plan. Requires VAMP_SCHEMA_KEY and, on Cloud, VAMP_SCHEMA_READ_KEY. Review privately because names may be hidden.",
+        arguments: ["--from-env | --origin URL --project ID", "[--file PATH]", "[--output PATH | --apply DIGEST [--receipt PATH]]", "[--ca PATH]"],
+        examples: ["vamp db schema migrate --from-env", "vamp db schema migrate --from-env --output additions.json"],
+    } }
+}
+
+priv fn migration_error(message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_SCHEMA_MIGRATION", message: message.clone() }
+}
+
+priv fn migration_stale() -> Diagnostic {
+    Diagnostic { code: "VAMP_SCHEMA_MIGRATION_STALE",
+        message: "The migration, grant, source or destination changed. Review again without --apply." }
+}
+
+priv fn migration_hash(raw: str) -> str { std.enc.hex_str(std.crypto.sha256(raw)) }
+
+// The studio accepts a schema v1 import, so emit just new tables and fields.
+// An existing table carrying a new column needs its unchanged name and kind.
+priv fn migration_document(source: hc_schema.Document, comparison: hc_schema.Comparison) -> str fails { Diagnostic } {
+    if !comparison.conflicts.is_empty() || !comparison.limits.is_empty() {
+        fail migration_error("Type or capacity conflict. Review both exports with vamp db schema diff before migrating.")
+    }
+    let migration = hc_schema.Document { format: "hemocortex-schema", version: 1, tables: [] }
+    for table in source.tables {
+        let added = hc_schema.Table { name: table.name.clone(), kind: table.kind.clone(), columns: [] }
+        let created = false
+        for change in comparison.additions {
+            if change.table != table.name { continue }
+            if change.column.is_empty() { created = true }
+            else { added.columns.push(.{ name: change.column.clone(), kind: change.source.clone() }) }
+        }
+        if created || !added.columns.is_empty() { migration.tables.push(added) }
+    }
+    hc_schema.encode(migration) ?? fail migration_error("Invalid migration definitions.")
+}
+
+priv fn migration_pull(target: BackendEndpoint, ca: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, http.Client }
+    fails { Diagnostic } {
+    let reply = run_schema_pull(.{ origin: .Some(target.origin.clone()), project: .Some(target.project),
+        ca: ca.clone(), output: .None, check: .None }, std.sys.Env.var("VAMP_SCHEMA_READ_KEY"))
+    if !reply.body.ok {
+        fail migration_error("Could not read the live schema. Check the project, backend and VAMP_SCHEMA_READ_KEY. Standalone Studio can use VAMP_SCHEMA_KEY for both operations.")
+    }
+    reply.body.data.summary
+}
+
+priv fn migration_approval(report: SchemaMigrationReview, code: str) -> str {
+    migration_hash("vamp-schema-migration-v1\n${std.json.encode(report)}\n$code")
+}
+
+priv fn migration_destination(path: str) needs { std.sys.Fs } fails { Diagnostic } {
+    let invalid = migration_error("Choose an unused app-relative path in an existing directory.")
+    let root = std.sys.Fs.resolve(".") ?? fail invalid
+    if !safe_relative(path) || (inspect_path(root, path, false) ?? true) { fail invalid }
+    let parent = std.path.parent("$root/$path") ?? fail invalid
+    if !(std.sys.Fs.exists(parent) ?? false) { fail invalid }
+}
+
+priv fn migrate_schema(target: BackendEndpoint, options: SchemaMigrateOptions) -> Data
+    needs { std.sys.Fs, std.sys.Env, http.Client } fails { Diagnostic } {
+    if options.output is .Some(path) { migration_destination(path)? }
+    if options.receipt is .Some(path) { migration_destination(path)? }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(options.file, hc_schema.MAX_BYTES) ?? fail backend_schema_issue()
+    let raw = bytes.to_str() ?? fail backend_schema_issue()
+    let source = hc_schema.parse(raw) ?? fail backend_schema_issue()
+    let before = migration_pull(target, options.ca)?
+    let existing = hc_schema.parse(before) ?? fail backend_schema_issue()
+    let changes = hc_schema.compare(source, existing)
+    let plan = migration_document(source, changes)?
+    let report = SchemaMigrationReview { origin: target.origin.clone(), project: target.project,
+        source_sha256: migration_hash(raw), before_sha256: migration_hash(before), migration_sha256: migration_hash(plan),
+        state: "review", additions: changes.additions.clone(), retained: changes.retained.len(), ordering: changes.ordering.len() }
+    let files: Vec<str> = []
+    let noun = if changes.additions.len() == 1 { "addition" } else { "additions" }
+    let summary = "${target.origin} · project ${target.project} · ${changes.additions.len()} permanent $noun"
+    if report.retained > 0 || report.ordering > 0 {
+        summary.push("\nPreserving extra definitions and existing order. The exports may still differ.")
+    }
+    if changes.additions.is_empty() {
+        if options.apply is .Some { fail migration_stale() }
+        if options.output is .Some { fail migration_error("No additions to export. Run without --output to verify the project.") }
+        report.state = "current"
+        report.after_sha256 = report.before_sha256.clone()
+        return Data { summary, migration_review: .Some(report) }
+    }
+
+    // Reuse the server's own review code for the same private, generated
+    // file in both calls. An app release link is never a backend endpoint.
+    let invalid = migration_error("The backend could not review these changes. Confirm the target, schema grant and application limits.")
+    let temp = std.r#test.TempDir.new() ?? fail invalid
+    defer temp.close_quiet()
+    let path = temp.join("migration.json") ?? fail invalid
+    exclusive(path, plan, true) ?? fail invalid
+    let push = SchemaPushOptions { origin: .Some(target.origin.clone()), project: .Some(target.project),
+        file: path, ca: options.ca.clone(), apply: .None }
+    let preview = run_schema_push(push)
+    if !preview.body.ok { fail invalid }
+    let reviewed = preview.body.data.schema_push ?? fail invalid
+    if reviewed.state != "review" || !schema_hex(reviewed.approval) || reviewed.additions.is_empty() { fail migration_stale() }
+    if migration_pull(target, options.ca)? != before { fail migration_stale() }
+    let digest = migration_approval(report, reviewed.approval)
+    for change in report.additions { summary.push("\n  Add ${diff_name(change)} (${change.source})") }
+    if options.apply is .Some(approval) {
+        if digest != approval { fail migration_stale() }
+        let current = std.sys.Fs.read_regular_bounded_nofollow(options.file, hc_schema.MAX_BYTES) ?? fail migration_stale()
+        if (current.to_str() ?? fail migration_stale()) != raw { fail migration_stale() }
+        push.apply = .Some(reviewed.approval)
+        let result = run_schema_push(push)
+        let uncertain = migration_error("Could not confirm the migration. Pull the live schema before retrying. Do not assume a code rollback would undo additions.")
+        if !result.body.ok { fail uncertain }
+        let applied = result.body.data.schema_push ?? fail uncertain
+        if applied.state != "applied" && applied.state != "replayed" { fail uncertain }
+        let after = migration_pull(target, options.ca) ?? fail uncertain
+        let confirmed = hc_schema.parse(after) ?? fail uncertain
+        let remaining = hc_schema.compare(source, confirmed)
+        let delta = hc_schema.compare(confirmed, existing)
+        if !remaining.additions.is_empty() || !remaining.conflicts.is_empty() || !delta.retained.is_empty() ||
+            !delta.conflicts.is_empty() || !delta.ordering.is_empty() || delta.additions.len() != changes.additions.len() {
+            fail uncertain
+        }
+        report.state = applied.state.clone()
+        report.after_sha256 = migration_hash(after)
+        summary.push("\nVerified the live schema after migration. Access rules and application rows were left alone.")
+        if options.receipt is .Some(output) {
+            save_backend_file(output, "${std.json.encode(report)}\n") ?? fail migration_error("Migration verified but its receipt could not be saved. Pull the updated schema before proceeding.")
+            files.push(output.clone())
+        }
+    } else {
+        if options.output is .Some(output) {
+            save_backend_file(output, plan) ?? fail migration_error("Could not save the migration. Choose a new private file.")
+            files.push(output.clone())
+        }
+        summary.push("\nKeep a verified backup. Repeat with --apply $digest and omit --output. Review access separately.")
+        report.approval = digest
+    }
+    Data { summary, files, migration_review: .Some(report) }
+}
+
+priv fn run_schema_migrate(options: SchemaMigrateOptions) -> Reply needs { std.sys.Fs, std.sys.Env, http.Client } {
+    let command = "db schema migrate"
+    let target = schema_destination(options.from_env, options.origin, options.project) ?? return schema_destination_error(command)
+    if !db_ca_valid(target.origin, options.ca) { return spec_error(command, "--ca", "Use --ca PATH with an HTTPS backend") }
+    if options.apply is .Some(code) && (!schema_hex(code) || options.output is .Some) {
+        return spec_error(command, "--apply", "Use a review digest without --output")
+    }
+    if options.receipt is .Some && options.apply is .None { return spec_error(command, "--receipt", "Use --receipt with --apply") }
+    try {
+        success(command, migrate_schema(target, options)?)
+    } catch {
+        issue => failure(command, issue),
+    }
+}

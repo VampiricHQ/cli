@@ -168,6 +168,7 @@ priv fn app_sources(parent: str, request: NewRequest) -> Vec<Proposal>
         else if request.static && request.hemocortex { plain_publication_head(request.app, mut files) }
     }
     if request.tailwind { install_tailwind(mut files)? }
+    adapt_starter_jobs(mut files)?
     for source in move runtime_sources(request.local)? { files.push(source) }
     if !request.api && !request.static { install_asset_request(mut files) }
     if direct_server_tls(files)? {

@@ -1,0 +1,197 @@
+namespace vamp
+
+// Build and launch contracts for packages outside a generated Vamp app.
+// A successful dry run never implies that Cloud accepted or ran this plan.
+@derive(std.Json, Eq)
+priv struct DeployWorkload {
+    framework: str
+    member: str
+    storage: str
+    @std.Json(omit_empty) assets: str = ""
+    @std.Json(omit_empty) omit_root_files: Vec<str> = []
+    @std.Json(omit_empty) start: Vec<str> = []
+    @std.Json(omit_empty) ready: str = ""
+    @std.Json(omit_empty) port: Option<u16> = .None
+    @std.Json(omit_empty) runtime_env: Vec<str> = []
+    @std.Json(omit_empty) build_env: Vec<str> = []
+    @std.Json(omit_empty) assets_sha256: str = ""
+    @std.Json(omit_empty) binary_sha256: str = ""
+    @std.Json(omit_empty) revision: str = ""
+    files: u64 = 0
+    bytes: u64 = 0
+    verified: bool = false
+    shutdown: bool = false
+}
+
+priv fn workload_relative(path: str) -> bool {
+    if !safe_relative(path) { return false }
+    for part in path.split("/") {
+        if part.starts_with(".") || part.starts_with("-") { return false }
+    }
+    true
+}
+
+priv fn valid_workload_options(opts: DeployOptions, verify: bool) -> bool {
+    let runtime = opts.port is .Some || opts.ready is .Some || opts.storage is .Some
+    let .Some(name) = opts.package else { return !verify && opts.mode is .None && !runtime && opts.assets is .None }
+    if !pkg_label(name) || (verify && (opts.target is .Some || opts.environment != "preview")) { return false }
+    if opts.assets is .Some(path) && !workload_relative(path) { return false }
+    if opts.mode == .Some("static") { return opts.assets is .Some && !runtime && opts.target is .None }
+    if opts.assets is .Some(path) && (path == "target/$name" || incompatible("target/$name", path)) { return false }
+    if opts.mode != .Some("server") || (opts.port ?? 0) < 1024 ||
+        (opts.storage != .Some("stateless") && opts.storage != .Some("persistent")) { return false }
+    let route = opts.ready ?? return false
+    route == "/" || (route.starts_with("/") && route.len() <= 256 && workload_relative(route[1..route.len()]))
+}
+
+priv fn deploy_storage_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_DEPLOY_STORAGE", message: "This server may require persistent data. The stateless preview cannot retain local databases.",
+        hint: .Some("Review runtime dependencies and use a persistent host or a separate database service.") }
+}
+
+priv fn workload_package(root: str, name: str) -> Project
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let graph = workspace_inventory(root)?
+    let missing = Diagnostic { code: "VAMP_DEPLOY_PACKAGE", message: "Choose an executable workspace package with a pinned compiler and a main entry.",
+        hint: .Some("Check vamp workspace and vamp blood current. For generated Web apps omit --package and --mode.") }
+    if !vamp_distribution.valid_version(graph.toolchain) { fail missing }
+    for member in graph.members {
+        if member.name != name { continue }
+        if !member.entry.starts_with("$name.") || !member.entry.ends_with(".main") || !pkg_label(member.entry) ||
+            (member.path != "." && !workload_relative(member.path)) { fail missing }
+        let directory = std.path.normalize(std.path.join(graph.root, member.path))
+        let manifest = pin_manifest("$directory/package.blood", false)?
+        if web_package(directory, manifest)? { fail missing }
+        return Project { root: directory, workspace: graph.root.clone(), name: name.clone(),
+            member: member.path.clone(), entry: member.entry.clone(), pin: graph.toolchain.clone(), plain: true }
+    }
+    fail missing
+}
+
+priv fn workload_command(app: Project, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = blood_command(app.workspace, args, app.pin)
+    let env = cmd.env ?? []
+    if !env.contains("BLOOD_OFFLINE=1") { env.push("BLOOD_OFFLINE=1") }
+    cmd.env = .Some(env)
+    cmd
+}
+
+@derive(std.Json)
+priv struct DeployOrigin { kind: str, path: str = "", url: str = "", commit: str = "", hash: str = "" }
+
+@derive(std.Json)
+priv struct DeployPackage {
+    name: str
+    version: str
+    source: DeployOrigin
+    entry: str = ""
+    deps: Vec<str> = []
+    chains: Vec<PkgChain> = []
+    caps: Vec<str> = []
+    test_only: bool = false
+}
+
+// Resolve only frozen metadata. Never expose raw compiler diagnostics,
+// repository URLs or paths outside the selected workspace.
+priv fn workload_metadata(app: Project, verb: str, name: str) -> Option<DeployPackage>
+    needs { ToolRunner, std.sys.Env } fails { Diagnostic } {
+    let cmd = workload_command(app, ["--json", "pkg", verb.clone(), name.clone(), "--frozen"])
+    let out = ToolRunner.run(cmd)?
+    let bad = Diagnostic { code: "VAMP_DEPLOY_METADATA", message: "Check the pinned compiler, package manifests and frozen dependency graph.",
+        hint: .Some("Run vamp pkg info and vamp setup --dry-run inside the project.") }
+    if out.stdout.len() > 1_048_576 { fail bad }
+    let header = std.json.decode<PkgStatus>(out.stdout) ?? fail bad
+    if header.command != verb { fail bad }
+    if verb == "why" && !header.ok && out.status == 1 &&
+        header.error == "dependency '$name' not found in package.lock or workspace" { return .None }
+    if !header.ok || out.status != 0 { fail bad }
+    let package = std.json.decode<DeployPackage>(out.stdout) ?? fail bad
+    if package.name != name || !pkg_labels(package.deps) || !pkg_labels(package.caps) ||
+        (verb == "why" && package.chains.is_empty()) { fail bad }
+    for chain in package.chains {
+        if chain.nodes.is_empty() || !pkg_labels(chain.nodes) || chain.nodes[chain.nodes.len()-1] != name { fail bad }
+    }
+    .Some(package)
+}
+
+priv fn workload_depends(info: DeployPackage, app: str, direct: bool) -> bool {
+    for chain in info.chains {
+        if !chain.test_only && chain.nodes.len() > 1 && chain.nodes[0] == app && (!direct || chain.nodes.len() == 2) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn workload_web_origin(source: DeployOrigin, folder: str) -> bool {
+    if source.path != folder { return false }
+    if source.kind == "workspace" { return true }
+    let repo = source.url.strip_suffix(".git") ?? source.url
+    source.kind == "git" && repo == "https://github.com/anomalyco/blood-web" &&
+        package_oid(source.commit) && source.hash.len() == 71 && source.hash.starts_with("blake3:") &&
+        std.enc.is_lower_hex(source.hash[7..71])
+}
+
+priv fn workload_framework(app: Project, info: DeployPackage, mode: str) -> str
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let library = if mode == "static" { "web.build" } else { "web.http" }
+    let folder = if mode == "static" { "pkg/web/build" } else { "pkg/web/http" }
+    if !info.deps.contains(library) { return "custom-blood" }
+    let invalid = Diagnostic { code: "VAMP_DEPLOY_FRAMEWORK", message: "Review the direct Blood Web dependency and its matching web package." }
+    let dep = workload_metadata(app, "why", library)? ?? fail invalid
+    let base = workload_metadata(app, "why", "web")? ?? fail invalid
+    if !workload_depends(dep, app.name, true) || !workload_depends(base, app.name, false) ||
+        !workload_web_origin(dep.source, folder) || !workload_web_origin(base.source, "pkg/web") ||
+        dep.source.kind != base.source.kind || dep.source.commit != base.source.commit { fail invalid }
+    "blood-web"
+}
+
+priv fn workload_plan(app: Project, opts: DeployOptions, host: str) -> DeployPlan
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let lock = deploy_lock(app.workspace)?
+    let _ = blood_version(app.workspace, app.pin)?
+    let info = workload_metadata(app, "info", app.name)? ?? fail pkg_invalid()
+    if info.entry != app.entry || info.source.kind != "workspace" || info.source.path != app.member ||
+        info.test_only || !pkg_label(info.version) { fail pkg_invalid() }
+    let mode = opts.mode ?? fail pkg_invalid()
+    let launch = DeployWorkload { framework: workload_framework(app, info, mode)?, member: app.member.clone(),
+        assets: opts.assets.clone() ?? "", storage: opts.storage.clone() ?? "none" }
+    if mode == "static" && launch.framework == "blood-web" {
+        launch.omit_root_files = [".bw-manifest", "build-manifest.json", "_headers"]
+    }
+    let manifest = std.path.relative(app.workspace, "${app.root}/package.blood")
+    let plan = DeployPlan { project: opts.project.clone(), environment: opts.environment.clone(), app: app.name.clone(),
+        version: info.version, blood: app.pin.clone(), mode: mode.clone(), target: "static", entry: app.entry.clone(),
+        inputs: [manifest, "package.lock"], lock_sha256: lock.clone(), output: launch.assets.clone(),
+        build: ["blood", "build", "--frozen", app.entry.clone(), "-o", "target/vamp-exporter"] }
+    if inspect_path(app.workspace, "workspace.blood", false)? { plan.inputs.push("workspace.blood") }
+    if mode == "server" {
+        if launch.storage != "stateless" { fail deploy_storage_error() }
+        if !info.caps.contains("Net") {
+            fail Diagnostic { code: "VAMP_DEPLOY_NETWORK", message: "Select an HTTP executable with the Net capability." }
+        }
+        for db in ["sql.sqlite", "bsqlite", "hemocortex", "vamp_hemocortex"] {
+            if info.deps.contains(db) { fail deploy_storage_error() }
+            if workload_metadata(app, "why", db)? is .Some(dep) && workload_depends(dep, app.name, false) {
+                fail deploy_storage_error()
+            }
+        }
+        plan.target = opts.target.clone() ?? host
+        if !server_bundle(plan.target) { fail release_error("Select a Linux x64 or arm64 server target.") }
+        plan.output = "target/${app.name}"
+        plan.build = ["blood", "build", "--frozen", app.entry.clone(), "--release", "--target", plan.target.clone(), "-o", plan.output.clone()]
+        launch.start = ["./${plan.output}"]
+        launch.build_env = ["BLOOD_CPU=generic"]
+        launch.port = opts.port
+        launch.ready = opts.ready.clone() ?? fail pkg_invalid()
+        let port = opts.port ?? fail pkg_invalid()
+        launch.runtime_env = ["BIND=127.0.0.1", "PORT=$port"]
+        if !launch.assets.is_empty() {
+            plan.inputs.push(launch.assets.clone())
+            launch.runtime_env.push("ASSET_ROOT=${launch.assets}")
+        }
+    }
+    if deploy_lock(app.workspace)? != lock { fail cloud_stale() }
+    plan.workload = .Some(launch)
+    plan
+}

@@ -13,13 +13,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         },
         .CiReview(options) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live } { execute_ci_review(options) },
-        .Deploy(request) => execute_deploy_plan(request),
+        .Deploy(request) => provide { tls.Unaudited, ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { execute_deploy_plan(request) },
         .Cloud(request) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_cloud(request) },
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_cloud_command(request, plan.json) },
         .DbService(name) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live } { run_db_service(name) },
         .Blood(request) => provide { ToolRunner.Local } { execute_blood(request) },
         .ProjectSetup(options) => provide { ToolRunner.Local } { execute_project_setup(options) },
+        .Trial(options) => provide { ToolRunner.Local } { execute_trial(options) },
+        .Canvas(options) => execute_canvas(options),
         .Workspace(options) => provide { ToolRunner.Local } {
             if (try std.sys.Fs.resolve(".")) is .Ok(start) { execute_workspace(start, options) }
             else { failure("workspace", Diagnostic { code: "VAMP_IO", message: "Could not resolve the current directory." }) }
@@ -32,10 +36,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             if (try std.sys.Fs.resolve(".")) is .Ok(start) { execute_pkg_change(start, options) }
             else { failure(options.path, Diagnostic { code: "VAMP_IO", message: "Could not resolve the current directory." }) }
         },
+        .PkgRehearse(options) => provide { ToolRunner.Local } { execute_pkg_rehearse(options) },
+        .PkgPublish(options) => provide { ToolRunner.Local } { execute_pkg_publish(options) },
+        .StandaloneTool(request) => provide { ToolRunner.Local } { execute_standalone(request, plan.json) },
+        .ReleaseRehearsal(options) => provide { tls.Unaudited, ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { execute_release_rehearsal(options) },
+        .Upgrade(options) => provide { tls.Unaudited, ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { execute_upgrade(options) },
         .Performance(request) => provide { ToolRunner.Local } { execute_performance(request) },
         .Run(request) => provide { ToolRunner.Local } { execute_run(request, plan.json) },
         .Plugin(request) => provide { ToolRunner.Local } { execute_plugin(request) },
         .DocsServer => return serve_docs(),
+        .BloodDocs(options) => provide { ToolRunner.Local } { execute_blood_docs(options) },
+        .Editor(options) => provide { ToolRunner.Local } { execute_editor(options) },
+        .Reproduce(options) => provide { ToolRunner.Local } { execute_reproduce(options) },
         .Print(output) => output,
         .Generate(request) => generate_in_project(request),
         .Tool(tool) => provide { ToolRunner.Local, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
@@ -59,9 +75,24 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .SchemaPull(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_schema_pull(options) },
+        .AccessPush(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_access_push(options) },
+        .AccessPull(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_access_pull(options) },
+        .DbVerify(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_db_verify(options) },
+        .SchemaMigrate(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_schema_migrate(options) },
         .DbConnect(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_db_connect(options) },
+        .DbQuery(options) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_db_query(options) },
         .Studio(options) => provide { std.sys.Signals.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } { run_studio(options, plan.json) },
         .Database(request) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Random.Live } { execute_database(request) },
         .DbBackup(name, args) => run_db_backup(name, args),
@@ -88,6 +119,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         },
         .Expand(request) => provide { ToolRunner.Local } { execute_expand(request) },
         .Add(options) => provide { std.tasks.PoolTasks, Progress(width, "add") } { execute_add(options, plan.json) },
+        .ExtensionFlow(request) => provide { ToolRunner.Local } { execute_extension_flow(request) },
         .ExtensionChange(command, options) => provide { std.tasks.PoolTasks, Progress(width, command) } {
             change_extension(command, options)
         },
@@ -98,6 +130,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
                                   std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } { execute_new(request) },
         .Destroy(request) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Random.Live } { execute_destroy(request) },
     }
+    if !plan.cloud_alias.is_empty() { reply.body.command = plan.cloud_alias }
     reply.json = plan.json
     if width is .Some(columns) && !reply.body.errors.is_empty() && reply.body.errors[0].code == "VAMP_COMING_SOON" {
         provide { std.sys.Clock.Live } { coming_soon(columns) }

@@ -1,0 +1,287 @@
+namespace vamp
+
+priv const ACCESS_FIXTURE: str = r#"{"format":"hemocortex-access","version":1,"tables":[{"name":"trails","kind":"text","policy":"public","columns":[{"name":"region","kind":"text","exposed":true}]},{"name":"camps","kind":"number","policy":"closed","columns":[]}]}"#
+
+priv fn access_test_review() -> AccessPushReport {
+    let field = AccessFieldChange { name: "region", before: false, after: true }
+    let trails = AccessChange { table: "trails", before: "owner", after: "public", rows: 4, user_rows: 2,
+        wider: true, dependencies: true, fields: [field] }
+    let camps = AccessChange { table: "camps", before: "public", after: "closed", rows: 3, user_rows: 0,
+        wider: false, dependencies: false, fields: [] }
+    AccessPushReport { project: 2, name: "Field Notes", clients: 3, state: "review",
+        approval: std.text.repeat("a", 64), confirmation: "WIDEN 2 TABLES", changes: [trails, camps] }
+}
+
+test "access pull writes a private file without replacement and compares definitions by name" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}) } {
+        let root = std.sys.Fs.resolve(".")?
+        let temp = std.r#test.TempDir.new_in(root, "access-test")?
+        defer temp.close_quiet()
+        let directory = temp.path().strip_prefix("$root/") ?? fail std.NotFound {}
+        let path = "$directory/access.json"
+        let key = std.text.repeat("b", 64)
+        std.sys.Env.Test.set("VAMP_ACCESS_KEY", key)
+        std.sys.Env.Test.set("VAMP_SCHEMA_KEY", std.text.repeat("c", 64))
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "https://cloud.test/api/v1/2")
+        let headers = http.ClientHeaders.new()
+        headers.append("X-Access-Project", "2")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, 200, headers, std.bytes.of_str(ACCESS_FIXTURE)))
+        let plan = dispatch(["db", "access", "pull", "--from-env", "--output", path.clone(), "--ca", "fixture.pem", "--json"])
+        let .AccessPull(options) = plan.action else { fail std.NotFound {} }
+        let saved = run_access_pull(options)
+        assert plan.json && saved.body.ok && saved.body.data.files == [path.clone()]
+        assert (std.sys.Fs.stat(path)?.mode & 511) == 384
+        assert std.sys.Fs.read_text(path)? == ACCESS_FIXTURE
+        assert !std.json.encode(saved.body).contains("trails") && !std.json.encode(saved.body).contains(key)
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 1 && calls[0].url == "https://cloud.test/deploy/access/2"
+        assert calls[0].headers.get("Authorization") == .Some("Bearer $key") && calls[0].body is .Empty
+        let reordered = hc_schema.parse_access(ACCESS_FIXTURE) ?? fail std.NotFound {}
+        let first = reordered.tables[0].clone()
+        reordered.tables[0] = reordered.tables[1].clone()
+        reordered.tables[1] = first
+        std.sys.write_text(path, std.json.encode(reordered))?
+        assert run_access_pull(options).body.errors[0].code == "VAMP_ACCESS_OUTPUT"
+        assert std.sys.Fs.read_text(path)? == std.json.encode(reordered)
+        options.output = .None
+        options.check = .Some(path.clone())
+        assert run_access_pull(options).body.ok
+        std.sys.write_text(path, ACCESS_FIXTURE.replace("true", "false"))?
+        let drift = run_access_pull(options)
+        assert exit_code(drift.status) == 1 && drift.body.errors[0].code == "VAMP_ACCESS_DRIFT"
+        assert !std.json.encode(drift.body).contains("region") && !render(drift).contains("trails")
+    }
+}
+
+test "access pull requires the requested project and refuses ambiguous identity or a redirect" {
+    provide { std.sys.MemFs, std.sys.Env.Test, http.Client.Stub(.{}) } {
+        let flags = cli.parse<SchemaPullOptions>(["--origin", "http://127.0.0.1:4181", "--project", "2", "--output", "local.json"])?
+        std.sys.Env.Test.set("VAMP_ACCESS_KEY", std.text.repeat("b", 64))
+        for project in ["", "3", "2"] {
+            let headers = http.ClientHeaders.new()
+            if !project.is_empty() { headers.append("X-Access-Project", project)? }
+            if project == "2" { headers.append("X-Access-Project", "3")? }
+            http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, 200, headers, std.bytes.of_str(ACCESS_FIXTURE)))
+            assert !run_access_pull(flags).body.ok
+            http.ClientStubCtrl.clear_routes()
+        }
+        let redirect = http.ClientHeaders.new()
+        redirect.append("Location", "https://other.test/elsewhere")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, 302, redirect, []))
+        assert !run_access_pull(flags).body.ok && http.ClientStubCtrl.request_count() == 4
+        assert !std.sys.Fs.exists("/local.json")?
+    }
+}
+
+test "access push reviews the destination, flags connected sites and redacts check output" {
+    provide { std.sys.MemFs, std.sys.Env.Test, http.Client.Stub(.{}) } {
+        let key = std.text.repeat("b", 64)
+        std.sys.Env.Test.set("VAMP_ACCESS_KEY", key)
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "https://cloud.test/api/v1/2")
+        std.sys.write_text("hemocortex-access.json", ACCESS_FIXTURE)?
+        let report = access_test_review()
+        http.ClientStubCtrl.on_json(.Post, "/deploy/access/2", 200, report.clone())
+        let plan = dispatch(["db", "access", "push", "--from-env", "--ca", "development.pem", "--json"])
+        let .AccessPush(options) = plan.action else { fail std.NotFound {} }
+        assert plan.json && options.file == "hemocortex-access.json"
+        assert diff_access_document(options.file) is .Some
+        let review = run_access_push(options)
+        assert http.ClientStubCtrl.request_count() == 1
+        assert review.body.ok && review.body.data.access_push == .Some(report.clone())
+        let text = render(review)
+        for part in ["https://cloud.test", "Field Notes", "trails", "owner → public", "region", "hidden → exposed",
+                     "Registered clients · 3", "Owned by app users · 2", "Connected sites", "Studio only",
+                     "--apply ${report.approval} --confirm 'WIDEN 2 TABLES'"] {
+            assert text.contains(part)
+        }
+        assert !text.contains(key) && !std.json.encode(review.body).contains(key)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url == "https://cloud.test/deploy/access/2"
+        assert sent[0].headers.get("Authorization") == .Some("Bearer $key")
+        assert sent[0].headers.get("X-Access-Approval") is .None && sent[0].headers.get("X-Access-Confirm") is .None
+        assert sent[0].body is .Json { data } && data == ACCESS_FIXTURE
+        options.check = true
+        let pending = run_access_push(options)
+        assert exit_code(pending.status) == 1 && pending.body.errors[0].code == "VAMP_ACCESS_PENDING"
+        for hidden in [key, report.approval.clone(), "trails", "region", "Field Notes", "WIDEN", "access_push"] {
+            assert !std.json.encode(pending.body).contains(hidden)
+        }
+        http.ClientStubCtrl.clear_routes()
+        report.state = "current"
+        report.changes = []
+        report.approval = ""
+        report.confirmation = ""
+        http.ClientStubCtrl.on_json(.Post, "/deploy/access/2", 200, report)
+        let current = run_access_push(options)
+        assert current.body.ok && current.body.data.access_push is .None && !std.json.encode(current.body).contains("Field Notes")
+    }
+}
+
+test "access push sends both confirmation headers and validates applied and replayed responses" {
+    provide { std.sys.MemFs, std.sys.Env.Test, http.Client.Stub(.{}) } {
+        std.sys.Env.Test.set("VAMP_ACCESS_KEY", std.text.repeat("b", 64))
+        std.sys.write_text("/rules.json", ACCESS_FIXTURE)?
+        let report = access_test_review()
+        let code = report.approval.clone()
+        let phrase = report.confirmation.clone()
+        let plan = dispatch(["db", "access", "push", "--origin", "http://localhost:4100", "--project", "2",
+                             "--file", "/rules.json", "--apply", code.clone(), "--confirm", phrase.clone()])
+        let .AccessPush(options) = plan.action else { fail std.NotFound {} }
+        report.state = "applied"
+        report.approval = ""
+        report.confirmation = ""
+        http.ClientStubCtrl.on_json(.Post, "/deploy/access/2", 200, report.clone())
+        let applied = run_access_push(options)
+        assert applied.body.ok && applied.body.data.access_push == .Some(report.clone())
+        assert !std.json.encode(applied.body).contains(code) && !render(applied).contains("--apply")
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 1 && calls[0].headers.get("X-Access-Approval") == .Some(code)
+        assert calls[0].headers.get("X-Access-Confirm") == .Some(phrase) && calls[0].headers.get("X-Schema-Approval") is .None
+        http.ClientStubCtrl.clear_routes()
+        report.state = "replayed"
+        report.changes = []
+        http.ClientStubCtrl.on_json(.Post, "/deploy/access/2", 200, report)
+        assert run_access_push(options).body.ok
+        options.apply = .None
+        options.confirm = .None
+        assert !run_access_push(options).body.ok
+    }
+}
+
+test "invalid access destinations have a dedicated diagnostic before any HTTP request" {
+    provide { std.sys.MemFs, std.sys.Env.Test, http.Client.Stub(.{}) } {
+        let pull = cli.parse<SchemaPullOptions>(["--origin", "http://private.test", "--project", "2", "--output", "access.json"])?
+        let push = cli.parse<AccessPushOptions>(["--from-env"])?
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "https://private.test/api/v1/0")
+        for reply in [run_access_pull(pull), run_access_push(push)] {
+            assert exit_code(reply.status) == 2 && reply.body.errors[0].code == "VAMP_ACCESS_TARGET"
+            assert reply.body.next == ["vamp help ${reply.body.command}"] && !std.json.encode(reply.body).contains("private.test")
+        }
+        assert run_schema_pull(pull).body.errors[0].code == "VAMP_SCHEMA_TARGET"
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "access operations require a separate environment key and reject unsafe or incomplete options before HTTP" {
+    let help = immediate(["help", "db", "access", "pull"])
+    assert help.body.ok && help.body.data.commands[0].description.contains("VAMP_ACCESS_KEY")
+    let bad = immediate(["db", "access", "push", "--key", "private-fixture"])
+    assert bad.status is .Usage && !render(bad).contains("private-fixture")
+    provide { std.sys.MemFs, std.sys.Env.Test, http.Client.Stub(.{}) } {
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "http://localhost:4100/api/v1/2")
+        std.sys.Env.Test.set("VAMP_SCHEMA_KEY", std.text.repeat("a", 64))
+        std.sys.Env.Test.set("HEMOCORTEX_TOKEN", std.text.repeat("a", 64))
+        std.sys.write_text("/rules.json", ACCESS_FIXTURE)?
+        let pull = cli.parse<SchemaPullOptions>(["--from-env", "--check", "/rules.json"])?
+        let push = cli.parse<AccessPushOptions>(["--from-env", "--file", "/rules.json"])?
+        assert !run_access_pull(pull).body.ok && !run_access_push(push).body.ok
+        for key in [std.text.repeat("A", 64), std.text.repeat("b", 63), std.text.repeat("g", 64)] {
+            std.sys.Env.Test.set("VAMP_ACCESS_KEY", key)
+            assert !run_access_pull(pull).body.ok && !run_access_push(push).body.ok
+        }
+        std.sys.Env.Test.set("VAMP_ACCESS_KEY", std.text.repeat("b", 64))
+        pull.ca = .Some("ca.pem")
+        push.ca = .Some("ca.pem")
+        assert !run_access_pull(pull).body.ok && !run_access_push(push).body.ok
+        pull.ca = .None
+        push.ca = .None
+        pull.output = .Some("access.json")
+        assert run_access_pull(pull).status is .Usage
+        pull.check = .None
+        pull.output = .None
+        assert run_access_pull(pull).status is .Usage
+        pull.output = .Some("../access.json")
+        assert run_access_pull(pull).status is .Usage
+        push.origin = .Some("https://other.test")
+        assert run_access_push(push).status is .Usage
+        push.origin = .None
+        push.confirm = .Some("WIDEN 2 TABLES")
+        assert run_access_push(push).status is .Usage
+        push.confirm = .None
+        push.apply = .Some(std.text.repeat("a", 64))
+        assert run_access_push(push).status is .Usage
+        for phrase in ["WIDEN 0 TABLES", "apply 1 TABLE", "APPLY 1 TABLES", "WIDEN 3 TABLES", "WIDEN 01 TABLE",
+                       "WIDEN 1 TABLE\r\nX-Other: data", "WIDEN 1 TABLE "] {
+            push.confirm = .Some(phrase.clone())
+            assert run_access_push(push).status is .Usage
+        }
+        push.confirm = .Some("WIDEN 2 TABLES")
+        push.check = true
+        assert run_access_push(push).status is .Usage
+        push.check = false
+        push.apply = .Some("not-a-code")
+        assert run_access_push(push).status is .Usage
+        push.apply = .None
+        push.confirm = .None
+        for raw in ["{}", r#"{"format":"hemocortex-access","version":1,"tables":[]}"#, std.text.repeat(" ", 57345)] {
+            std.sys.write_text("/rules.json", raw)?
+            assert !run_access_push(push).body.ok
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "access reports must describe actual changes to the submitted definitions and the selected project" {
+    let target = BackendEndpoint { origin: "https://cloud.test", project: 2 }
+    let flags = cli.parse<AccessPushOptions>(["--from-env"])?
+    let file = hc_schema.parse_access(ACCESS_FIXTURE) ?? fail std.NotFound {}
+    let valid = access_test_review()
+    assert valid_access_report(target, flags, file, valid)
+    for defect in ["project", "name", "state", "code", "phrase", "clients", "rows", "owners", "policy", "result",
+                   "table", "field", "duplicate", "empty", "wider", "exposure", "unchanged"] {
+        let report = valid.clone()
+        match defect {
+            "project" => { report.project = 3 },
+            "name" => { report.name = "" },
+            "state" => { report.state = "applied" },
+            "code" => { report.approval = std.text.repeat("G", 64) },
+            "phrase" => { report.confirmation = "APPLY 2 TABLES" },
+            "clients" => { report.clients = -1 },
+            "rows" => { report.changes[0].rows = -1 },
+            "owners" => { report.changes[0].user_rows = 5 },
+            "policy" => { report.changes[0].before = "hidden" },
+            "result" => { report.changes[0].after = "owner" },
+            "table" => { report.changes[0].table = "private" },
+            "field" => { report.changes[0].fields[0].name = "private" },
+            "duplicate" => { report.changes[1] = valid.changes[0].clone() },
+            "empty" => { report.changes = [] },
+            "wider" => { report.changes[0].wider = false },
+            "exposure" => { report.changes[0].fields[0].after = false },
+            _ => { report.changes[1].before = "closed" },
+        }
+        assert !valid_access_report(target, flags, file, report)
+    }
+    let reduced = valid.clone()
+    reduced.changes = [valid.changes[1].clone()]
+    reduced.confirmation = "APPLY 1 TABLE"
+    assert valid_access_report(target, flags, file, reduced)
+    let field = valid.clone()
+    field.changes[0].before = "public"
+    assert valid_access_report(target, flags, file, field)
+    field.changes[0].wider = false
+    field.confirmation = "APPLY 2 TABLES"
+    assert !valid_access_report(target, flags, file, field)
+}
+
+test "access deployment errors omit response bodies, echoed keys and invalid reports" {
+    provide { std.sys.MemFs, std.sys.Env.Test, http.Client.Stub(.{}) } {
+        let key = std.text.repeat("b", 64)
+        std.sys.Env.Test.set("VAMP_ACCESS_KEY", key)
+        std.sys.write_text("/rules.json", ACCESS_FIXTURE)?
+        let flags = cli.parse<AccessPushOptions>(["--origin", "https://cloud.test", "--project", "2", "--file", "/rules.json"])?
+        for status in [403u16, 409u16, 422u16, 307u16, 500u16] {
+            let headers = http.ClientHeaders.new()
+            headers.append("Location", "https://other.test/private")?
+            http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Any, status, headers, std.bytes.of_str("private $key")))
+            let reply = run_access_push(flags)
+            assert !reply.body.ok && !render(reply).contains("private") && !std.json.encode(reply.body).contains(key)
+            http.ClientStubCtrl.clear_routes()
+        }
+        assert http.ClientStubCtrl.request_count() == 5
+        let report = access_test_review()
+        report.name = key.clone()
+        http.ClientStubCtrl.on_json(.Post, "/deploy/access/2", 200, report)
+        let reply = run_access_push(flags)
+        assert !reply.body.ok && !std.json.encode(reply.body).contains(key) && reply.body.data.access_push is .None
+    }
+}

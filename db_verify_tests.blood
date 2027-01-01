@@ -1,0 +1,76 @@
+namespace vamp
+
+test "client verification rejects incomplete, mixed and noncanonical destinations" {
+    let args = dispatch(["db", "client", "verify", "--from-env", "--sdk", "javascript", "--check", "expected.d.ts", "--json"])
+    let .DbVerify(flags) = args.action else { fail std.NotFound {} }
+    assert args.json && flags.check == .Some("expected.d.ts") && flags.sdk == .Some("javascript")
+    provide { std.sys.Env.Test } {
+        assert client_target(flags) is .None
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "https://backend.test/api/v1/2")
+        std.sys.Env.Test.set("HEMOCORTEX_APP_ORIGIN", "https://notes.test")
+        std.sys.Env.Test.set("HEMOCORTEX_CLIENT_ID", "3")
+        let target = client_target(flags) ?? fail std.NotFound {}
+        assert target.project == 2 && target.client == 3 && target.origin == "https://backend.test"
+        flags.project = .Some(2)
+        assert client_target(flags) is .None
+        flags.project = .None
+        for bad in ["http://remote.test", "https://notes.test/", "https://notes.test\n", "https://notes.test/s/"] {
+            std.sys.Env.Test.set("HEMOCORTEX_APP_ORIGIN", bad)
+            assert client_target(flags) is .None
+        }
+    }
+}
+
+test "the notes fixture only accepts the companion's exact loopback sandbox registration" {
+    let ready = r#"{"event":"ready","mode":"sandbox","url":"http://127.0.0.1:9811/api/v1/2","client":1,"origin":"http://localhost:3000","approve_test_users":true}"#
+    let app = verified_sandbox_target(ready) ?? fail std.NotFound {}
+    assert app.origin == "http://127.0.0.1:9811" && app.project == 2 && app.client == 1
+    for bad in [ready.replace("true", "false"), ready.replace("localhost", "remote.test"), ready.replace("9811", "0"),
+                ready.replace("9811", "65536"), ready.replace("9811", "0811"), ready.replace("127.0.0.1", "remote.test"),
+                ready.replace("/v1/2", "/v1/3"), ready.replace("sandbox", "backend"), ready.replace("client\":1", "client\":3"),
+                ready.replace("true}", "true,\"key\":\"private\"}")] {
+        assert verified_sandbox_target(bad) is .None
+    }
+}
+
+test "Blood app rows preserve table names and escape keywords in JSON field names" {
+    let doc = hc_schema.parse(r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"post_id","kind":"number","columns":[{"name":"match","kind":"text"},{"name":"open","kind":"boolean"}]},{"name":"post__id","kind":"text","columns":[]}]}"#) ?? fail std.NotFound {}
+    let types = client_blood_rows(doc)
+    assert types.contains("namespace hemocortex_types") && types.contains("pub struct Row_post_id")
+    assert types.contains("pub struct Row_post__id") && !types.contains("Fields_post__id")
+    assert types.contains("pub body: i64") && types.contains("pub body: str")
+    assert types.contains("@std.Json(rename: \"match\") pub field_match: Option<str>")
+    assert types.contains("pub field_open: Option<bool>") && types.contains("pub fields: Option<Fields_post_id>")
+}
+
+test "app verification compares typed projections without returning source or settings" {
+    provide { std.sys.SystemFs } {
+        let root = std.sys.Fs.resolve(".")?
+        let temp = std.r#test.TempDir.new_in(root, "verify-app")?
+        defer temp.close_quiet()
+        let dir = temp.path().strip_prefix("$root/") ?? fail std.NotFound {}
+        let doc = hc_schema.parse(r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"field_notes","kind":"text","columns":[{"name":"done","kind":"boolean"}]}]}"#) ?? fail std.NotFound {}
+        let target = DbConnectTarget { origin: "https://backend.test", app_origin: "https://notes.test", project: 2, client: 7, types: .None }
+        for sdk in ["blood", "javascript", "nextjs", "rails"] {
+            let path = "$dir/$sdk"
+            let create = DbVerifyOptions { sdk: .Some(sdk.clone()), output: .Some(path.clone()) }
+            let check = DbVerifyOptions { sdk: .Some(sdk.clone()), check: .Some(path.clone()) }
+            let created = verified_client(target, doc, create)?
+            assert created.files == [path.clone()] && (std.sys.Fs.lstat(path)?.mode & 63) == 0
+            let generated = std.sys.Fs.read_text(path)?
+            assert generated.contains("field_notes")
+            if sdk == "blood" { assert hc_schema.parse(generated) is .Some }
+            else if sdk == "rails" { assert generated.contains("Hemocortex::Schema") }
+            else { assert generated.contains("export type Database") }
+            let valid = verified_client(target, doc, check)?
+            let result = valid.verification ?? fail std.NotFound {}
+            assert result.definitions == "matched" && result.tables == 1 && result.fields == 1
+            assert !std.json.encode(valid).contains("field_notes") && !std.json.encode(valid).contains("backend.test")
+            let modified = generated.replace("field_notes", "local_changes")
+            std.sys.write_text(path, modified)?
+            let .Err(drift) = try verified_client(target, doc, check) else { fail std.NotFound {} }
+            assert drift.code == "VAMP_TYPES_DRIFT" && !drift.message.contains("local_changes")
+            assert (try verified_client(target, doc, create)) is .Err && std.sys.Fs.read_text(path)? == modified
+        }
+    }
+}

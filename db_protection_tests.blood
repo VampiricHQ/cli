@@ -1,12 +1,12 @@
 namespace vamp
 
 test "protection commands are standalone and preserve approvals and paths as distinct arguments" {
-    for verb in ["plan", "apply", "tick", "status", "timeline", "replicate", "drill", "cancel", "cleanup"] {
+    for verb in ["plan", "apply", "tick", "status", "lag", "timeline", "replicate", "drill", "cancel", "cleanup"] {
         let help = immediate(["help", "db", "protection", verb.clone()])
         assert help.body.ok && help.body.data.commands.len() == 1
         let info = help.body.data.commands[0]
         assert info.path == "db protection $verb" && !info.requires_app
-        assert info.mutating == (verb != "plan" && verb != "status" && verb != "timeline")
+        assert info.mutating == (verb != "plan" && verb != "status" && verb != "timeline" && verb != "lag")
         let arguments = Vec.new<str>()
         if verb == "plan" || verb == "apply" {
             arguments.push("protection.json")
@@ -14,6 +14,7 @@ test "protection commands are standalone and preserve approvals and paths as dis
             arguments.push("trusted status.json")
         }
         arguments.push("private state")
+        if verb == "lag" { arguments.push("300") }
         if verb == "apply" { arguments.push("exact-approval") }
         if verb == "timeline" { arguments.push("1798783516681001163") }
         if verb == "replicate" { arguments.push("standby-2"); arguments.push("private receipts") }
@@ -54,6 +55,11 @@ test "protection selects only the required alias classes and no probes transmit 
         }
         let drill = protection_command("/operator", ["protection", "drill", "state", "60", "600"])
         assert drill.env == standard.env
+        let (probe_flag, capability, limit) = protection_probe("lag")
+        assert probe_flag == "--lag-version" && capability == "protection_lag=1" && limit == 4097
+        assert maintenance_invocation("/operator", ["protection", probe_flag]).env == .Some([])
+        let lag = protection_command("/operator", ["protection", "lag", "private state", "60"])
+        assert lag.env == .Some(["HC_BACKUP_RECEIPTS_RECOVERY=/private/receipts"])
         let cleanup = protection_command("/operator", ["protection", "cleanup", "state", "0123456789abcdef0123456789abcdef"])
         let cleaning = cleanup.env ?? fail std.NotFound {}
         assert cleaning.len() == 3 && cleaning.contains("HC_BACKUP_RECEIPTS_RECOVERY=/private/receipts")
@@ -258,6 +264,78 @@ test "protection timeline binds coverage, selected time, clock bounds and exact 
     assert protection_result(args, std.json.Value.parse(raw)?)
     args[3] = "1700000060000000000"
     assert !protection_result(args, std.json.Value.parse(raw)?)
+}
+
+test "protection lag accepts canonical whole seconds and binds the report to the requested goal" {
+    for bad in ["0", "-1", "01", "0.5", "+2", "31536001", "999999999999999999999", "fixture-private"] {
+        let denied = immediate(["db", "protection", "lag", "state", bad.clone(), "--json"])
+        assert denied.status is .Usage && !render(denied).contains("fixture-private")
+    }
+    assert immediate(["db", "protection", "lag", "state"]).status is .Usage
+    assert immediate(["db", "protection", "lag", "state", "1", "2"]).status is .Usage
+    for goal in ["1", "31536000"] {
+        assert dispatch(["db", "protection", "lag", "state", goal.clone()]).action is .DbProtection(_, _)
+    }
+    let sample = hc_schema.LagSample { protected_sequence: 7, protected_ns: 1_798_783_499_000_000_000,
+        latest_sequence: 9, latest_ns: 1_798_783_500_000_000_001, windows: 2, pending_sequences: 2,
+        first_pending_ns: .Some(1_798_783_500_000_000_000), lag_ns: 300_000_000_001 }
+    let report = hc_schema.ProtectionLag { version: 1, status: "missed", alert: true, reason: "none",
+        target: "primary", active: true, replica_pending: false, sampled_ns: 1_798_783_800_000_000_001,
+        goal_seconds: 300, observation: .Some(sample) }
+    let args = ["protection", "lag", "fixture-private", "300"]
+    let raw = std.json.encode(report)
+    let reply = protection_output("db protection lag", args, original_group_stdout(raw))
+    assert reply.body.ok && render(reply) == "$raw\n" && raw.contains("1798783800000000001")
+    reply.json = true
+    assert render(reply).contains("\"protection\":$raw") && !render(reply).contains("fixture-private")
+    assert !protection_result(["protection", "lag", "state", "299"], std.json.Value.parse(raw)?)
+    report.status = "within_goal"
+    report.goal_seconds = 301
+    report.target = "replica"
+    report.replica_pending = true
+    let queued = ["protection", "lag", "state", "301"]
+    assert protection_result(queued, std.json.Value.parse(std.json.encode(report))?)
+    report.replica_pending = false
+    report.active = false
+    assert protection_result(queued, std.json.Value.parse(std.json.encode(report))?)
+    report.active = true
+    report.alert = false
+    assert protection_result(queued, std.json.Value.parse(std.json.encode(report))?)
+    for bad in [raw.replace("missed", "within_goal"), raw.replace("\"alert\":true", "\"alert\":false"),
+        raw.replace("300000000001", "300000000000"), raw.replace("\"pending_sequences\":2", "\"pending_sequences\":3"),
+        raw.replace("\"windows\":2", "\"windows\":0"), raw.replace("\"replica_pending\":false", "\"replica_pending\":true"),
+        raw.replace("\"windows\":", "\"key\":\"fixture-private\",\"windows\":")] {
+        assert !protection_output("db protection lag", args, original_group_stdout(bad)).body.ok
+    }
+}
+
+test "protection lag returns unmeasured alerts successfully and rejects partial or private reports" {
+    let args = ["protection", "lag", "fixture-private", "300"]
+    let name = "db protection lag"
+    let raw = r#"{"version":1,"status":"unmeasured","alert":true,"reason":"no_copy","target":"replica","active":true,"replica_pending":false,"sampled_ns":100,"goal_seconds":300,"observation":null}"#
+    for reason in ["no_copy", "source_unavailable", "receipt_unavailable", "clock_regression"] {
+        let text = raw.replace("no_copy", reason)
+        let reply = protection_output(name, args, original_group_stdout(text))
+        assert reply.body.ok && render(reply) == "$text\n"
+    }
+    for bad in [raw.replace("no_copy", "none"), raw.replace("no_copy", "fixture-private"),
+        raw.replace("unmeasured", "missed"), raw.replace("\"alert\":true", "\"alert\":false"),
+        raw.replace("300", "301"), raw.replace("\"observation\":null", "\"path\":\"fixture-private\""),
+        raw.replace(",\"observation\":null", ""), raw.replace("\"version\":1", "\"version\":1,\"version\":1"),
+        raw.replace("\"version\":1,\"status\":\"unmeasured\"", "\"status\":\"unmeasured\",\"version\":1"),
+        " $raw", "$raw\n$raw", std.text.repeat("x", 4097)] {
+        let reply = protection_output(name, args, original_group_stdout(bad))
+        assert !reply.body.ok && !render(reply).contains("fixture-private")
+    }
+    let partial = original_group_stdout(raw)
+    partial.truncated = true
+    assert !protection_output(name, args, partial).body.ok
+    for code in [1u8, 2] {
+        let failed = original_group_stdout("fixture-private")
+        failed.status = .Code(code)
+        let reply = protection_output(name, args, failed)
+        assert exit_code(reply.status) == code && !render(reply).contains("fixture-private") && !render(reply).contains("key")
+    }
 }
 
 test "protection drill bounds whole seconds and verifies both requested goals and the public report" {

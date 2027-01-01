@@ -1,0 +1,88 @@
+namespace vamp
+
+priv fn planned_grants(app: Project, name: str) -> str needs { std.sys.Fs } fails { Diagnostic } {
+    let item = find_extension(name) ?? fail plan_problem("package.blood", "missing $name")
+    let work = plan_add(app, item)?
+    for edit in work.plan.edits {
+        if edit.change.path == "workspace.blood" {
+            return edit.after.clone() ?? fail plan_problem("workspace.blood", "unexpected removal")
+        }
+    }
+    ""
+}
+
+test "offline extension plans grant exactly the approved indirect packages" {
+    provide { std.sys.MemFs } {
+        let app = previous_app(false)?
+        let before = std.sys.Fs.read_text("/garden/workspace.blood")?
+        let cases = [("content", "image"), ("media", "image,s3"), ("redis", "throttle"),
+                     ("retrieval", "llm,mcp"), ("signin", "auth,oidc"), ("webhooks", "resend,stripe")]
+        for item in cases {
+            let name = item.0
+            let after = planned_grants(app, name)?
+            let grants = extension_grants(name)
+            let targets = item.1.split(",")
+            assert grants.len() == targets.len()
+            for i in 0..targets.len() {
+                let target = targets[i]
+                let dep = find_extension(target) ?? fail std.NotFound {}
+                let grant = grants[i]
+                assert grant.contains("via: [\"vamp_$name\", \"vamp_$target\"]")
+                assert grant.contains("allow_ffi: true") == dep.ffi
+                if dep.caps.is_empty() { assert !grant.contains("caps:") }
+                else { assert grant.contains("caps: [.${std.text.join(dep.caps.split(","), ", .")}]") }
+                assert after.count(grant) == 1
+            }
+            assert after.count("Grant {") == before.count("Grant {") + targets.len()
+            std.sys.write_text("/garden/workspace.blood", after)?
+            assert planned_grants(app, name)?.is_empty()
+            std.sys.write_text("/garden/workspace.blood", before)?
+        }
+        for name in ["audit", "billing", "cart", "notifications", "recurrence"] {
+            assert planned_grants(app, name)?.is_empty()
+        }
+    }
+}
+
+test "content and media share one Image grant until a direct install takes over" {
+    for pair in [("content", "media"), ("media", "content")] {
+        provide { std.sys.MemFs } {
+            let app = previous_app(false)?
+            let first = pair.0
+            let second = pair.1
+            let before = std.sys.Fs.read_text("/garden/workspace.blood")?
+            let manifest = std.sys.Fs.read_text("/garden/package.blood")?
+            let initial = planned_grants(app, first)?
+            std.sys.write_text("/garden/workspace.blood", initial)?
+            std.sys.write_text("/garden/package.blood", "$manifest\nDep { name: \"vamp_$first\", caps: [] }\n")?
+            let update = planned_grants(app, second)?
+            let both = if update.is_empty() { initial } else { update }
+            assert both.count("\"vamp_image\"") == 1 && both.contains(extension_grants(first)[0])
+            assert both.count("\"vamp_s3\"") == 1
+            std.sys.write_text("/garden/workspace.blood", both)?
+            let promoted = planned_grants(app, "image")?
+            assert !promoted.contains("\"vamp_image\"") && promoted.contains(extension_grants("media")[1])
+            assert promoted.replace("        ${extension_grants("media")[1]},\n", "") == before
+        }
+    }
+}
+
+test "already direct dependencies keep their authority and conflicting grants fail closed" {
+    provide { std.sys.MemFs } {
+        let app = previous_app(false)?
+        let manifest = std.sys.Fs.read_text("/garden/package.blood")?
+        std.sys.write_text("/garden/package.blood", "$manifest\nDep { name: \"vamp_image\", caps: [.Fs, .Process] }\n")?
+        assert planned_grants(app, "content")?.is_empty()
+        let media = planned_grants(app, "media")?
+        assert !media.contains("\"vamp_image\"") && media.contains(extension_grants("media")[1])
+        let signin = planned_grants(app, "signin")?
+        let auth = extension_grants("signin")[0]
+        for bad in [signin.replace("allow_ffi: true", "allow_ffi: false"), signin.replace(auth, "$auth,\n        $auth"),
+                    signin.replace("\"vamp_signin\"", "\"private_signin\"")] {
+            std.sys.write_text("/garden/workspace.blood", bad)?
+            assert (try planned_grants(app, "signin")) is .Err(_)
+            assert (try planned_grants(app, "auth")) is .Err(_)
+            assert std.sys.Fs.read_text("/garden/workspace.blood")? == bad
+        }
+    }
+}

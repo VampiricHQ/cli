@@ -1,0 +1,125 @@
+namespace vamp
+
+priv const EXTENSION_DESCRIPTOR: str = "vamp.extension.json"
+priv const EXTENSION_CONSUMER: str = "example/consumer_tests.blood"
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct CommunityDescriptor {
+    schema: u64
+    name: str
+    version: str
+    blood: str
+    web: str
+    summary: str
+    grants: Vec<str>
+    native: Vec<str>
+    setup: str
+}
+
+priv struct CommunitySource {
+    details: ExtensionDetails
+    files: Vec<Proposal>
+}
+
+priv fn community_paths() -> Vec<str> {
+    ["package.blood", "extension.blood", EXTENSION_DESCRIPTOR, "LICENSE"]
+}
+
+priv fn community_manifest(name: str, version: str) -> str {
+    "Package {\n    name: \"vamp_$name\"\n    version: \"$version\"\n    caps: []\n}\n"
+}
+
+priv fn community_descriptor(text: str) -> ExtensionDetails fails { Diagnostic } {
+    let invalid = extension_invalid("Use a valid v1 community descriptor with matching Blood and Web pins, no grants, native libraries or setup")
+    let record = std.json.decode<CommunityDescriptor>(text) ?? fail invalid
+    if record.schema != 1 || !community_name(record.name) || !vamp_distribution.valid_version(record.version) ||
+        record.blood != VAMP_BLOOD || record.web != vamp_web.version() || !record.grants.is_empty() ||
+        !record.native.is_empty() || !record.setup.is_empty() || record.summary.trim().is_empty() ||
+        record.summary.len() > 280 { fail invalid }
+    for i in 0..record.summary.len() {
+        if record.summary.byte(i) < 32 || record.summary.byte(i) == 127 { fail invalid }
+    }
+    .{ name: record.name.clone(), version: record.version.clone(), summary: record.summary.clone(),
+        pin: "v${record.version}", web: record.web.clone() }
+}
+
+priv fn community_source(files: Vec<Proposal>) -> CommunitySource fails { Diagnostic } {
+    let details = community_descriptor(upgrade_file(files, EXTENSION_DESCRIPTOR)?)?
+    let name = details.name
+    let module = upgrade_file(files, "extension.blood")?
+    if upgrade_file(files, "package.blood")? != community_manifest(name, details.version) ||
+        !module.starts_with("namespace vamp_$name\n") || !module.contains("pub fn label() -> str") ||
+        upgrade_file(files, "LICENSE")?.trim().is_empty() {
+        fail extension_invalid("Match the generated package name and version, export label() from extension.blood and include LICENSE")
+    }
+    CommunitySource { details, files: files.clone() }
+}
+
+// A helper module outside extension.blood might pass the author's tests
+// but disappear when the four public files are vendored in a Web app.
+priv fn community_library_file(path: str) -> bool {
+    !path.ends_with(".blood") || path.ends_with("_tests.blood") || path.starts_with("example/") ||
+        path == "workspace.blood" || path == "package.blood" || path == "extension.blood"
+}
+
+priv fn check_community_tree(root: str, prefix: str = "", depth: u64 = 0)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let invalid = extension_invalid("Keep the public library in extension.blood and the example in example/")
+    if depth > 24 { fail invalid }
+    for entry in std.sys.Fs.list("$root/$prefix")? {
+        if entry.name.starts_with(".") { continue }
+        let path = "$prefix${entry.name}"
+        if entry.kind == .Dir {
+            if path != "example" { check_community_tree(root, "$path/", depth + 1)? }
+        } else if entry.kind != .File || !community_library_file(path) { fail invalid }
+    }
+}
+
+priv fn read_community_extension(root: str) -> CommunitySource
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let files = Vec.new<Proposal>()
+    let invalid = extension_invalid("Keep the descriptor, package, extension and license as regular UTF-8 files")
+    check_community_tree(root)?
+    for path in community_paths() {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", 1_048_576) ?? fail invalid
+        files.push(.{ path: path.clone(), content: bytes.to_str() ?? fail invalid })
+    }
+    community_source(files)?
+}
+
+// Inspect the immutable Git objects. No checkout filters, submodules,
+// package scripts or executable setup cross the community boundary.
+priv fn fetch_community_extension(url: str, tag: str) -> CommunitySource
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let invalid = extension_invalid("Choose a compatible community extension at a lightweight vX.Y.Z tag")
+    if !extension_origin(url) || !release_tag(tag) { fail invalid }
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let root = std.sys.Fs.resolve(temp.path())?
+    let _ = consumer_git(root, ["init", "--bare", "--quiet", "--template="])?
+    let args: Vec<str> = ["fetch", "--quiet", "--no-tags", "--depth=1", "--no-recurse-submodules",
+        "--", url.clone(), "refs/tags/$tag:refs/tags/$tag"]
+    if std.path.is_abs(url) { let _ = consumer_git(root, args)? }
+    else if publish_git(root, args)?.status != 0 { fail invalid }
+    let commit = publish_local_ref(root, tag)?
+    if !package_oid(commit) || candidate_git(root, ["cat-file", "-t", commit.clone()])?.trim() != "commit" { fail invalid }
+    let raw = candidate_git(root, ["ls-tree", "--full-tree", "-rlz", commit.clone()])?
+    let entries = candidate_blobs(raw)?
+    if entries.any({ file => !community_library_file(file.path) }) { fail invalid }
+    let files = Vec.new<Proposal>()
+    for path in community_paths() {
+        for entry in entries {
+            if entry.path != path { continue }
+            if entry.bytes > 1_048_576 { fail invalid }
+            let content = candidate_git(root, ["cat-file", "blob", entry.id.clone()])?
+            if content.len() != entry.bytes || content.contains("�") || content.contains("\0") { fail invalid }
+            files.push(.{ path: path.clone(), content })
+        }
+    }
+    let source = community_source(files)?
+    if source.details.pin != tag { fail invalid }
+    source.details.commit = commit
+    source.details.source_sha256 = upgrade_digest(url)
+    source
+}

@@ -1,0 +1,172 @@
+namespace vamp_test
+
+priv fn cloud_migration_result(cli: str, root: str, origin: str, reader: str, deploy: str, approval: str = "")
+    -> std.json.Value needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.args = ["db", "schema", "migrate", "--from-env", "--json"]
+    if !approval.is_empty() { cmd.args.push("--apply"); cmd.args.push(approval.clone()) }
+    cmd.env = .Some(["HEMOCORTEX_URL=$origin/api/v1/2", "VAMP_SCHEMA_READ_KEY=$reader", "VAMP_SCHEMA_KEY=$deploy"])
+    cmd.timeout_ns = 30_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("migrate with separate grants", result.status, .Code(0))
+    assert result.stderr.is_empty() && !result.stdout.contains(reader) && !result.stdout.contains(deploy)
+    let response = std.json.decode<CliResponse>(result.stdout)?
+    response.data.get("migration_review")?
+}
+
+// Share the fresh local Cloud account created for the client exercise.
+priv fn verify_cloud_migration(cli: str, root: str, origin: str, cookie: str)
+    needs { std.sys.Fs, std.sys.Process, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, http.InvalidHeader, http.ClientError, std.json.Bad, std.NotFound } {
+    let req = http.ClientRequest.get("$origin/projects/2/settings").with_header("Cookie", cookie)?
+    let page = http.Client.execute(req)?
+    assert page.status == 200
+    let proof = token(page.text()?)?
+    let grants: Vec<str> = []
+    for role in ["schema_read", "schema"] {
+        let reply = cloud_test_form(origin, "/projects/2/agents", cookie, proof, "&name=Test&role=$role", 200)?
+        let key = reply.text()?.split_once("<code class=\"vc-key\">")?.after.split_once("</code>")?.before
+        assert key.len() == 64
+        grants.push(key.clone())
+    }
+    let source = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"books","kind":"text","columns":[]}]}"#
+    std.sys.write_text("$root/hemocortex.json", source)?
+    let before = verified_app_command(cli, root, origin, [])?
+    for key in grants { let _ = schema_request(root, cli, origin, key, "2", "migrate", [], 1, true)? }
+    let review = cloud_migration_result(cli, root, origin, grants[0], grants[1])?
+    let approval = review.get("approval")?.as_str() ?? fail std.NotFound {}
+    assert review.get("state")? == .Str("review") && review.get("additions")?.len() == 1
+    let done = cloud_migration_result(cli, root, origin, grants[0], grants[1], approval)?
+    assert done.get("state")? == .Str("applied") && done.get("after_sha256")? != done.get("before_sha256")?
+    let fresh = cloud_migration_result(cli, root, origin, grants[0], grants[1])?
+    assert fresh.get("state")? == .Str("current")
+    // Access remains unchanged. A new closed table has no public fields.
+    let after = verified_app_command(cli, root, origin, [])?
+    assert before.get("schema_sha256")? == after.get("schema_sha256")?
+}
+
+@timeout(ms: 180_000)
+test "schema migration generates additive definitions, invalidates drift and records verified application" {
+    provide { tls.Disabled, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_SCHEMA_STUDIO to a development Studio build") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cli = stage_studio(root, binary ?? fail std.NotFound {})?
+        std.sys.write_text("$root/package.blood", "Package {}")?
+        let child = studio_launch(cli, root, .None, true)?
+        defer child.abort()
+        let (origin, launch) = schema_notice(mut child)?
+        let key = schema_grant(origin, launch)?
+        let path = "$root/hemocortex.json"
+        let initial = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"books","kind":"text","columns":[]}]}"#
+        let final = initial.replace("[]", r#"[{"name":"complete","kind":"boolean"}]"#)
+        std.sys.write_text(path, final)?
+        let review = schema_request(root, cli, origin, key, "2", "migrate", ["--output", "initial.json"], 0, true)?
+        let planned = review.data.get("migration_review")?
+        let digest = planned.get("approval")?.as_str() ?? fail std.NotFound {}
+        assert digest.len() == 64 && planned.get("state")? == .Str("review") && planned.get("additions")?.len() == 2
+        assert std.sys.Fs.read_text("$root/initial.json")? == final
+        assert (std.sys.Fs.lstat("$root/initial.json")?.mode & 63) == 0
+        let _ = schema_request(root, cli, origin, key, "1", "migrate", [], 1)?
+        let _ = schema_request(root, cli, origin, key, "2", "migrate", ["--output", "initial.json"], 1)?
+        std.sys.write_text(path, initial)?
+        let stale = schema_request(root, cli, origin, key, "2", "migrate", ["--apply", digest.clone()], 1)?
+        assert stale.errors[0].get("code")? == .Str("VAMP_SCHEMA_MIGRATION_STALE")
+        let other = schema_call(root, cli, origin, key, "2", "", 0)?
+        let _ = schema_call(root, cli, origin, key, "2", other.approval, 0)?
+        std.sys.write_text(path, final)?
+        let denied = schema_request(root, cli, origin, key, "2", "migrate", ["--apply", digest.clone()], 1)?
+        assert denied.errors[0].get("code")? == .Str("VAMP_SCHEMA_MIGRATION_STALE")
+        let revised = schema_request(root, cli, origin, key, "2", "migrate", [], 0)?
+        let new_plan = revised.data.get("migration_review")?
+        assert new_plan.get("additions")?.len() == 1
+        let approval = new_plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        let _ = schema_request(root, cli, origin, key, "2", "migrate", ["--apply", approval.clone(), "--receipt", "initial.json"], 1)?
+        let applied = schema_request(root, cli, origin, key, "2", "migrate", ["--apply", approval.clone(), "--receipt", "receipt.json"], 0, true)?
+        let report = applied.data.get("migration_review")?
+        assert report.get("state")? == .Str("applied") && report.get("before_sha256")? != report.get("after_sha256")?
+        let receipt = std.sys.Fs.read_text("$root/receipt.json")?
+        assert receipt.trim() == std.json.encode(report) && !receipt.contains(key) && !receipt.contains(approval)
+        assert (std.sys.Fs.lstat("$root/receipt.json")?.mode & 63) == 0
+        let replay = schema_request(root, cli, origin, key, "2", "migrate", [], 0)?
+        assert replay.data.get("migration_review")?.get("state")? == .Str("current")
+        let _ = schema_request(root, cli, origin, key, "2", "pull", ["--check", "hemocortex.json"], 0)?
+        stop(mut child)?
+    }
+}
+
+@timeout(ms: 240_000)
+test "a closed Studio backup restores the original notes and schema separately from a migrated database" {
+    provide { tls.Disabled, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
+        let maintain = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        if binary is .None || maintain is .None { std.r#test.skip("Set VAMP_TEST_SCHEMA_STUDIO and VAMP_TEST_HC_MAINTAIN") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = stage_studio(root, binary ?? fail std.NotFound {})?
+        std.sys.write_text("$root/package.blood", "Package {}")?
+        let original = studio_launch(cli, root, .None, true)?
+        defer original.abort()
+        let (origin, launch) = schema_notice(mut original)?
+        let owner = studio_owner_cookie(origin, launch)?
+        verify_private_notes(cli, root, origin, owner, true)?
+        let key = schema_grant(origin, launch)?
+        let _ = schema_request(root, cli, origin, key, "2", "pull", ["--output", "before.json"], 0)?
+        stop(mut original)?
+
+        let helper = maintain ?? fail std.NotFound {}
+        std.sys.Fs.create_dir_mode("$root/state", 448)?
+        std.sys.Fs.create_dir_mode("$root/store", 448)?
+        std.sys.Fs.write("$root/test-key.bin", std.sys.Random.bytes(32)?)?
+        let policy = r#"{"version":1,"destination":"offsite","keyRef":"backup-key","dailyUTC":"02:00","retainDaily":2,"drill":"weekly"}"#
+        std.sys.write_text("$root/daily.json", policy)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper", "HC_BACKUP_DEST_OFFSITE=$root/store", "HC_BACKUP_KEY_BACKUP_KEY=$root/test-key.bin"])
+        cmd.timeout_ns = 30_000_000_000
+        let plan = backup_call(cmd, ["plan", "daily.json", "tmp/backend.hcx", "state"])?
+        let consent = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        let _ = backup_call(cmd, ["apply", "daily.json", "tmp/backend.hcx", "state", consent])?
+        let saved = backup_call(cmd, ["run", "state"])?
+        let id = saved.get("id")?.as_str() ?? fail std.NotFound {}
+        assert backup_call(cmd, ["drill", "state", id.clone()])?.get("status")? == .Str("drilled")
+
+        let current = studio_launch(cli, root, .None, true)?
+        defer current.abort()
+        let (live, signin) = schema_notice(mut current)?
+        let deploy = schema_grant(live, signin)?
+        let change = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"books","kind":"text","columns":[]}]}"#
+        std.sys.write_text("$root/hemocortex.json", change)?
+        let review = schema_request(root, cli, live, deploy, "2", "migrate", [], 0)?
+        let approval = review.data.get("migration_review")?.get("approval")?.as_str() ?? fail std.NotFound {}
+        let _ = schema_request(root, cli, live, deploy, "2", "migrate", ["--apply", approval], 0)?
+        let _ = schema_request(root, cli, live, deploy, "2", "pull", ["--check", "before.json"], 1)?
+        stop(mut current)?
+
+        let migrated = std.sys.Fs.read("$root/tmp/backend.hcx")?
+        let restored = backup_call(cmd, ["restore", "state", id, "restored"])?
+        assert restored.get("status")? == .Str("restored")
+        let copy = studio_launch(cli, root, .Some("restored/database.hcx"), true)?
+        defer copy.abort()
+        let (recovered, login) = schema_notice(mut copy)?
+        let reader = schema_grant(recovered, login)?
+        let _ = schema_request(root, cli, recovered, reader, "2", "pull", ["--check", "before.json"], 0)?
+        let browser = studio_owner_cookie(recovered, login)?
+        let req = http.ClientRequest.get("$recovered/backends/2/clients").with_header("Cookie", browser)?
+        let page = http.Client.execute(req)?
+        let mira = approved_app_user(recovered, browser, token(page.text()?)?, "mira@field.test")?
+        let rows = app_fixture_response(recovered, "tables/notes", 200, mira)?
+        assert rows.len() == 1 && rows.at(0)?.get("body")? == .Str("Private")
+        let _ = app_fixture_response(recovered, "auth/logout", 204, mira, "{}")?
+        stop(mut copy)?
+        assert std.sys.Fs.read("$root/tmp/backend.hcx")? == migrated
+    }
+}

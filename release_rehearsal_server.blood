@@ -1,0 +1,89 @@
+namespace vamp
+
+// Start only the relocated copy. Neither build tools nor the caller's
+// credentials, profile or app settings enter this subprocess.
+priv fn rehearsal_process(root: str, binary: str, args: Vec<str>, names: [str]) -> std.sys.Command {
+    let cmd = std.sys.command("$root/$binary")
+    cmd.cwd = root.clone()
+    cmd.args = args.clone()
+    let env: Vec<str> = ["PATH=/absent", "HOME=/absent"]
+    for name in names { env.push("$name=vamp-rehearsal-placeholder") }
+    cmd.env = .Some(env)
+    cmd.timeout_ns = 60_000_000_000
+    cmd
+}
+
+priv fn rehearsal_schema_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_RELEASE_MIGRATION", message: "The moved application could not apply its migrations in order.",
+        hint: .Some("Inspect the migration registry and try db migrate on a disposable database.") }
+}
+
+priv fn rehearsal_registry(cmd: std.sys.Command, registered: i64) -> Vec<vamp_web.MigrationInfo>
+    needs { ToolRunner } fails { Diagnostic } {
+    let invalid = rehearsal_schema_error()
+    let output = ToolRunner.run(cmd)?
+    let report = std.json.decode<vamp_web.DatabaseReport>(output.stdout) ?? fail invalid
+    if output.status != 0 || !report.exists || !report.error.is_empty() { fail invalid }
+    let last = 0i64
+    for entry in report.migrations {
+        if entry.id <= last || entry.state != "applied" || !safe_token(entry.name) { fail invalid }
+        last = entry.id
+    }
+    if last != registered { fail invalid }
+    report.migrations
+}
+
+priv fn rehearsal_migrate(root: str, db: str, release: Release, settings: [str]) -> Vec<vamp_web.MigrationInfo>
+    needs { ToolRunner } fails { Diagnostic } {
+    let binary = "bin/${release.app}"
+    let migrate = rehearsal_process(root, binary, ["db", "migrate", "--database", db.clone()], settings)
+    if ToolRunner.run(migrate)?.status != 0 { fail rehearsal_schema_error() }
+    let status = rehearsal_process(root, binary, ["db", "status", "--database", db.clone()], settings)
+    rehearsal_registry(status, release.schema)?
+}
+
+priv fn rehearsal_ready_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_RELEASE_READY", message: "The moved release failed the loopback readiness check.",
+        hint: .Some("Check the app's startup requirements. Rehearsals use a temporary database and placeholder credentials.") }
+}
+
+priv fn rehearsal_probe(cmd: std.sys.Command, path: str, expected: Option<ReleaseFile> = .None)
+    needs { std.sys.Process, http.Client } fails { Diagnostic } {
+    let invalid = rehearsal_ready_error()
+    let child = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true) ?? fail invalid
+    defer child.abort()
+    let origin = lighthouse_endpoint(mut child) ?? fail invalid
+    // Never follow a redirect or forward headers from the invoking process.
+    let request = http.ClientRequest.get("$origin$path").with_max_response_bytes(16_777_216)
+        .with_timeout(.{ total_ms: 5_000, connect_ms: 2_000, headers_ms: 3_000, idle_ms: 2_000 })
+    let response = http.Client.execute(request) ?? fail invalid
+    if response.status != 200 { fail invalid }
+    if expected is .Some(file) {
+        let page = response.text() ?? fail invalid
+        if page.len() != file.bytes || std.enc.hex_32(std.crypto.sha256(page)) != file.sha256 { fail invalid }
+    }
+    let stop = Diagnostic { code: "VAMP_RELEASE_SHUTDOWN", message: "The moved server did not complete a graceful shutdown." }
+    if (child.try_wait() ?? fail stop) is .Some { fail stop }
+    if (drain(mut child, .Term, 5_000) ?? fail stop) != .Code(0) { fail stop }
+}
+
+priv fn rehearse_native(target: str, temp: str, release: Release, mut report: ReleaseRehearsal)
+    needs { std.sys.Process, ToolRunner, http.Client } fails { Diagnostic } {
+    let database = "$temp/probe.${report.database}"
+    report.migrations = rehearsal_migrate(target, database, release, report.settings)?
+    let cmd = rehearsal_process(target, "bin/${release.app}", ["server", "--port", "0", "--database", database.clone()], report.settings)
+    rehearsal_probe(cmd, "/ready")?
+    report.probe = "/ready"
+    report.shutdown = true
+}
+
+priv fn rehearse_mixed(target: str, database: str, mut report: ReleaseRehearsal)
+    needs { std.sys.Fs, std.sys.Process, http.Client } fails { Diagnostic, std.sys.IoError } {
+    let pair = vamp_web.read_mixed_bundle(target)?
+    if pair.delivery != report.plan.delivery { fail release_error("Mixed delivery changed during rehearsal.") }
+    let index = digest_file(target, "public/index.html")?
+    let cmd = rehearsal_process(target, "bin/server", ["serve", target.clone(), database.clone(), "${pair.at}"], [])
+    rehearsal_probe(cmd, "/", .Some(index))?
+    report.probe = "/"
+    report.shutdown = true
+}

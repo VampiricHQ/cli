@@ -64,7 +64,7 @@ priv fn seo_tag(source: str, mut i: u64) -> Option<SeoElement> {
         match key {
             "alt" | "aria-current" | "aria-hidden" | "aria-label" | "aria-labelledby" | "aria-level" | "content" |
             "for" | "hidden" | "href" | "id" | "lang" | "name" | "rel" | "role" | "title" |
-            "type" | "value" | "src" | "poster" | "data-bw-src" => if !tag.attrs.contains(key) { tag.attrs.insert(move key, move value) },
+            "type" | "value" | "src" | "poster" | "data-bw-src" | "http-equiv" | "property" => if !tag.attrs.contains(key) { tag.attrs.insert(move key, move value) },
             _ => {},
         }
     }

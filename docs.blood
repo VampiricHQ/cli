@@ -11,6 +11,8 @@ priv struct DocTopic {
 
 @derive(cli.Command)
 priv struct DocOptions {
+    guide: Option<str> = .None
+    api: Option<str> = .None
     search: Option<str>
     @cli.Command(positional: true)
     words: Vec<str>
@@ -18,10 +20,10 @@ priv struct DocOptions {
 
 priv fn docs_command() -> Command {
     Command { handler: .Docs, info: CommandInfo {
-        path: "docs", usage: "vamp docs TOPIC | --search TERM",
-        description: "Look up a local command, generator or recipe.",
-        arguments: ["[TOPIC ...]", "[--search TERM]"],
-        examples: ["vamp docs scaffold", "vamp docs --search test --json"],
+        path: "docs", usage: "vamp docs TOPIC | --search TERM | (--guide TOPIC | --api PACKAGE) [--search TERM]",
+        description: "Look up a local command, recipe, pinned Blood guide or installed public API offline.",
+        arguments: ["[TOPIC ...]", "[--search TERM]", "[--guide TOPIC]", "[--api PACKAGE]"],
+        examples: ["vamp docs scaffold", "vamp docs --search test --json", "vamp docs --guide testing", "vamp docs --api html --search text"],
     } }
 }
 
@@ -31,6 +33,19 @@ priv struct Recipe {
     summary: str
     example: str
     related: Vec<str> = []
+}
+
+priv fn extension_recipe(item: Extension) -> Recipe {
+    let local = if bundled_setup(item.name) is .Some(script) {
+        "After installation, press Enter to run setup.blood. ${script.summary} Retry with vamp add ${item.name} --setup."
+    } else { "No local setup prompt." }
+    let grants = extension_grants(item.name)
+    if !grants.is_empty() {
+        local.push("\n  vamp add reviews workspace grants. For a manual install, add these entries to workspace.blood grants first. Omit paths covered by direct dependencies or existing grants.")
+        for grant in grants { local.push("\n  $grant") }
+    }
+    Recipe { name: item.name.clone(), command: "add", summary: "${item.purpose}\n  $local\n  ${extension_install(item)}",
+        example: "vamp add ${item.name} --dry-run", related: ["vamp check", "vamp test", "vamp docs extensions"] }
 }
 
 priv fn recipes() -> Vec<Recipe> {
@@ -47,9 +62,6 @@ priv fn recipes() -> Vec<Recipe> {
             summary: "Mount a read-only HTML page and typed API. Edit prefix in app/engines/reports/routes.blood to move both. Check for host collisions with vamp check.",
             example: "vamp generate engine Reports --dry-run --json",
             related: ["vamp context --route 'GET /reports'", "vamp test app/engines/reports/engine_tests.blood"] },
-        Recipe { name: "upgrade", command: "update",
-            summary: "Run vamp web update to update just the project runtime, or vamp web update --dry-run to preview it. On Linux x64, vamp update downloads the latest GitHub release with curl, verifies it and saves the previous launcher. In a generated app it also refreshes the runtime and applies template 1 to 2 changes after frozen checks, tests and a release build. Back up the app first. Use --cli-only to skip the app, --offline for the installed runtime or --local WEB for a checkout.",
-            example: "vamp update --dry-run --json", related: ["vamp update", "vamp web update", "vamp doctor", "vamp db status"] },
         Recipe { name: "compatibility", command: "doctor", summary: compatibility_summary(), example: "vamp doctor --json" },
         Recipe { name: "templates", command: "generate view",
             summary: "Set lib/templates/vamp/reader.index.json to {\"version\":1,\"heading\":\"All {{plural}}\"}. Use app, record, singular or plural inside double braces. Preview reader_template before applying. Restore the recorded template to replay a receipt.",
@@ -105,11 +117,8 @@ priv fn recipes() -> Vec<Recipe> {
     let names: Vec<str> = []
     for item in extension_catalog() {
         names.push(item.name.clone())
-        let local = if bundled_setup(item.name) is .Some(script) {
-            "After installation, press Enter to run setup.blood. ${script.summary} Retry with vamp add ${item.name} --setup."
-        } else { "No local setup prompt." }
-        result.push(Recipe { name: item.name.clone(), command: "add", summary: "${item.purpose}\n  $local\n  ${extension_install(item)}",
-            example: "vamp add ${item.name} --dry-run", related: ["vamp check", "vamp test", "vamp docs extensions"] })
+        // The docs command already owns this topic. Include its starter on that page.
+        if item.name != "docs" { result.push(extension_recipe(item)) }
     }
     let list = std.text.join(names, ", ")
     result.push(Recipe { name: "extensions", command: "add",
@@ -128,12 +137,23 @@ priv fn doc_index(commands: Vec<CommandInfo>, extra: Vec<Recipe>) -> Vec<DocTopi
         names.push(path.clone())
         let example = command.examples.get(0) ?? "vamp help $path"
         let page = DocTopic { name: path.clone(), version: version.clone(), summary: command.description.clone(), example }
+        if path == "upgrade" {
+            page.summary = "Review Web, Server, template 1 to 2 changes, extensions and Studio. Add --rewrite PASS for an app source migration. Repeat with --apply DIGEST to run frozen CI and rehearse a release before changing files. Keep the previous release and a separate data backup. Use vamp update --cli-only for the global launcher or vamp web update --dry-run for a runtime preview."
+            page.related = ["vamp rewrite --list", "vamp release rehearse", "vamp doctor", "vamp db status"]
+        }
+        if path == "docs" && find_extension("docs") is .Some(item) {
+            let guide = extension_recipe(item)
+            page.summary.push("\n  ${guide.summary}")
+            page.related = [guide.example.clone(), "vamp docs extensions", "vamp help docs"]
+        }
         if path == "server" || path == "dev" {
             page.summary = "${command.description} Use HTTP by default. For HTTPS, pass --tls-cert PATH and --tls-key PATH together. The app must handle TLS and declare // vamp:server tls in config/boot.blood. Relative paths start at the app root. Keep PEM files out of source control."
         }
         if path == "db studio" {
             page.summary = "Hemocortex Studio opens the example's development database or storage/databases/development.hcx. Use --backend to manage tables, permissions and the data API in a separate database at tmp/backend.hcx. Choose a dedicated target with --database FILE.hcx or --database hc://127.0.0.1:PORT. Use --mcp separately for database tools. Keep the session link, launch key and both ports private. Press Ctrl+C to stop Studio."
-            page.related = ["vamp help db studio", "vamp docs hemocortex", "vamp docs db prepare"]
+            page.summary.push("\n\nIn development builds, run vamp db studio --sandbox --app-origin http://localhost:3000 to start a disposable backend with project 2 and client 1. Supply the exact loopback app origin. Use the sample notes and posts tables or pair --schema PATH and --access PATH with complete exports from the same backend. Paths start in the current directory. Omit --database and --mcp. Only in this sandbox, --approve-test-users automatically approves ordinary sign-ins for .test email addresses on this registration. Recovery still requires manual approval.")
+            page.summary.push("\n\nWith --sandbox --json, no browser opens. Read the public ready event on stderr for the API URL, client ID, app origin and test approval setting. The CLI writes its final JSON report to stdout when Studio exits.")
+            page.related = ["vamp help db studio", "vamp docs db connect", "vamp docs hemocortex", "vamp docs db prepare"]
         }
         if path == "generate channel" {
             page.summary = "Generate authentication first. Review app/channels/posts.blood before granting owner access. The native fixture requires experimental mode. Reconnect by fetching the current reader again. No public socket or browser binding."

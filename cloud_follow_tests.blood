@@ -1,0 +1,147 @@
+namespace vamp
+
+priv fn observed_release(id: u64, state: str, previous: u64) -> CloudRelease {
+    CloudRelease { id, operation: "verify", edition: 2, attempts: 1, previous, state: state.clone() }
+}
+
+priv fn observed_project() -> CloudReport {
+    CloudReport { actor: 11, project: 3, role: "owner", name: "Garden", state: "configured", selected: 4, pending: 7,
+        history: [observed_release(7, "running", 4), observed_release(4, "verified", 0)] }
+}
+
+test "waiting is bound to an exact check and log windows are bounded" {
+    let status = dispatch(["cloud", "status", "--wait", "--timeout", "7", "--release", "4", "--json"])
+    assert status.json && status.action is .Cloud(s) && s.follow && s.target == 4 && s.timeout == 7
+    let logs = dispatch(["cloud", "logs", "--limit", "2", "--tail", "--timeout", "60", "--package", "weather"])
+    assert logs.action is .Cloud(l) && l.follow && l.limit == 2 && l.timeout == 60 && l.package == "weather"
+    let invalid: Vec<Vec<str>> = [
+        ["status", "--wait"], ["status", "--limit", "1"], ["status", "--tail", "--release", "4"],
+        ["logs", "--timeout", "1"], ["logs", "--wait"], ["logs", "--tail", "--tail"],
+        ["logs", "--limit", "1", "--limit", "2"], ["logs", "--limit", "13"], ["logs", "--limit", "0"],
+        ["logs", "--tail", "--timeout", "3601"], ["logs", "--tail", "--timeout", "01"],
+        ["status", "--wait", "--release", "4", "--timeout", "0"], ["link", "--project", "3", "--tail"],
+        ["status", "--release", "9223372036854775808"], ["link", "--project", "9223372036854775808"],
+        ["rollback", "--rehearse", "--release", "9223372036854775808"], ["logs", "--limit", "private-fixture"],
+    ]
+    for args in invalid {
+        let words: Vec<str> = ["cloud"]
+        for arg in args { words.push(arg.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !std.json.encode(reply.body).contains("private-fixture")
+    }
+}
+
+test "a follow refuses replacement sessions or changed member links" {
+    let poll = CloudPoll {}
+    let session = CloudSession { actor: 11, token: "example", origin: CLI_ORIGIN.clone() }
+    let link = CloudLink { origin: session.origin.clone(), actor: 11, project: 3, app: "garden", lock_sha256: "pin" }
+    bind_cloud_poll(mut poll, session, link)?
+    bind_cloud_poll(mut poll, session, link)?
+    assert poll.session_sha256 != session.token
+    link.project = 4
+    assert (try bind_cloud_poll(mut poll, session, link)) is .Err(Diagnostic { code: "VAMP_CLOUD_STALE", .. })
+    link.project = 3
+    session.token = "replacement"
+    assert (try bind_cloud_poll(mut poll, session, link)) is .Err(Diagnostic { code: "VAMP_CLOUD_STALE", .. })
+}
+
+test "Cloud reports reject contradictory selections before filtering the history" {
+    let request = CloudRequest { name: "cloud status", target: 4 }
+    let project = observed_project()
+    validate_cloud_history(project, request)?
+    for bad in ["other", "verified", "failed", "cancelled", "superseded"] {
+        let changed = project.clone()
+        changed.history[0].state = bad.clone()
+        assert (try validate_cloud_history(changed, request)) is .Err
+    }
+    for pending in ["queued", "running", "parked"] {
+        project.history[0].state = pending.clone()
+        validate_cloud_history(project, request)?
+    }
+    project.history[0].operation = "recheck"
+    validate_cloud_history(project, request)?
+    project.history[0].previous = 0
+    assert (try validate_cloud_history(project, request)) is .Err
+    project.history[0].previous = 4
+    project.history[1].id = 7
+    assert (try validate_cloud_history(project, request)) is .Err
+    project.history = []
+    project.pending = 0
+    for i in 0..12 { project.history.push(observed_release(20-i, "failed", 4)) }
+    validate_cloud_history(project, request)?
+    project.selected = 10
+    assert (try validate_cloud_history(project, request)) is .Err
+    project.selected = 4
+    project.history.truncate(11)
+    assert (try validate_cloud_history(project, request)) is .Err
+}
+
+test "a newly queued receipt matches the requested edition and a replay may have finished" {
+    let request = CloudRequest { name: "deploy", operation: "verify", target: 2 }
+    let project = observed_project()
+    project.state = "queued"
+    project.history[0].state = "queued"
+    validate_cloud_history(project, request)?
+    project.history[0].edition = 1
+    assert (try validate_cloud_history(project, request)) is .Err
+    project.history[0].edition = 2
+    project.history[0].state = "verified"
+    project.pending = 0
+    project.selected = 7
+    assert (try validate_cloud_history(project, request)) is .Err
+    project.state = "replayed"
+    validate_cloud_history(project, request)?
+    project.history[0].operation = "rollback"
+    assert (try validate_cloud_history(project, request)) is .Err
+}
+
+test "reconnecting to an editor with conflicting checks cannot complete an earlier wait" {
+    let before = observed_project().history
+    let current = before.clone()
+    current[0].state = "verified"
+    current[0].attempts += 1
+    assert same_cloud_checks(before, current)
+    current[0].edition = 1
+    assert !same_cloud_checks(before, current)
+    current[0].edition = 2
+    current[0].attempts = 0
+    assert !same_cloud_checks(before, current)
+    current[0].attempts = 1
+    current[1].operation = "rollback"
+    assert !same_cloud_checks(before, current)
+}
+
+test "logout requires a valid response and a temporary outage never replays a write" {
+    provide { http.Client.Stub(.{}) } {
+        let token = std.text.repeat("a", 64)
+        http.ClientStubCtrl.on_post("/cli/v1/logout", 200, "unexpected")
+        http.ClientStubCtrl.on_post("/cli/v1/apps/3/releases", 503, "private")
+        assert (try cloud_call(CLI_ORIGIN, token, .Post, "logout")) is .Err(Diagnostic { code: "VAMP_CLOUD_RESPONSE", .. })
+        assert (try cloud_call(CLI_ORIGIN, token, .Post, "apps/3/releases", "{}")) is .Err(Diagnostic { code: "VAMP_CLOUD_SERVICE", .. })
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "a log tail deduplicates state changes and preserves the last selected release on failure" {
+    let request = CloudRequest { name: "cloud logs", target: 7, follow: true }
+    let follow = CloudFollow {}
+    let project = observed_project()
+    let changes = cloud_changes(mut follow, [], project.history, 2)
+    assert changes.contains("#7") && changes.contains("#4") && follow.changes[0].id == 4
+    let previous = project.history.clone()
+    assert cloud_changes(mut follow, previous, project.history, 2).is_empty()
+    project.history[0].state = "failed"
+    project.pending = 0
+    let delta = cloud_changes(mut follow, previous, project.history, 2)
+    assert delta.contains("failed") && !delta.contains("#4") && follow.changes.len() == 2
+    assert follow.changes[0].state == "running" && follow.changes[1].state == "failed"
+    cloud_select_release(mut project, 7)?
+    let reply = success(request.name, Data { cloud: .Some(project.clone()) })
+    for state in ["failed", "cancelled", "superseded", "parked", "timeout"] {
+        let result = cloud_follow_result(request, reply, follow, state)
+        assert !result.body.ok && result.body.data.cloud == .Some(project.clone())
+        assert result.body.data.cloud_follow is .Some(info) && info.outcome == state
+        if state == "timeout" { assert result.body.errors[0].code == "VAMP_CLOUD_TIMEOUT" }
+        else { assert result.body.errors[0].code == "VAMP_CLOUD_CHECK" }
+    }
+}

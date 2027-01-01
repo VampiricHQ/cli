@@ -1,0 +1,54 @@
+namespace vamp
+
+test "publication requires an explicit remote and committed consumer and binds approval to the exact destination" {
+    let call = dispatch(["pkg", "publish", "--remote", "origin", "--consumer", "example/demo_tests.blood", "--json"])
+    let .PkgPublish(options) = call.action else { fail std.NotFound {} }
+    assert call.json && options.remote == "origin" && options.apply is .None
+    let invalid: Vec<Vec<str>> = [[], ["--remote", "origin"], ["--consumer", "test.blood"],
+        ["--remote", "../origin", "--consumer", "test.blood"], ["--remote", "origin", "--consumer", "../test.blood"],
+        ["--remote", "origin", "--consumer", "test.blood", "--apply", "yes"]]
+    for args in invalid { assert parse_pkg_publish(args) is .Print(reply) && reply.status is .Usage }
+    let report = PackageRehearsal { name: "orchid", version: "1.0.0", blood: "0.0.30", commit: CONSUMER_REV.clone(),
+        files: ["package.blood"], license: "LICENSE", base: "v0.9.0", base_commit: "", api: .{ symbols: [] },
+        checked_packages: ["orchid"], consumer_passed: .Some(1) }
+    let destination = "https://example.invalid/repository.git"
+    let release = publication_review("/repo", destination, options, report)?
+    assert release.tag == "v1.0.0" && release.approval.len() == 64 && !std.json.encode(release).contains(destination)
+    let apply = options.clone()
+    apply.apply = .Some(release.approval.clone())
+    assert publication_review("/repo", destination, apply, report)? == release
+    assert (try publication_review("/repo", "/tmp/repository", apply, report)) is .Err
+    apply.caps = .Some("Fs")
+    assert (try publication_review("/repo", destination, apply, report)) is .Err
+    apply.caps = .None
+    report.commit = std.text.repeat("1", 40)
+    assert (try publication_review("/repo", destination, apply, report)) is .Err
+}
+
+test "publication selects stable increasing versions and one credential-free destination" {
+    assert publish_version("0.0.1", "") && publish_version("1.10.0", "v1.9.0")
+    assert !publish_version("0.0.1", "v0.0.1") && !publish_version("0.0.1", "v1.0.0")
+    assert !publish_version("1.0.1-rc", "v1.0.0") && !publish_version("1.0", "")
+    for url in ["https://example.invalid/lib.git", "git@example.invalid:owner/lib.git", "/tmp/fixture.git"] {
+        assert publish_target(url)
+    }
+    for url in ["", "--force", "ext::other", "https://token@example.invalid/lib", "/one\n/two", "https://example.invalid/?key=1"] {
+        assert !publish_target(url)
+    }
+}
+
+test "offline consumers require explicit grants along the reachable dependency path" {
+    assert consumer_mirror("https://github.com/anomalyco/blood.git") ==
+        "git/a948e0a4bcb56f2d5d34c30dcbf9486f04fd9b066d1fc6bfe72ab50f6a1551a6.git"
+    let spec = ConsumerSpec { name: "orchid", commit: CONSUMER_REV.clone(), pin: "0.0.30", test_source: "namespace demo\n" }
+    let dep = PkgReview { name: "schedule", version: "0.1.0", test_only: false, caps: ["Clock"], allow_ffi: false,
+        source: .{ kind: "git", commit: CONSUMER_REV.clone() } }
+    spec.graph.pins.push(ConsumerPin { via: ["orchid", "http", "schedule"], package: dep,
+        origin: .{ url: "https://example.invalid/lib", hash: "hash" }, mirror: "/cache" })
+    assert (try consumer_manifest("/tmp", spec)) is .Err
+    spec.caps = ["Clock", "Net"]
+    spec.tag = "v0.2.0"
+    let text = consumer_manifest("/tmp", spec)?
+    assert text.contains("tag: \"v0.2.0\"") && !text.contains("rev:")
+    assert text.contains("Grant { via: [\"orchid\",\"http\",\"schedule\"], caps: [.Clock] }")
+}

@@ -1,0 +1,60 @@
+namespace vamp
+
+test "rehearsal accepts only release tags and repository-relative consumer inputs" {
+    let plan = dispatch(["pkg", "rehearse", "--base", "v1.2.3", "--consumer", "example/demo_tests.blood",
+        "--caps", "Clock,Fs", "--docs", "--json"])
+    let .PkgRehearse(opts) = plan.action else { fail std.NotFound {} }
+    assert plan.json && opts.docs && opts.base == .Some("v1.2.3") && opts.caps == .Some("Clock,Fs")
+    assert opts.consumer == .Some("example/demo_tests.blood")
+    assert immediate(["help", "pkg", "rehearse"]).body.ok
+    let bad: Vec<Vec<str>> = [["--base", "main"], ["--base", "v1.0"], ["--base", "v0.1.0^{}"],
+        ["--consumer", "/tmp/outside.blood"], ["--consumer", "../outside.blood"], ["--consumer", "foo.md"],
+        ["--caps", "Fs"], ["--consumer", "a.blood", "--caps", "x,y]"], ["--publish"], ["library"]]
+    for args in bad { assert parse_pkg_rehearse(args) is .Print(reply) && reply.status is .Usage }
+}
+
+test "rehearsal reads regular binary and text blobs and refuses unsafe or truncated trees" {
+    let id = "0123456789abcdef0123456789abcdef01234567"
+    let row = "100644 blob $id     101\tlib.blood\0"
+    let entries = candidate_blobs("${row}100755 blob $id 0\texample/data.bin\0")?
+    assert entries.len() == 2 && entries[0].bytes == 101 && entries[1].path == "example/data.bin"
+    for path in [".git/config", "/absolute", "../lib.blood", "a/../b", "-option", "tab\tname", "a\nb"] {
+        assert (try candidate_blobs(row.replace("lib.blood", path))) is .Err
+    }
+    for raw in [row.replace("100644", "120000"), row.replace("100644 blob", "160000 commit"),
+        row.replace(id, "head"), row.replace("\0", ""), row.replace("101\t", "x\t")] {
+        assert (try candidate_blobs(raw)) is .Err
+    }
+    let large = try candidate_blobs(row.replace("101\t", "4194305\t"))
+    assert large is .Err(issue) && issue.code == "VAMP_OUTPUT_LIMIT"
+}
+
+test "a license must be committed, nonempty and at the library root" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/LICENSE", "\n  \n")?
+        std.sys.write_text("/repo/COPYING.md", "MIT\n")?
+        let bad = try package_license("/repo", ["LICENSE", "example/LICENSE"])
+        assert bad is .Err(issue) && issue.code == "VAMP_PKG_LICENSE"
+        assert package_license("/repo", ["LICENSE", "COPYING.md"])? == "COPYING.md"
+    }
+}
+
+test "a library cannot depend on its examples or a local Git checkout" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/example")?
+        std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\".\", \"example\"], toolchain: \"0.0.30\" }")?
+        std.sys.write_text("/repo/example/package.blood", "Package { name: \"demo\", deps: [Dep { name: \"orchid\" }] }")?
+        let files: Vec<str> = ["package.blood", "example/package.blood"]
+        std.sys.write_text("/repo/package.blood", "Package { name: \"orchid\" }")?
+        assert package_portability("/repo", files, "orchid")? == ["orchid", "demo"]
+        let extra: Option<Vec<str>> = try package_portability("/repo", ["missing/package.blood"], "orchid")
+        assert extra is .None
+        for source in [".Workspace", ".Path { path: \"../demo\" }", ".Git { url: \"file:///tmp/demo\" }",
+            ".Git { url: \"../demo\" }", ".Git { url: \"/home/user/demo\" }"] {
+            std.sys.write_text("/repo/package.blood", "Package { name: \"orchid\", deps: [Dep { name: \"demo\", source: $source }] }")?
+            let bad: Option<Vec<str>> = try package_portability("/repo", files, "orchid")
+            assert bad is .None
+        }
+    }
+}

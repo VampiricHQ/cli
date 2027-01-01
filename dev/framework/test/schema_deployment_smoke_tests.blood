@@ -96,16 +96,24 @@ priv fn studio_owner_cookie(origin: str, launch: str) -> str needs { http.Client
 priv fn schema_grant(origin: str, launch: str) -> str needs { http.Client, std.r#test.Asserts }
     fails { http.ClientError, http.InvalidHeader, std.NotFound } {
     let cookie = studio_owner_cookie(origin, launch)?
+    let key = local_deployment_key(origin, cookie, "")?
+    assert key != launch
+    key
+}
+
+priv fn local_deployment_key(origin: str, cookie: str, purpose: str) -> str needs { http.Client, std.r#test.Asserts }
+    fails { http.ClientError, http.InvalidHeader, std.NotFound } {
     let settings = http.ClientRequest.get("$origin/local/schema").with_header("Cookie", cookie)?
     let page = http.Client.execute(settings)?
     std.r#test.assert_eq("local schema settings", page.status, 200)
     let session = token(page.text()?)?
-    let grant = http.ClientRequest.post("$origin/local/schema").with_text_body("token=$session")
+    let extra = if purpose.is_empty() { "" } else { "&purpose=$purpose" }
+    let grant = http.ClientRequest.post("$origin/local/schema").with_text_body("token=$session$extra")
         .with_header("Cookie", cookie)?.with_header("Origin", origin)?.with_header("Content-Type", "application/x-www-form-urlencoded")?
     let issued = http.Client.execute(grant)?
-    std.r#test.assert_eq("schema grant", issued.status, 200)
+    std.r#test.assert_eq("local deployment grant", issued.status, 200)
     let key = issued.text()?.split_once("readonly autocomplete=\"off\" value=\"")?.after.split_once("\"")?.before.clone()
-    assert key.len() == 64 && key != launch
+    assert key.len() == 64
     key
 }
 
@@ -188,6 +196,99 @@ test "separate CLI processes review and apply changes to a disposable standalone
     }
 }
 
+// Run inside ordinary app directories without a Blood manifest or a package manager.
+priv fn connect_app_setup(cli: str, root: str, origin: str)
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.Malformed, std.NotFound } {
+    let endpoint = "$origin/api/v1/2"
+    let browser = "http://localhost:3000"
+    let settings = "HEMOCORTEX_URL=$endpoint\nHEMOCORTEX_CLIENT_ID=1\nHEMOCORTEX_APP_ORIGIN=$browser\n"
+    let invalid: Vec<Vec<str>> = [["--dry-run"], ["--setup", "unknown"], ["--setup", "nextjs", "--types", "ruby"],
+        ["--setup", "javascript", "--output", "app.txt"], ["--setup", "rails", "--check", "types.rb"]]
+    for flags in invalid {
+        let args: Vec<str> = ["db", "connect", "--from-env", "--json"]
+        for flag in flags { args.push(flag.clone()) }
+        let _ = machine_call(cli, root, args, 2)?
+    }
+    for kind in ["nextjs", "javascript", "rails"] {
+        let app = "$root/$kind"
+        std.sys.Fs.create_dir(app)?
+        let env = if kind == "nextjs" { ".env.local" } else { ".env.hemocortex" }
+        let schema = if kind == "rails" { "app/models/hemocortex_schema.rb" } else if kind == "nextjs" {
+            "src/lib/hemocortex-schema.d.ts"
+        } else { "hemocortex-schema.d.ts" }
+        let routes = "Rails.application.routes.draw do\nend\n"
+        if kind == "rails" {
+            std.sys.Fs.create_dir("$app/config")?
+            std.sys.write_text("$app/config/routes.rb", routes)?
+        } else {
+            std.sys.write_text("$app/package.json", "{}")?
+            if kind == "nextjs" {
+                std.sys.Fs.make_dir_all("$app/src/app")?
+                std.sys.write_text("$app/tsconfig.json", "{}")?
+            }
+        }
+        let args: Vec<str> = ["db", "connect", "--setup", kind.clone(), "--origin", origin.clone(),
+            "--project", "2", "--client", "1", "--app-origin", browser.clone(), "--json"]
+        let dry = args.clone()
+        dry.push("--dry-run")
+        let preview = machine_call(cli, app, dry, 0)?
+        let plan = std.json.encode(preview.data.get("changes")?)
+        assert !std.json.encode(preview.data).contains("HEMOCORTEX_URL") && !std.json.encode(preview.data).contains("notebook")
+        assert plan.contains(schema) && plan.contains(env)
+        assert !std.sys.Fs.exists("$app/$schema")? && !std.sys.Fs.exists("$app/$env")?
+        if kind == "nextjs" { assert !std.sys.Fs.exists("$app/src/app/api")? }
+        if kind == "rails" { assert !std.sys.Fs.exists("$app/app")? }
+        let created = machine_call(cli, app, args, 0)?
+        let receipt = created.data.get("connection")?
+        assert receipt.get("project")?.as_u64() == .Some(2) && receipt.get("client")?.as_u64() == .Some(1)
+        assert receipt.get("origin")? == .Str(browser.clone())
+        assert std.sys.Fs.read_text("$app/$env")? == settings
+        assert std.sys.Fs.read_text("$app/$schema")?.contains("notebook")
+        if kind == "rails" {
+            assert std.sys.Fs.read_text("$app/config/routes.rb")? == routes
+            assert std.sys.Fs.read_text("$app/config/routes/hemocortex.rb")?.contains("api/session")
+            assert std.sys.Fs.read_text("$app/app/controllers/hemocortex_sessions_controller.rb")?.contains("handle_hemocortex_session")
+            assert std.json.encode(created.data).contains("draw :hemocortex")
+        } else {
+            let client = if kind == "nextjs" { "src/lib/hemocortex.ts" } else { "hemocortex.mjs" }
+            let source = std.sys.Fs.read_text("$app/$client")?
+            assert source.contains("hemocortex()") && source.contains("createBackend")
+            if kind == "nextjs" { assert std.sys.Fs.read_text("$app/src/app/api/session/route.ts")?.contains("POST") }
+        }
+        let saved = std.sys.Fs.lstat("$app/$schema")?
+        let _ = machine_call(cli, app, args, 0)?
+        assert std.sys.Fs.lstat("$app/$schema")?.modified.ns == saved.modified.ns
+    }
+
+    let existing = "$root/existing"
+    std.sys.Fs.make_dir_all("$existing/app")?
+    std.sys.write_text("$existing/package.json", "{}")?
+    std.sys.write_text("$existing/.env.local", "KEEP=fixture-payload\n")?
+    let cmd = std.sys.command(cli)
+    cmd.cwd = existing.clone()
+    cmd.args = ["db", "connect", "--setup", "nextjs", "--from-env", "--json"]
+    cmd.env = .Some(["HEMOCORTEX_URL=$endpoint", "HEMOCORTEX_CLIENT_ID=1", "HEMOCORTEX_APP_ORIGIN=$browser"])
+    cmd.timeout_ns = 20_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    assert result.status == .Code(0) && result.stderr.is_empty() && std.json.decode<CliResponse>(result.stdout)?.ok
+    assert std.sys.Fs.read_text("$existing/.env.local")? == "KEEP=fixture-payload\n"
+    assert std.sys.Fs.read_text("$existing/app/api/session/route.js")?.contains("POST")
+    assert std.sys.Fs.read_text("$existing/lib/hemocortex.js")?.contains("createBackend")
+    assert std.sys.Fs.read_text("$existing/lib/hemocortex-schema.d.ts")?.contains("notebook")
+
+    let blocked = "$root/blocked"
+    std.sys.Fs.create_dir(blocked)?
+    std.sys.write_text("$blocked/package.json", "{}")?
+    for port in ["3001", "3000"] {
+        if port == "3000" { std.sys.write_text("$blocked/hemocortex-schema.d.ts", "fixture-payload")? }
+        let _ = machine_call(cli, blocked, ["db", "connect", "--setup", "javascript", "--origin", origin.clone(),
+            "--project", "2", "--client", "1", "--app-origin", "http://localhost:$port", "--json"], 1)?
+        assert !std.sys.Fs.exists("$blocked/.env.hemocortex")? && !std.sys.Fs.exists("$blocked/hemocortex.mjs")?
+        if port == "3001" { assert !std.sys.Fs.exists("$blocked/hemocortex-schema.d.ts")? }
+        else { assert std.sys.Fs.read_text("$blocked/hemocortex-schema.d.ts")? == "fixture-payload" }
+    }
+}
+
 @timeout(ms: 120_000)
 test "db connect verifies explicit and environment registrations without Studio credentials" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
@@ -218,6 +319,7 @@ test "db connect verifies explicit and environment registrations without Studio 
             .with_header("Origin", origin)?.with_header("Cookie", cookie)?
             .with_header("Content-Type", "application/x-www-form-urlencoded")?
         assert http.Client.execute(table)?.status == 303
+        connect_app_setup(cli, root, origin)?
         let settings: Vec<str> = ["db", "connect", "--origin", origin.clone(), "--project", "2", "--client", "1",
             "--app-origin", "http://localhost:3000", "--output", ".env.local", "--json"]
         let created = machine_call(cli, root, settings, 0)?

@@ -1,0 +1,128 @@
+namespace release_docs
+
+priv fn fixture(path: str, options: str = "", placeholder: bool = false) -> Entry {
+    Entry { path: path.clone(), usage: "vamp $path $options",
+        description: if placeholder { "Coming soon · preview" } else { "available" },
+        arguments: [], examples: ["vamp $path"] }
+}
+
+priv fn check_page(html: str) -> Report {
+    let before = Catalog { version: "1.0.0", commands: [
+        fixture("db studio", "[--database PATH]"), fixture("build", "[--release]"),
+        fixture("cloud"), fixture("cloud login", "", true), fixture("deploy", "--dry-run"),
+    ] }
+    let after = Catalog { version: "1.1.0", commands: [
+        fixture("db studio", "[--database PATH|--sandbox]"), fixture("build", "[--release]"),
+        fixture("cloud"), fixture("cloud login", "--origin URL"), fixture("cloud promote", "", true),
+        fixture("deploy", "--dry-run"), fixture("check"), fixture("db access pull", "--from-env"),
+    ] }
+    let report = Report { released: before.version.clone(), candidate: after.version.clone(),
+        released_commands: before.commands.len(), candidate_commands: after.commands.len() }
+    let site = Coverage { site: "guide" }
+    scan_page(before, after, mut report, mut site, "guide.html", html)
+    report.sites.push(site)
+    report
+}
+
+test "mixed shell and inline references distinguish released, marked and unmarked commands" {
+    let report = check_page(r#"<code>vamp build</code> and <code>vamp db studio --database app.hcx</code>
+<pre><code data-lang="shell">vamp build --release --json
+cd project &amp;&amp; vamp check</code></pre>
+<h2>Unreleased commands</h2>
+<pre><code>vamp db studio \
+  --sandbox
+vamp db access pull --from-env</code></pre>
+<h2>Guide</h2>
+<code>vamp check</code>"#)
+    let site = report.sites[0]
+    assert site.examples == 7 && site.development == 2 && site.released == 3
+    assert site.exact_examples == 3
+    assert report.errors.len() == 2 && report.errors[0].line == 3 && report.errors[1].line == 9
+    assert report.errors[0].code == "missing_development_label"
+    assert report.requires_development.len() == 2 && report.requires_development[0].line == 5
+    assert report.requires_development[0].command == "db studio"
+    assert report.requires_development[0].option == "--sandbox"
+}
+
+test "a grouped shell command has no trailing parenthesis in its registry path" {
+    let report = check_page("<pre><code>verify &amp;&amp; (cd cli &amp;&amp; ./bin/vamp build)</code></pre>")
+    assert report.errors.is_empty() && report.sites[0].released == 1 && report.sites[0].exact_examples == 1
+}
+
+test "an unavailable command, misspelled subcommand or deleted flag fails even inside a preview" {
+    let report = check_page(r#"<h2>Development preview</h2>
+<code>vamp db vanished</code>
+<code>vamp cloud unknown</code>
+<code>vamp db studio --data private-payload</code>
+<code>vamp cloud promote</code>
+<code>vamp help absent</code>"#)
+    assert report.errors.len() == 5 && report.requires_development.is_empty()
+    assert report.errors[0].code == "unknown_command" && report.errors[1].code == "unknown_command"
+    assert report.errors[2].code == "unknown_option" && report.errors[2].option == "--data"
+    assert report.errors[3].code == "placeholder" && report.errors[4].code == "unknown_command"
+    assert !std.json.encode(report).contains("private-payload")
+}
+
+test "hosted examples cannot borrow support from local editor checks or an offline plan" {
+    let report = check_page(r#"<p>Older releases return VAMP_COMING_SOON for <code>vamp deploy</code>.</p>
+<p>Use matching development builds.</p>
+<pre><code>vamp cloud login --origin http://127.0.0.1:8182
+vamp cloud login --origin https://example.invalid
+vamp deploy
+vamp deploy --dry-run</code></pre>"#)
+    assert report.sites[0].released == 1 && report.sites[0].development == 1
+    assert report.errors.len() == 2 && report.errors[0].code == "hosted_unavailable"
+    assert report.errors[1].code == "hosted_unavailable"
+    assert hosted("cloud whoami", "cloud whoami", true)
+    assert !hosted("cloud canvas", "cloud canvas --assets dist", true)
+    assert !hosted("cloud whoami", "cloud whoami", false)
+    for command in ["login", "logout", "whoami", "logs", "rollback"] {
+        assert hosted(command, command, true)
+        assert hosted(command, command, false) == hosted("cloud $command", "cloud $command", false)
+    }
+    assert hosted("login", "login --origin https://example.invalid", false)
+    assert !hosted("login", "login --origin http://127.0.0.1:4181", true)
+    assert !hosted("rollback", "rollback --rehearse --release 7", true)
+}
+
+test "real site inputs are mandatory and a missing or empty guide cannot pass" {
+    provide { std.sys.MemFs } {
+        let guide = Guide { site: "vampiric.dev", folder: "pages", required: "cli.html", suffix: ".html" }
+        let report = check_page("")
+        let data = Catalog { commands: [fixture("build")] }
+        std.sys.Fs.make_dir_all("/docs/pages")?
+        assert (try inspect_site(data, data, mut report, "/docs", guide)) is .Err
+        std.sys.write_text("/docs/pages/cli.html", "vamp build")?
+        assert (try inspect_site(data, data, mut report, "/docs", guide)) is .Err
+        std.sys.write_text("/docs/pages/cli.html", "<code>vamp build</code>")?
+        inspect_site(data, data, mut report, "/docs", guide)?
+        assert report.sites[1].commands == ["build"]
+    }
+}
+
+test "a real extracted CLI accepts three valid guides and catches a removed command without running the example" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let exe = std.sys.which(std.sys.Env.var("VAMP_CLI") ?? "vamp", .BinaryOnly) ?? fail std.NotFound {}
+        let args = [exe.clone(), exe, root.clone(), root.clone(), root.clone()]
+        for dir in ["site/pages", "site/app/pages", "app/pages"] {
+            std.sys.Fs.make_dir_all("$root/$dir")?
+        }
+        let reference = "$root/site/pages/cli.html"
+        std.sys.write_text(reference, "<code>./bin/vamp --json build --release</code>")?
+        std.sys.write_text("$root/site/app/pages/docs.blood", "<pre><code>vamp db studio --database demo.hcx</code></pre>")?
+        std.sys.write_text("$root/app/pages/landing_page.blood", "<code>vamp db studio --backend</code>")?
+        let passing = audit(args)?
+        assert passing.ok && passing.sites.len() == 3 && passing.requires_development.is_empty()
+        assert passing.sites[0].source_sha256.len() == 64
+        std.sys.write_text(reference, "<code>vamp db missing-fixture private-payload</code>")?
+        let failure = audit(args)?
+        assert failure.sites[0].source_sha256 != passing.sites[0].source_sha256
+        assert failure.sites[1].source_sha256 == passing.sites[1].source_sha256
+        assert !failure.ok && failure.errors.len() == 1 && failure.errors[0].code == "unknown_command"
+        assert !std.json.encode(failure).contains("private-payload")
+        assert !std.sys.Fs.exists("$root/demo.hcx")?
+    }
+}

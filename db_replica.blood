@@ -1,5 +1,33 @@
 namespace vamp
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ReplicaHead {
+    status: str
+    destination: str
+    known_generation: str
+    generation: str
+    known_publication: u64
+    publication: u64
+    sampled_ns: i64
+    age_ns: i64
+    recorded_lag: str
+    timeline: ProtectionTimeline
+}
+
+// The independent pin may itself be the newest registered publication.
+// Without the writer we can establish the age of the replica only.
+priv fn replica_head_result(destination: str, pin: str, raw: str) -> bool {
+    let report = std.json.decode<ReplicaHead>(raw) ?? return false
+    if report.status != "verified" || report.destination != destination || !history_alias(destination) ||
+        report.known_generation != pin || !protection_digest(pin) || !protection_digest(report.generation) ||
+        report.known_publication == 0 || report.known_publication > report.publication ||
+        (report.generation == pin) != (report.publication == report.known_publication) ||
+        report.recorded_lag != "unmeasured" || !timeline_result("latest", report.timeline) { return false }
+    let through = report.timeline.through_ns
+    report.sampled_ns >= through && report.age_ns == report.sampled_ns - through && std.json.encode(report) == raw
+}
+
 // The operator owns the managed directories and verifies complete recovery
 // sets. The CLI accepts only bounded summaries with no paths or key material.
 @derive(std.Json)

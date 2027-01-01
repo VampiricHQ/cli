@@ -1,0 +1,48 @@
+namespace vamp
+
+priv const CONSUMER_REV: str = "0123456789abcdef0123456789abcdef01234567"
+
+test "the standalone consumer uses the example namespace and only explicit grants" {
+    let spec = ConsumerSpec { name: "orchid", commit: CONSUMER_REV.clone(), pin: "0.0.30",
+        test_source: "// Standalone example\n\nnamespace field_notes\n", caps: ["Clock", "Fs"] }
+    let text = consumer_manifest("/private", spec)?
+    assert text.contains("name: \"field_notes\"") && text.contains("toolchain: \"0.0.30\"")
+    assert text.contains("file:///private/library.git") && text.contains("rev: \"$CONSUMER_REV\"")
+    assert text.count("caps: [.Clock, .Fs]") == 2 && !text.contains("allow_ffi")
+    for name in ["", "orchid", "std", "3rd", "field.notes", "try-here", "bad\""] {
+        assert (try consumer_name("namespace $name\n", "orchid")) is .Err
+    }
+    assert (try consumer_name("namespace orchard", "orchard.api")) is .Err
+    spec.commit = "main"
+    assert (try consumer_manifest("/tmp", spec)) is .Err
+    spec.commit = CONSUMER_REV.clone()
+    let bad: Vec<Vec<str>> = [["Unknown"], ["Fs", "Fs"], ["Fs], allow_ffi: true"]]
+    for grants in bad {
+        spec.caps = grants.clone()
+        assert (try consumer_manifest("/tmp", spec)) is .Err
+    }
+}
+
+test "the consumer rejects a moved revision and excess permissions before executing code" {
+    let dep = PkgReview { name: "orchid", version: "0.1.0", test_only: false, caps: ["Fs"], allow_ffi: false,
+        source: .{ kind: "git", commit: CONSUMER_REV.clone() } }
+    verify_consumer_dep(dep, CONSUMER_REV, ["Fs"])?
+    assert (try verify_consumer_dep(dep, "moved", ["Fs"])) is .Err
+    assert (try verify_consumer_dep(dep, CONSUMER_REV, [])) is .Err
+    dep.allow_ffi = true
+    assert (try verify_consumer_dep(dep, CONSUMER_REV, ["Fs"])) is .Err
+    dep.allow_ffi = false
+    dep.deps = ["unreviewed"]
+    assert (try verify_consumer_dep(dep, CONSUMER_REV, ["Fs"])) is .Err
+}
+
+test "a passing consumer needs positive matching counts and no omitted work" {
+    let output = r#"{"ok":true,"executed":2,"passed":2,"failed":0,"skipped":0,"refused":0}"#
+    assert consumer_count(.{ status: 0, stdout: output.clone() })? == 2
+    assert (try consumer_count(.{ status: 1, stdout: output.clone() })) is .Err
+    for raw in [output.replace("2", "0"), output.replace("\"passed\":2", "\"passed\":1"),
+        output.replace("\"skipped\":0", "\"skipped\":1"), output.replace("\"refused\":0", "\"refused\":1"), "private value"] {
+        let .Err(issue) = try consumer_count(.{ status: 0, stdout: raw.clone() }) else { fail std.NotFound {} }
+        assert issue.code == "VAMP_PKG_CONSUMER" && !issue.message.contains("private value")
+    }
+}

@@ -5,26 +5,30 @@ priv struct BackendSchemaOptions {
     @cli.Command(default: "hemocortex.json")
     file: str
     lang: Option<str>
+    access: Option<str> = .None
 }
 
 priv fn backend_schema_commands() -> Vec<Command> {
     let entries: Vec<Command> = []
     entries.push(schema_push_command())
     entries.push(schema_pull_command())
+    entries.push(access_push_command())
+    entries.push(access_pull_command())
     entries.push(db_connect_command())
+    entries.push(db_query_command())
     entries.push(schema_diff_command())
     for (verb, description) in [
-        ("check", "Validate a Hemocortex schema before reviewing additions in Studio or Cloud."),
-        ("types", "Print TypeScript definitions or a Ruby schema for hemocortex-rails, including hidden columns."),
+        ("check", "Validate a Hemocortex schema. With --access, check the matching access export and report app-visible counts."),
+        ("types", "Print TypeScript or Ruby definitions. Use --access to omit closed tables and hidden fields. By default all definitions are included."),
     ] {
         let path = "db schema $verb"
-        let usage = "vamp $path [--file PATH]"
-        let arguments: Vec<str> = ["[--file PATH]"]
-        let examples: Vec<str> = ["vamp $path --file hemocortex.json"]
+        let usage = "vamp $path [--file PATH] [--access PATH]"
+        let arguments: Vec<str> = ["[--file PATH]", "[--access PATH]"]
+        let examples: Vec<str> = ["vamp $path --file hemocortex.json", "vamp $path --access hemocortex-access.json"]
         if verb == "types" {
             usage.push(" [--lang typescript|ruby]")
             arguments.push("[--lang typescript|ruby]")
-            examples.push("vamp $path --lang ruby")
+            examples.push("vamp $path --access hemocortex-access.json --lang ruby")
         }
         entries.push(Command { handler: .BackendSchema, info: CommandInfo {
             path, usage, description: description.clone(), arguments, examples,
@@ -36,6 +40,11 @@ priv fn backend_schema_commands() -> Vec<Command> {
 priv fn backend_schema_issue() -> Diagnostic {
     Diagnostic { code: "VAMP_BACKEND_SCHEMA", message: "Expected a regular UTF-8 Hemocortex schema v1 file up to 40 KiB.",
         hint: .Some("Download schema from Studio. Check names, types, duplicate definitions and table limits.") }
+}
+
+priv fn backend_access_issue() -> Diagnostic {
+    Diagnostic { code: "VAMP_BACKEND_ACCESS", message: "Expected a regular UTF-8 Hemocortex access v1 file up to 56 KiB.",
+        hint: .Some("Supply the matching access export with --access PATH.") }
 }
 
 priv fn backend_ts(kind: str) -> str {
@@ -55,8 +64,23 @@ priv fn backend_ruby_schema(file: hc_schema.Document) -> str {
     result
 }
 
-priv fn backend_schema_result(name: str, raw: str, lang: str = "typescript") -> str fails { Diagnostic } {
+priv fn backend_schema_result(name: str, raw: str, lang: str = "typescript", access: Option<str> = .None)
+    -> str fails { Diagnostic } {
     let file = hc_schema.parse(raw) ?? fail backend_schema_issue()
+    if access is .Some(text) {
+        let rules = hc_schema.parse_access(text) ?? fail backend_access_issue()
+        let visible = hc_schema.app_projection(file, rules) ?? fail Diagnostic {
+            code: "VAMP_ACCESS_MISMATCH", message: "The access export does not match the schema.",
+            hint: .Some("Use the full schema and matching access export from the same project revision.") }
+        if name == "db schema check" {
+            let fields = 0u64
+            for table in visible.tables { fields += table.columns.len() }
+            let tables = if file.tables.len() == 1 { "table" } else { "tables" }
+            let noun = if fields == 1 { "field" } else { "fields" }
+            return "Valid Hemocortex schema and access v1. App schema includes ${visible.tables.len()} of ${file.tables.len()} $tables and $fields exposed $noun."
+        }
+        return backend_schema_types(visible, lang)
+    }
     if name == "db schema check" {
         return "Valid Hemocortex schema with ${file.tables.len()} tables. Review the file under Schema in the destination Studio project."
     }
@@ -89,8 +113,13 @@ priv fn run_backend_schema(name: str, options: BackendSchemaOptions) -> Reply ne
     }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(options.file, hc_schema.MAX_BYTES) ?? return failure(name, backend_schema_issue())
     let raw = bytes.to_str() ?? return failure(name, backend_schema_issue())
+    let access: Option<str> = .None
+    if options.access is .Some(path) {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, hc_schema.MAX_ACCESS_BYTES) ?? return failure(name, backend_access_issue())
+        access = .Some(data.to_str() ?? return failure(name, backend_access_issue()))
+    }
     try {
-        success(name, Data { summary: backend_schema_result(name, raw, options.lang ?? "typescript")? })
+        success(name, Data { summary: backend_schema_result(name, raw, options.lang ?? "typescript", access)? })
     } catch {
         issue => failure(name, issue),
     }

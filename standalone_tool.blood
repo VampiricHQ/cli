@@ -1,0 +1,179 @@
+namespace vamp
+
+priv const TOOL_PINS: str = "vamp.tools.json"
+priv const TOOL_STORE: str = ".vamp/tools"
+
+priv struct StandaloneRequest {
+    command: str
+    name: str = ""
+    directory: str = ""
+    sha256: str = ""
+    target: str = ""
+    commands: Vec<str> = []
+    args: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct ToolBundle {
+    format: u8
+    name: str
+    version: str
+    target: str
+    blood: str
+    lock: str
+    runtime: BundleRuntime
+    files: Vec<ReleaseFile>
+    commands: Vec<str>
+}
+
+@derive(std.Json, Eq)
+priv struct StandaloneReport {
+    directory: str
+    sha256: str
+    bundle: ToolBundle
+    @std.Json(omit_empty) previous: Option<ToolRevision> = .None
+}
+
+priv fn standalone_commands() -> Vec<Command> {
+    let entries: Vec<Command> = []
+    for verb in ["package", "install", "run", "info", "update", "rollback"] {
+        let (description, options, example) = match verb {
+            "package" => ("Build and inspect a standalone Blood tool with its runtime requirements and shell completions.",
+                "[--target TARGET] [--commands LIST]", "--commands build,clean"),
+            "install" => ("Install an exact bundle in this project. Omit the digest only to restore a checked-in pin.",
+                "DIR [--sha256 DIGEST]", "./bundle --sha256 DIGEST"),
+            "update" => ("Verify a newer bundle before switching the project pin and keeping its previous revision.",
+                "NAME DIR --sha256 DIGEST", "orchard ./bundle --sha256 DIGEST"),
+            "rollback" => ("Restore the verified previous project tool.", "NAME", "orchard"),
+            "info" => ("Verify a project tool and show its paths, requirements and checksum.", "NAME", "orchard --json"),
+            _ => ("Run the pinned binary from this project, forwarding arguments after -- and returning its exit code.",
+                "NAME [-- ARGS...]", "orchard -- build"),
+        }
+        let path = "tool $verb"
+        entries.push(Command { handler: .StandaloneTool, info: .{
+            path: path.clone(), usage: "vamp $path $options", description: description.clone(),
+            arguments: [options.clone()], examples: ["vamp $path $example"], mutating: verb != "info",
+        } })
+    }
+    entries
+}
+
+priv fn standalone_name(name: str) -> bool {
+    safe_token(name) && std.text.is_ascii_alpha(name.byte(0)) && !name.ends_with(".") &&
+        !name.contains("..") && !name.eq_ignore_ascii_case("vamp") && !name.eq_ignore_ascii_case("blood")
+}
+
+priv fn standalone_words(words: [str]) -> bool {
+    if words.len() > 64 { return false }
+    let seen: Vec<str> = []
+    for word in words {
+        if !safe_token(word) || !std.text.is_ascii_alpha(word.byte(0)) || seen.contains(word) { return false }
+        seen.push(word.clone())
+    }
+    true
+}
+
+@derive(cli.Command)
+priv struct ToolPackageFlags {
+    target: Option<str> = .None
+    commands: Option<str> = .None
+}
+
+priv fn parse_standalone(name: str, args: [str]) -> Action {
+    let invalid = usage_error(name, code: "VAMP_TOOL_ARGUMENTS",
+        message: "Check the tool name, bundle directory, target and digest. Put tool arguments after --.",
+        next: "vamp help $name")
+    let req = StandaloneRequest { command: name.clone() }
+    if name == "tool package" {
+        let flags = cli.parse<ToolPackageFlags>(args.to_vec()) ?? return .Print(invalid)
+        if flags.target is .Some(target) {
+            if !server_bundle(target) { return .Print(invalid) }
+            req.target = target.clone()
+        }
+        if flags.commands is .Some(words) {
+            req.commands = words.split(",")
+            if !standalone_words(req.commands) || words.is_empty() { return .Print(invalid) }
+        }
+        return .StandaloneTool(req)
+    }
+    if args.is_empty() { return .Print(invalid) }
+    if name != "tool install" {
+        if !standalone_name(args[0]) { return .Print(invalid) }
+        req.name = args[0].clone()
+    }
+    if name == "tool install" || name == "tool update" {
+        let index = if name == "tool install" { 0u64 } else { 1u64 }
+        if args.len() <= index || args[index].is_empty() || args[index].starts_with("-") { return .Print(invalid) }
+        req.directory = args[index].clone()
+        if args.len() == index + 3 && args[index + 1] == "--sha256" && schema_hex(args[index + 2]) {
+            req.sha256 = args[index + 2].clone()
+        } else if name != "tool install" || args.len() != 1 { return .Print(invalid) }
+    } else if name == "tool run" && args.len() > 1 && args[1] == "--" {
+        req.args = args[2..args.len()].to_vec()
+    } else if args.len() != 1 { return .Print(invalid) }
+    .StandaloneTool(req)
+}
+
+priv fn standalone_invalid() -> Diagnostic {
+    Diagnostic { code: "VAMP_TOOL_INTEGRITY",
+        message: "The tool bundle, executable or completions do not match the pinned release.",
+        hint: .Some("Check the checksum from the publisher. Restore the pinned bundle from a trusted copy.") }
+}
+
+priv fn standalone_summary(report: StandaloneReport) -> str {
+    let tool = report.bundle
+    let text = "${tool.name} ${tool.version}  ${tool.target}  Blood ${tool.blood}\n${report.directory}/bin/${tool.name}"
+    text.push("\nSHA-256  ${report.sha256}\nglibc >= ${tool.runtime.glibc}  ${std.text.join(tool.runtime.libraries, ", ")}")
+    text.push("\nCompletions  ${report.directory}/completions")
+    if report.previous is .Some(revision) { text.push("\nPrevious  ${revision.version}  ${revision.sha256}") }
+    text
+}
+
+priv fn run_standalone(cwd: str, req: StandaloneRequest, report: StandaloneReport, root: str, json: bool)
+    -> Reply needs { std.sys.Process } fails { Diagnostic, std.sys.IoError } {
+    let cmd = std.sys.command("$root/${report.directory}/bin/${req.name}")
+    cmd.args = req.args.clone()
+    cmd.cwd = cwd.clone()
+    let result = if json {
+        let out = std.sys.run_bytes(cmd, 4_194_304)?
+        if out.spawn is .Some {
+            fail Diagnostic { code: "VAMP_TOOL_START", message: "The installed tool could not start. Check its runtime requirements." }
+        }
+        if out.truncated {
+            fail Diagnostic { code: "VAMP_OUTPUT_LIMIT", message: "Tool output exceeded 4 MiB. Omit --json to stream the output." }
+        }
+        let streams = RunOutput { stdout: std.text.from_utf8_lossy(out.stdout), stderr: std.text.from_utf8_lossy(out.stderr) }
+        run_result(out.status, .Some(streams))?
+    } else {
+        let child = std.sys.spawn_io(cmd, stdin: .Inherit, stdout: .Inherit, stderr: .Inherit,
+            own_group: false, reset_sigpipe: true)?
+        run_result(child.wait()?, .None)?
+    }
+    result.body.command = req.command.clone()
+    result.body.data.standalone = .Some(report.clone())
+    if !result.body.ok && json {
+        result.body.errors = [Diagnostic { code: "VAMP_TOOL_EXIT", message: "The installed tool exited with status ${exit_code(result.status)}." }]
+    }
+    result
+}
+
+priv fn execute_standalone(request: StandaloneRequest, json: bool) -> Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, ToolRunner } {
+    try {
+        let cwd = std.sys.Fs.resolve(".")?
+        let manifest = pin_target(cwd)? ?? fail Diagnostic { code: "VAMP_NO_PROJECT", message: "Run inside a Blood project." }
+        let root = std.path.parent(manifest.path) ?? fail invalid_manifest(manifest.path, "parent directory")
+        let report = if request.command == "tool package" {
+            package_standalone(cwd, request)?
+        } else if request.command == "tool run" || request.command == "tool info" {
+            installed_standalone(root, request.name)?
+        } else { change_standalone(root, cwd, request)? }
+        if request.command == "tool run" { return run_standalone(cwd, request, report, root, json)? }
+        success(request.command, Data { summary: standalone_summary(report), standalone: .Some(report) })
+    } catch {
+        std.sys.IoError { .. } => failure(request.command, Diagnostic { code: "VAMP_TOOL_IO",
+            message: "Could not open, stage or start the tool. Check files, directory permissions and free space." }),
+        issue => failure(request.command, issue),
+    }
+}

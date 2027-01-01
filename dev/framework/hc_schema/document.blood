@@ -60,6 +60,83 @@ pub fn encode(file: Document) -> Option<str> {
     .Some(move raw)
 }
 
+// Keep visibility decisions separate from additive schema imports. Every
+// policy and exposure is explicit, including a closed table or hidden column.
+pub const MAX_ACCESS_BYTES: u64 = 57_344
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct AccessDocument { pub format: str, pub version: i64, pub tables: Vec<AccessTable> }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct AccessTable { pub name: str, pub kind: str, pub policy: str, pub columns: Vec<AccessColumn> }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct AccessColumn { pub name: str, pub kind: str, pub exposed: bool }
+
+priv fn valid_access(file: AccessDocument) -> bool {
+    if file.format != "hemocortex-access" || file.version != 1 || file.tables.len() > 32 { return false }
+    // Reuse all v1 name, type and uniqueness checks, including reserved names.
+    let shape = Document { format: "hemocortex-schema", version: 1, tables: [] }
+    for table in file.tables {
+        if table.columns.len() > 12 ||
+            (table.policy != "closed" && table.policy != "owner" && table.policy != "public") { return false }
+        let columns: Vec<Column> = []
+        for field in table.columns {
+            columns.push(Column { name: field.name.clone(), kind: field.kind.clone() })
+        }
+        shape.tables.push(Table { name: table.name.clone(), kind: table.kind.clone(), columns })
+    }
+    valid(shape)
+}
+
+/// An export may be empty or select only the tables to apply.
+pub fn parse_access(raw: str) -> Option<AccessDocument> {
+    if raw.len() > MAX_ACCESS_BYTES { return .None }
+    let file = std.json.decode<AccessDocument>(raw) ?? return .None
+    if !valid_access(file) { return .None }
+    .Some(move file)
+}
+
+pub fn encode_access(file: AccessDocument) -> Option<str> {
+    if !valid_access(file) { return .None }
+    let raw = std.json.encode(file)
+    if raw.len() > MAX_ACCESS_BYTES { return .None }
+    .Some(move raw)
+}
+
+priv fn column_exposure(column: Column, rules: [AccessColumn]) -> Option<bool> {
+    for rule in rules {
+        if rule.name == column.name && rule.kind == column.kind { return .Some(rule.exposed) }
+    }
+    .None
+}
+
+/// Project only a complete, matching access export. Check even the definitions
+/// that will be omitted. Schema order determines the generated app types.
+pub fn app_projection(schema: Document, access: AccessDocument) -> Option<Document> {
+    if !valid(schema) || !valid_access(access) || schema.tables.len() != access.tables.len() { return .None }
+    let result = Document { format: schema.format.clone(), version: schema.version, tables: [] }
+    for table in schema.tables {
+        let index = for i in 0..access.tables.len() {
+            if access.tables[i].name == table.name { break i }
+        } else { return .None }
+        let rule = access.tables[index]
+        if rule.kind != table.kind || rule.columns.len() != table.columns.len() { return .None }
+        let columns: Vec<Column> = []
+        for column in table.columns {
+            let exposed = column_exposure(column, rule.columns) ?? return .None
+            if exposed { columns.push(column.clone()) }
+        }
+        if rule.policy != "closed" {
+            result.tables.push(Table { name: table.name.clone(), kind: table.kind.clone(), columns })
+        }
+    }
+    .Some(move result)
+}
+
 // A blank column denotes a table body. A blank kind denotes an absent
 // definition. Keep ordered names separate from type and capacity changes.
 @derive(std.Json, Eq)

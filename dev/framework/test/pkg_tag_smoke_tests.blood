@@ -37,8 +37,24 @@ test "detect animation using the installed package" {
 }
 "#
 
-@timeout(ms: 360000)
-test "a reviewed Git tag becomes an immutable dependency usable by a clean offline Blood consumer" {
+// The same consumer must also be able to install an independent executable
+// without changing the dependency it just verified or the global launcher.
+priv fn tagged_consumer_tool(author: str, clean: str, project: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound, std.Malformed } {
+    let source = "$author/olive"
+    std.sys.Fs.create_dir(source)?
+    std.sys.write_text("$source/package.lock", "Lock { deps: [] }\n")?
+    let (path, digest) = ship_build("$author/vamp", source, "1.0.0")?
+    let cli = "$clean/vamp"
+    stage_cli(cli)?
+    let installed = offline_blood(clean, cli, project, ["tool", "install", path.clone(), "--sha256", digest.clone(), "--json"])?
+    assert std.json.decode<CliResponse>(installed)?.data.get("standalone")?.get("sha256")? == .Str(digest.clone())
+    assert offline_blood(clean, cli, project, ["tool", "run", "olive", "--", "check"])? == "1.0.0 [\"check\"]\n"
+    assert std.sys.Fs.read_text("$project/vamp.tools.json")?.contains(digest)
+}
+
+@timeout(ms: 900000)
+test "a reviewed Git tag and packaged tool work in the same clean offline Blood consumer" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
         let mirrors = std.sys.Env.var("VAMP_TEST_BLOOD_MIRRORS") ?? ""
@@ -113,6 +129,7 @@ test "a reviewed Git tag becomes an immutable dependency usable by a clean offli
         let report = std.json.decode<std.json.Value>(output)?
         assert report.get("ok")? == .Bool(true) && report.get("executed")?.as_u64() == .Some(1)
         assert report.get("passed")?.as_u64() == .Some(1) && report.get("skipped")?.as_u64() == .Some(0)
+        tagged_consumer_tool(home, clean, project)?
         assert std.sys.Fs.read_text("$project/package.blood")? == manifest && std.sys.Fs.read_text("$project/package.lock")? == lock
     }
 }

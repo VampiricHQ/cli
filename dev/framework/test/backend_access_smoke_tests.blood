@@ -1,0 +1,110 @@
+namespace vamp_test
+
+priv fn access_process(root: str, cli: str, origin: str, key: str, verb: str, args: [str], status: u8)
+    -> CliResponse needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.args = ["db", "access", verb.clone(), "--from-env", "--json"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.env = .Some(["HEMOCORTEX_URL=$origin/api/v1/2", "VAMP_ACCESS_KEY=$key"])
+    cmd.timeout_ns = 20_000_000_000
+    let output = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("access $verb process", output.status, .Code(status))
+    assert output.stderr.is_empty() && output.stdout.lines().len() == 1 && !output.stdout.contains(key)
+    if verb == "pull" || cmd.args.contains("--check") || status != 0 {
+        assert !output.stdout.contains("ridge") && !output.stdout.contains("snow") && !output.stdout.contains("WIDEN")
+    }
+    let result = std.json.decode<CliResponse>(output.stdout)?
+    assert result.ok == (status == 0)
+    result
+}
+
+@timeout(ms: 120_000)
+test "independent Vamp processes publish access then a reader detects drift and exports a private file" {
+    provide { tls.Disabled, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_SCHEMA_STUDIO to a Studio build supporting access deployment") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cli = stage_studio(root, binary ?? fail std.NotFound {})?
+        std.sys.write_text("$root/package.blood", "Package {}")?
+        let child = studio_launch(cli, root, .None, true)?
+        defer child.abort()
+        let (origin, launch) = schema_notice(mut child)?
+        let cookie = studio_owner_cookie(origin, launch)?
+        let schema = local_deployment_key(origin, cookie, "")?
+        let reader = local_deployment_key(origin, cookie, "access_read")?
+        let writer = local_deployment_key(origin, cookie, "access")?
+        assert reader != writer && schema != writer && schema != reader && writer != launch && reader != launch
+        let defs = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"ridge","kind":"number","columns":[{"name":"snow","kind":"boolean"}]}]}"#
+        let policy = r#"{"format":"hemocortex-access","version":1,"tables":[{"name":"ridge","kind":"number","policy":"public","columns":[{"name":"snow","kind":"boolean","exposed":true}]}]}"#
+        std.sys.write_text("$root/hemocortex.json", defs)?
+        let file = "$root/hemocortex-access.json"
+        std.sys.write_text(file, policy)?
+        let draft = schema_call(root, cli, origin, schema, "2", "", 0)?
+        assert schema_call(root, cli, origin, schema, "2", draft.approval, 0)?.state == "applied"
+        let _ = schema_call(root, cli, origin, writer, "2", "", 1)?
+        for wrong in [writer.clone(), schema.clone()] {
+            let _ = access_process(root, cli, origin, wrong, "pull", ["--output", "no.json"], 1)?
+            assert !std.sys.Fs.exists("$root/no.json")?
+        }
+        for wrong in [reader.clone(), schema.clone()] {
+            let _ = access_process(root, cli, origin, wrong, "push", [], 1)?
+        }
+        let _ = access_process(root, cli, origin, reader, "pull", ["--output", "before.json"], 0)?
+        let info = std.sys.Fs.lstat("$root/before.json")?
+        assert info.nlink == 1 && (info.mode & 63) == 0
+        let initial = std.sys.Fs.read_text("$root/before.json")?
+        assert initial.contains("closed") && initial.contains("false")
+        let pending = access_process(root, cli, origin, writer, "push", ["--check"], 1)?
+        assert pending.errors[0].get("code")? == .Str("VAMP_ACCESS_PENDING")
+        let preview = access_process(root, cli, origin, writer, "push", [], 0)?
+        let review = preview.data.get("access_push")?
+        assert review.get("state")? == .Str("review") && review.get("confirmation")? == .Str("WIDEN 1 TABLE")
+        let code = review.get("approval")?.as_str() ?? fail std.NotFound {}
+        let apply: Vec<str> = ["--apply", code.clone(), "--confirm", "WIDEN 1 TABLE"]
+        std.sys.write_text(file, "$policy ")?
+        let _ = access_process(root, cli, origin, writer, "push", apply, 1)?
+        std.sys.write_text(file, policy)?
+        let _ = access_process(root, cli, origin, reader, "pull", ["--check", "before.json"], 0)?
+        for state in ["applied", "replayed"] {
+            let result = access_process(root, cli, origin, writer, "push", apply, 0)?
+            assert result.data.get("access_push")?.get("state")? == .Str(state.clone())
+        }
+        let _ = access_process(root, cli, origin, writer, "push", ["--check"], 0)?
+        let drift = access_process(root, cli, origin, reader, "pull", ["--check", "before.json"], 1)?
+        assert drift.errors[0].get("code")? == .Str("VAMP_ACCESS_DRIFT")
+        let collision = access_process(root, cli, origin, reader, "pull", ["--output", "before.json"], 1)?
+        assert collision.errors[0].get("code")? == .Str("VAMP_ACCESS_OUTPUT")
+        assert std.sys.Fs.read_text("$root/before.json")? == initial
+        let _ = access_process(root, cli, origin, reader, "pull", ["--check", "hemocortex-access.json"], 0)?
+        stop(mut child)?
+
+        // The journal keeps the settings and the receipt, while local grants
+        // end with the launch. Even a fresh publisher must obtain a new review.
+        let restarted = studio_launch(cli, root, .None, true)?
+        defer restarted.abort()
+        let (next, signin) = schema_notice(mut restarted)?
+        let _ = access_process(root, cli, next, reader, "pull", ["--check", "hemocortex-access.json"], 1)?
+        let _ = access_process(root, cli, next, writer, "push", apply, 1)?
+        let owner = studio_owner_cookie(next, signin)?
+        let fresh_read = local_deployment_key(next, owner, "access_read")?
+        let fresh_write = local_deployment_key(next, owner, "access")?
+        let _ = access_process(root, cli, next, fresh_read, "pull", ["--check", "hemocortex-access.json"], 0)?
+        let _ = access_process(root, cli, next, fresh_write, "push", apply, 1)?
+        let restore: Vec<str> = ["--file", "before.json"]
+        let rollback = access_process(root, cli, next, fresh_write, "push", restore, 0)?
+        let plan = rollback.data.get("access_push")?
+        assert plan.get("confirmation")? == .Str("APPLY 1 TABLE")
+        restore.push("--apply")
+        restore.push((plan.get("approval")?.as_str() ?? fail std.NotFound {}).clone())
+        restore.push("--confirm")
+        restore.push("APPLY 1 TABLE")
+        let _ = access_process(root, cli, next, fresh_write, "push", restore, 0)?
+        let _ = access_process(root, cli, next, fresh_read, "pull", ["--check", "before.json"], 0)?
+        stop(mut restarted)?
+    }
+}

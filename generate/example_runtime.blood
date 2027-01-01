@@ -1,0 +1,48 @@
+namespace vamp
+
+// These independently published applications own their Web and Server
+// copies. Only local tutorial commands opt into this exact older pair.
+priv const EXAMPLE_RUNTIME: str = "0.0.19"
+
+priv fn supports_catalog_runtime() -> bool { vamp_web.version() == "0.0.21" }
+
+priv fn local_example_project(start: str, allow_example: bool = true) -> Project needs { std.sys.Fs } fails { Diagnostic } {
+    compatible_project(start, false, allow_example)?
+}
+
+priv fn example_runtime_files(root: str) -> Vec<ReleaseFile> needs { std.sys.Fs }
+    fails { Diagnostic, std.sys.IoError } {
+    let files = Vec.new<ReleaseFile>()
+    for path in ["package.blood", "workspace.blood", "package.lock", ".vamp/generators/new.json"] {
+        files.push(digest_file(root, path)?)
+    }
+    if !inspect_path(root, "framework", true)? { fail plan_problem("framework", "Restore the pinned example libraries") }
+    example_files(root, "framework", mut files)?
+    files.sort_by { a, b => a.path.cmp(b.path) }
+    files
+}
+
+priv fn reviewed_example_runtime(app: Project) -> bool needs { std.sys.Fs } {
+    if app.example_targets is .None || !supports_catalog_runtime() { return false }
+    let source = example_source(app.name) ?? return false
+    if !(inspect_path(app.root, EXAMPLE_RECEIPT, false) ?? false) { return false }
+    let text = manifest_text("${app.root}/$EXAMPLE_RECEIPT") ?? return false
+    let receipt = std.json.decode<ExampleReceipt>(text) ?? return false
+    if receipt.source != source || receipt.files.len() > 512 { return false }
+
+    // The receipt is writable. Pin the sorted runtime inventory separately
+    // from it, using the reviewed archives in example_source. Leave pages,
+    // actions and local database targets editable between tutorial steps.
+    let expected = match source.name {
+        "nightwire" => "a1258403ed342250dcee0c6d9f871cb7d0bcaa0a1da0a5fb87395cff093ffdcb",
+        "coven" => "316e1d792b75f5a4e93fd948b26a3686119da64a13495484c6fc853ebcb95f42",
+        "fangmates" => "3ade31ef24fac6af094a980b26f2356a9236a881c5a3c0860fc7f69bc61243cc",
+        _ => return false,
+    }
+    let files = example_runtime_files(app.root) ?? return false
+    if std.enc.hex_32(std.crypto.sha256(std.json.encode(files))) != expected { return false }
+    for file in files {
+        if !receipt.files.contains(file) { return false }
+    }
+    true
+}
