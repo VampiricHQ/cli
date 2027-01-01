@@ -1,0 +1,37 @@
+namespace vamp
+
+test "schema migration projects only missing fields and new tables" {
+    let source = hc_schema.parse(r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"books","kind":"text","columns":[{"name":"price","kind":"number"},{"name":"read","kind":"boolean"}]},{"name":"shelves","kind":"text","columns":[]}]}"#) ?? fail std.NotFound {}
+    let current = hc_schema.parse(r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"books","kind":"text","columns":[{"name":"price","kind":"number"},{"name":"closed","kind":"boolean"}]}]}"#) ?? fail std.NotFound {}
+    let changes = hc_schema.compare(source, current)
+    assert changes.retained.len() == 1 && changes.additions.len() == 2
+    let proposed = migration_document(source, changes)?
+    let plan = hc_schema.parse(proposed) ?? fail std.NotFound {}
+    assert plan.tables.len() == 2 && !proposed.contains("price") && !proposed.contains("closed")
+    assert plan.tables[0].columns.len() == 1 && plan.tables[0].columns[0].name == "read"
+    assert plan.tables[1].name == "shelves" && plan.tables[1].columns.is_empty()
+    assert (try migration_document(source, .{ limits: ["full"] })) is .Err
+    current.tables[0].kind = "number"
+    assert (try migration_document(source, hc_schema.compare(source, current))) is .Err
+}
+
+test "schema migration approval identifies the endpoint, project, source and exact live state" {
+    let plan = SchemaMigrationReview { origin: "https://one.test", project: 3, state: "review",
+        source_sha256: migration_hash("local"), before_sha256: migration_hash("live"),
+        migration_sha256: migration_hash("change"), retained: 0, ordering: 0, additions: [] }
+    let code = migration_hash("review")
+    let digest = migration_approval(plan, code)
+    assert schema_hex(digest) && digest != migration_approval(plan, migration_hash("different"))
+    for field in ["origin", "project", "source", "before", "migration"] {
+        let other = plan.clone()
+        if field == "origin" { other.origin = "https://two.test" }
+        else if field == "project" { other.project = 4 }
+        else if field == "source" { other.source_sha256 = migration_hash("modified") }
+        else if field == "before" { other.before_sha256 = migration_hash("drift") }
+        else { other.migration_sha256 = migration_hash("different") }
+        assert digest != migration_approval(other, code)
+    }
+    let .SchemaMigrate(request) = dispatch(["db", "schema", "migrate", "--from-env", "--apply", digest.clone(),
+        "--receipt", "review.json"]).action else { fail std.NotFound {} }
+    assert request.from_env && request.apply == .Some(digest) && request.file == "hemocortex.json"
+}

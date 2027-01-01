@@ -33,6 +33,16 @@ test "the notes fixture only accepts the companion's exact loopback sandbox regi
     }
 }
 
+test "Blood app rows preserve table names and escape keywords in JSON field names" {
+    let doc = hc_schema.parse(r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"post_id","kind":"number","columns":[{"name":"match","kind":"text"},{"name":"open","kind":"boolean"}]},{"name":"post__id","kind":"text","columns":[]}]}"#) ?? fail std.NotFound {}
+    let types = client_blood_rows(doc)
+    assert types.contains("namespace hemocortex_types") && types.contains("pub struct Row_post_id")
+    assert types.contains("pub struct Row_post__id") && !types.contains("Fields_post__id")
+    assert types.contains("pub body: i64") && types.contains("pub body: str")
+    assert types.contains("@std.Json(rename: \"match\") pub field_match: Option<str>")
+    assert types.contains("pub field_open: Option<bool>") && types.contains("pub fields: Option<Fields_post_id>")
+}
+
 test "app verification compares typed projections without returning source or settings" {
     provide { std.sys.SystemFs } {
         let root = std.sys.Fs.resolve(".")?

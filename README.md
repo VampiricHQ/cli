@@ -3511,6 +3511,10 @@ For a Cloud HTTPS listener you can register a deployed browser origin such as `h
 
 ### Set up an existing app
 
+Use [client verification and migration review](docs/client-verification.md)
+to check generated definitions, exercise private data in a sandbox and
+review additive schema changes against a live destination.
+
 Use the development CLI from the app root. Install the JavaScript package or Rails gem separately. Preview the files with the command in Studio’s **API clients → Connect an app**, then omit `--dry-run` to create them.
 
 ```sh

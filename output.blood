@@ -52,6 +52,7 @@ priv struct Data {
     @std.Json(omit_empty) access_push: Option<AccessPushReport> = .None
     @std.Json(omit_empty) connection: Option<DbConnection> = .None
     @std.Json(omit_empty) verification: Option<ClientVerification> = .None
+    @std.Json(omit_empty) migration_review: Option<SchemaMigrationReview> = .None
     @std.Json(omit_empty) query: Option<std.json.Value> = .None
     @std.Json(omit_empty) schema_diff: Option<hc_schema.Comparison> = .None
     @std.Json(omit_empty) access_diff: Option<hc_schema.AccessComparison> = .None

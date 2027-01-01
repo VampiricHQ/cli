@@ -97,11 +97,11 @@ Follow the [Rails CLI](https://guides.rubyonrails.org/command_line.html) pattern
 
 ### 8. Integrate Hemocortex clients and databases
 
-- [ ] **Verify clients.** Check origin, project, registration and generated types for Blood, `@vampiric/hemocortex` and `hemocortex-rails` without exposing session keys.
-- [ ] **Compare local and hosted clients.** Run the [private notes exercise](https://github.com/VampiricHQ/hemocortex/blob/main/docs/app-clients.md) in Studio and a disposable Cloud backend. Verify isolation and loss of access after logout.
-- [ ] **Review migrations and recovery.** Connect schema comparison to approved changes, recheck drift before apply and test recovery separately from code rollback. Track supported schema operations in [Studio](#from-local-development-to-production).
+- [x] **Verify clients.** Check origin, project, registration and generated types for Blood, `@vampiric/hemocortex` and `hemocortex-rails` without exposing session keys.
+- [x] **Compare Studio and a disposable Cloud backend.** Run the [private notes exercise](https://github.com/VampiricHQ/hemocortex/blob/main/docs/app-clients.md) on both local hosts. Verify isolation and loss of access after logout.
+- [x] **Review migrations and recovery.** Connect schema comparison to approved changes, recheck drift before apply and test recovery separately from code rollback. Track supported schema operations in [Studio](#from-local-development-to-production).
 
-**Acceptance test** — Detect stale generated types and a mismatched project, verify two isolated users and exercise a reviewed schema change and recovery against disposable data.
+**Passed on Linux x64 · 2027-01-01** — [Client checks](dev/framework/test/client_verification_smoke_tests.blood) detected stale declarations and mismatched registrations. A second user could not read the owner's private note in Studio and a disposable loopback Cloud editor. [Migration and recovery](dev/framework/test/schema_migrate_smoke_tests.blood) verified reviewed schema changes and restored the original note to a separate database. Schema v1 supports additive tables and columns. Hosted operation is tracked under milestone 9. [Run the checks](docs/client-verification.md).
 
 ### 9. Plan and operate Vampiric Cloud deployments
 

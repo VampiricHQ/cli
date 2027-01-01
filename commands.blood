@@ -15,7 +15,7 @@ priv struct CommandInfo {
 priv enum Handler {
     Trial,
     NativeBlood, Workspace, PkgReview, PkgChange, PkgRehearse, PkgPublish, StandaloneTool, Performance, ProjectSetup, Cloud, DbService, Blood, Run, Preview, Explain,
-    DbVerify,
+    DbVerify, SchemaMigrate,
     Add, ExtensionChange, Settings, Install, Update, Upgrade, ReleaseRehearsal, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview,
     Server, Database, DbBackup, DbRecovery, DbPg, DbHistory, DbProtection, DbContent, DbWorker, DbExplain, SchemaPush, SchemaPull, SchemaDiff, AccessPush, AccessPull, DbConnect, DbQuery, BackendSchema, Studio, Inspect, SeoAudit,
     ExtensionFlow,
@@ -67,6 +67,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     for command in move credential_commands() { entries.push(command) }
     for command in move database_commands() { entries.push(command) }
     entries.push(db_verify_command())
+    entries.push(schema_migrate_command())
     for command in move runner_commands() { entries.push(command) }
     for command in move job_commands() { entries.push(command) }
     for command in move mail_commands() { entries.push(command) }
@@ -158,7 +159,7 @@ priv enum Action {
     Server(ServerRequest), Database(DatabaseRequest), SchemaPush(SchemaPushOptions), SchemaPull(SchemaPullOptions),
     AccessPush(AccessPushOptions), AccessPull(SchemaPullOptions),
     SchemaDiff(SchemaDiffOptions), DbConnect(DbConnectOptions), DbQuery(DbQueryOptions), BackendSchema(str, BackendSchemaOptions), DbBackup(str, Vec<str>),
-    DbVerify(DbVerifyOptions),
+    DbVerify(DbVerifyOptions), SchemaMigrate(SchemaMigrateOptions),
     DbRecovery(str, Vec<str>),
     DbPg(str, Vec<str>),
     DbHistory(str, Vec<str>),
@@ -261,6 +262,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .AccessPull => .AccessPull(cli.parse<SchemaPullOptions>(args)?),
             .DbConnect => .DbConnect(cli.parse<DbConnectOptions>(args)?),
             .DbVerify => .DbVerify(cli.parse<DbVerifyOptions>(args)?),
+            .SchemaMigrate => .SchemaMigrate(cli.parse<SchemaMigrateOptions>(args)?),
             .DbQuery => .DbQuery(cli.parse<DbQueryOptions>(args)?),
             .SchemaDiff => .SchemaDiff(cli.parse<SchemaDiffOptions>(args)?),
             .BackendSchema => .BackendSchema(name.clone(), cli.parse<BackendSchemaOptions>(args)?),

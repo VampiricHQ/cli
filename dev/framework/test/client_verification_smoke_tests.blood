@@ -37,7 +37,7 @@ priv fn registered_clients(cli: str, root: str, origin: str)
             "--client", client.clone(), "--app-origin", address.clone(), "--json"], 1)?
         assert denied.errors[0].get("code")? == .Str("VAMP_DB_VERIFY")
     }
-    let files = [("blood", "schema.json"), ("javascript", "hemocortex-schema.d.ts"), ("nextjs", "src/lib/hemocortex-schema.d.ts"),
+    let files = [("blood", "schema.json"), ("blood", "rows.blood"), ("javascript", "hemocortex-schema.d.ts"), ("nextjs", "src/lib/hemocortex-schema.d.ts"),
                  ("rails", "app/models/hemocortex_schema.rb")]
     for (sdk, path) in files {
         let flags: Vec<str> = ["--sdk", sdk.clone()]
@@ -54,7 +54,8 @@ priv fn registered_clients(cli: str, root: str, origin: str)
         let original = std.sys.Fs.read_text("$app/$path") ?? fail std.NotFound {}
         assert original.contains("notes")
         std.sys.write_text("$app/$path", "private-edit")?
-        let _ = verified_app_command(cli, app, origin, flags, 1)?
+        let drift = verified_app_command(cli, app, origin, flags, 1)?
+        assert drift.get("code")? == .Str("VAMP_TYPES_DRIFT")
         assert (std.sys.Fs.read_text("$app/$path") ?? fail std.NotFound {}) == "private-edit"
         std.sys.write_text("$app/$path", original)?
     }
@@ -84,6 +85,26 @@ priv fn approved_app_user(origin: str, cookie: str, proof: str, email: str) -> s
     token.clone()
 }
 
+priv fn verify_blood_decode(cli: str, root: str, note: std.json.Value)
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let app = "$root/hemocortex_types"
+    std.sys.Fs.create_dir(app)?
+    std.sys.write_text("$app/package.blood", r#"Package { name: "hemocortex_types", version: "0.1.0", caps: [], test_caps: [.Fs] }"#)?
+    std.sys.Fs.write("$app/rows.blood", std.sys.Fs.read("$root/app/rows.blood")?)?
+    std.sys.write_text("$app/row.json", std.json.encode(note))?
+    std.sys.write_text("$app/rows_tests.blood", r#"namespace hemocortex_types
+
+test "decode the private note with generated types" {
+    provide { std.sys.SystemFs } {
+        let row = std.json.decode<Row_notes>(std.sys.Fs.read_text("row.json")?)?
+        assert row.id > 0 && row.version > 0 && row.title == "Read" && row.body == "Private"
+    }
+}
+"#)?
+    let result = app_invoke(cli, app, ["test", "--json"])?
+    std.r#test.assert_eq("run generated Blood row decoder", result.status, .Code(0))
+}
+
 priv fn verify_private_notes(cli: str, root: str, origin: str, cookie: str, create_notes: bool)
     needs { std.sys.Fs, std.sys.Process, http.Client, std.r#test.Asserts }
     fails { std.sys.IoError, http.InvalidHeader, http.ClientError, std.json.Bad, std.NotFound } {
@@ -102,6 +123,7 @@ priv fn verify_private_notes(cli: str, root: str, origin: str, cookie: str, crea
     let id = note.get("id")?.as_u64() ?? fail std.NotFound {}
     let path = "tables/notes/$id"
     assert app_fixture_response(origin, path, 200, mira)? == note
+    verify_blood_decode(cli, root, note)?
     let _ = app_fixture_response(origin, path, 404)?
     let _ = app_fixture_response(origin, path, 404, robin)?
     assert std.json.encode(app_fixture_response(origin, "tables/notes", 200, robin)?) == "[]"
@@ -179,5 +201,6 @@ test "verify four app schemas, owner-specific notes and sign-out on a fresh Clou
         let setup = cloud_test_form(origin, "/account/setup", "", token(account)?, "&email=owner@field.test", 200)?
         let cookie = (setup.headers.get("Set-Cookie") ?? fail std.NotFound {}).split(";")[0].clone()
         verify_private_notes(cli, temp.path(), origin, cookie, false)?
+        verify_cloud_migration(cli, temp.path(), origin, cookie)?
     }
 }
