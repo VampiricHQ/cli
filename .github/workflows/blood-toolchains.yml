@@ -84,7 +84,7 @@ jobs:
           "$VAMP_CLI" --version
           blood test --frozen --engine native vamp/blood_manager_tests.blood vamp/blood_pin_tests.blood \
             vamp/tool_project_tests.blood vamp/project_setup_tests.blood vamp/setup_restore_tests.blood \
-            vamp/deployment_tests.blood
+            vamp/deployment_tests.blood vamp/publication_runtime_tests.blood
           # Blood exits successfully for a skipped test. Require both executions.
           blood test --frozen --engine native test/blood_manager_smoke_tests.blood test/setup_smoke_tests.blood | tee "$TMPDIR/offline.log"
           grep -F 'picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0' "$TMPDIR/offline.log"

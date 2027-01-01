@@ -1,10 +1,5 @@
 namespace vamp
 
-// The sorted vendor sources and package.lock from a clean publication
-// generated with this release. Recompute with the factory release test
-// after changing the runtime or pinned dependencies. Never consult new.json.
-priv const FACTORY_RUNTIME: str = "1cb6a772f6412d1982b9800a35797a6b479b91e5564cd49ff7a4cc8c062ad0fe"
-
 priv fn factory_runtime_matches(key: str) -> bool {
     key == FACTORY_RUNTIME
 }
@@ -44,6 +39,7 @@ priv fn factory_template(name: str, wasm: bool, automatic: bool = false) -> Vec<
     }
     install_seo(name, mut source)?
     if wasm { add_browser_starter(mut source) }
+    adapt_starter_jobs(mut source)?
     let rows = Vec.new<str>()
     for file in source {
         if file.path.ends_with(".blood") {

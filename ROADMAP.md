@@ -10,7 +10,7 @@ Start with a library, command-line tool, database, static site or server. Add Va
 
 **Start here** — Run [`vamp setup --dry-run`](README.md#set-up-a-blood-project) in an unfamiliar checkout. After restoring the project, [test affected packages](docs/workspace.md) or [build a Web feature](docs/features.md).
 
-Checked items are available in the development build. Unchecked items are proposals or still need verification. Run `vamp commands --json` to check what's installed. Milestones 1–4 passed their Linux x64 acceptance tests. [Milestones 5–10](#support-the-vampirichq-ecosystem) cover the wider ecosystem. See the [verification log](#verification-log--linux-x64-development-build) for coverage and tested versions.
+Checked items are available in the development build. Run `vamp commands --json` to check what's installed. Milestones 1–8 and 10 passed their Linux x64 acceptance checks. [Milestone 9](#9-plan-and-operate-vampiric-cloud-deployments) supports offline verification and local editor rehearsals. Hosted deployment and Canvas exports still depend on Cloud. See the [verification log](#verification-log--linux-x64-development-build) for coverage and tested versions.
 
 ### 1. Create, clone and run
 
@@ -117,13 +117,13 @@ The community trial also passed with an author's example package beside the publ
 
 ### 10. Verify ecosystem releases
 
-- [ ] **Test component combinations.** Exercise Vamp, Blood, Web, Server, Studio, extension and client candidates in clean consumers. Publish tested versions and known conflicts.
+- [x] **Test component combinations.** Exercise Vamp, Blood, Web, Server, Studio, extension and client candidates in clean consumers. Publish [tested versions and known conflicts](docs/release-verification.md#linux-x64-results-on-2027-01-01).
 - [x] **Exercise the example apps.** Turn the [fresh app checks](generate/examples_live_tests.blood) into repeatable tutorials and release tests. Retry a Nightwire vote, check Coven visibility and recover exactly one Fangmates match after restart with embedded and standalone Hemocortex.
 - [x] **Catch documentation drift.** Compare extracted CLI commands and examples against `vampiric.dev`, Studio walkthroughs against `hemocortex.com` and hosted instructions against `vampiric.cloud`. Flag instructions that require an unreleased build.
 
 **Verified on Linux x64 · 2027-01-01** — [Three application tutorials](docs/release-verification.md) passed from clean Git exports, covering both Hemocortex modes with five native cases. The [documentation checker](dev/tools/release_docs/README.md) identified 70 marked development references and one stale `vamp db` example among 415 references. A temporary correction passed the scan. The source website still needs that correction.
 
-**Acceptance test** — Record a passing candidate, reject a conflicting combination and catch an example that references an unavailable command before release.
+**Passed on Linux x64 · 2027-01-01** — Both the paired development archive and the Web 0.0.19 compatibility build passed the [extracted component test](dev/framework/test/release_matrix_tests.blood), command inventory and publication checks. A conflicting Server version was refused without changing the app lock. Each build checks its own runtime fingerprint. The older starter disables queue controls that depend on a newer authorization API.
 
 ## Architecture checks for existing and new features
 

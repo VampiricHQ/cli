@@ -7,6 +7,69 @@ Keep the extracted CLI with its own Web, Server and Studio files. Record
 the Git revisions as well as the CLI version. Development builds can
 report the same version as an earlier distribution.
 
+## Test the extracted components together
+
+Build and [verify the archive](../dev/tools/package_cli/README.md) first.
+Extract it into an empty directory and set these variables to absolute
+paths. Use a checkout of the installed SEO version.
+
+```sh
+export VAMP_TEST_DISTRIBUTION="$HOME/tmp/extracted"
+export VAMP_CLI="$VAMP_TEST_DISTRIBUTION/bin/vamp"
+export VAMP_TEST_TRIAL_SEO="$HOME/Work/vampiric-extensions/vamp_seo"
+blood test --frozen --engine native test/command_contract_tests.blood test/release_matrix_tests.blood
+```
+
+Both cases must pass without skips. The [command contract](../dev/framework/test/command_contract_tests.blood)
+walks every installed help page in an empty directory. The
+[component test](../dev/framework/test/release_matrix_tests.blood) clears
+component overrides and checks the bundled Studio sandbox with two users.
+It creates a fresh Web app, compares the selected SEO checkout and Studio
+with installed pins, then changes just the disposable Server manifest.
+Vamp must reject the conflicting version and preserve the app lockfile.
+
+Use the [client checks](client-verification.md#run-the-disposable-checks)
+for generated Blood, JavaScript, Next.js and Rails definitions. Run those
+tests with a dedicated loopback Cloud editor. The test creates the first
+owner and writes disposable records. No hosted account is required.
+
+### Linux x64 results on 2027-01-01
+
+| Combination | Result |
+| --- | --- |
+| CLI `a11ef6a`, Blood 0.0.24, Web and Server `9f316e7` with the 0.0.21 development patch, SEO 0.0.1, Studio 0.0.1 | Archive verification, 270 help pages, private notes and the frozen app trial passed. The deliberate Server 99.0.0 conflict failed with `VAMP_COMPAT_LIBRARY`. The publication fingerprint caught an older Web pin. |
+| Web and Server `09eb73f` with the 0.0.21 version patch and [0.0.19 adapters](../dev/toolchains/web-0.0.19/vamp) | Fresh SQLite and Hemocortex starters passed compiler and boot checks. Both publication tests passed on the extracted build with its original runtime fingerprint. |
+| Paired Web and Server `4b491e1` with the same version patch | Web and Server sources matched `9f316e7`. Both publication tests passed with the updated runtime fingerprint. Supplying the other build's runtime to the generator test was correctly rejected. |
+| Studio and maintenance tool 0.0.1 based on Hemocortex `c8d66bc`, Cloud editor based on `d66af2d` | Both local backends passed registration, type drift, isolation and sign-out checks. An encrypted backup restored the private note separately. |
+| `@vampiric/hemocortex` 0.14.0 on Node 26.13.1 and `hemocortex-rails` 0.15.0 on Ruby 4.0.10 | Local client examples passed. Tests rejected mismatched project, client and origin, and stale generated definitions. |
+| Community extension v0.1.0 and v0.2.0 | The [author workflow](extensions.md) verified installation, repair, upgrade and removal from a disposable Git remote. |
+
+The Studio, Cloud and client checks used development sources with local
+changes. The SDK checkouts were based on `733e1c5` and `b930c3e`
+respectively. These results describe the tested checkouts only. They
+do not certify published packages or a hosted Cloud deployment.
+
+### Match a starter to its runtime
+
+Web `09eb73f` lacks the queue operator required by current job templates.
+Use the complete compatibility build for that revision. Pointing only
+`--local` at older sources leaves the current templates in place. The
+older adapter keeps workers available and refuses status, pause, resume,
+retry and cancellation. It never enables retry without authorization.
+
+Each build checks one exact runtime fingerprint and the same frozen
+publication lock. The [factory checks](../factory_tests.blood) compare
+the bundled sources against an unmodified `vamp new sample --yes` app.
+A different runtime, lockfile or edited template prevents reuse of the
+precompiled publication. Keep this check separate from archive verification.
+
+After separating the fingerprints, both optimized archives passed the
+command and component tests. Both used Blood 0.0.24 and reported Vamp
+0.0.21. The development archive SHA-256 started with `512c5e28871c`,
+the compatibility archive with `3b45b0e0d6c1`. These prefixes identify
+the local test runs. Verify a downloaded release with its published
+full checksum.
+
 ## Run the application tutorials
 
 Place [Nightwire](https://github.com/VampiricHQ/nightwire),

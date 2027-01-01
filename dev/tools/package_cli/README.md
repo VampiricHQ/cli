@@ -61,13 +61,19 @@ After extracting the archive, run `vamp new sample --yes` with that executable
 in a disposable directory. From `framework/`, verify the lock and runtime
 fingerprints against the unmodified sample.
 
-When testing the development CLI against the last stock publication,
-set `VAMP_TEST_FACTORY_WEB` to that Web release's absolute `framework/web`
-directory and generate the sample with `--local "$VAMP_TEST_FACTORY_WEB"`.
-The adjacent `server` directory must come from the same release.
-This selects the input to the generator test. The expected runtime and
-lock fingerprints stay fixed. For a release candidate use the bundled
-sources and leave this variable unset.
+For a release candidate use the bundled sources and leave
+`VAMP_TEST_FACTORY_WEB` unset. The [paired runtime](../../../publication_runtime.blood)
+and the [Web 0.0.19 compatibility build](../../toolchains/web-0.0.19/vamp/publication_runtime.blood)
+each accept one exact publication fingerprint. Use the matching build
+for each test. To test a second copy of the same sources, set
+`VAMP_TEST_FACTORY_WEB` to its absolute `framework/web` directory and
+generate the sample with `--local "$VAMP_TEST_FACTORY_WEB"`. The adjacent
+`server` must match. This variable cannot change a build's expected
+fingerprints. Never change a pin to allow an unreviewed checkout.
+
+Run the [component and documentation checks](../../../docs/release-verification.md)
+on the extracted directory before publishing. A successful archive
+verification alone only confirms the contents of the package.
 
 ```sh
 VAMP_TEST_FACTORY_APP=/absolute/path/to/sample \

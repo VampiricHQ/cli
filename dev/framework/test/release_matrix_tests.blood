@@ -1,0 +1,54 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct CandidatePins { version: str, blood: str, target: str }
+
+// Exercise an extracted distribution as a unit. installed_command drops
+// source overrides so the Studio and framework must come from this archive.
+@timeout(ms: 2_400_000)
+test "the extracted CLI runs a clean consumer, extension and Studio together and refuses a conflicting server" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let directory = std.sys.Env.var("VAMP_TEST_DISTRIBUTION") ?? ""
+        let seo = std.sys.Env.var("VAMP_TEST_TRIAL_SEO") ?? ""
+        if directory.is_empty() || seo.is_empty() {
+            std.r#test.skip("Set VAMP_TEST_DISTRIBUTION and VAMP_TEST_TRIAL_SEO to trusted, compatible inputs")
+        }
+        let install = std.sys.Fs.resolve(directory)?
+        let pins = std.json.decode<CandidatePins>(std.sys.Fs.read_text("$install/manifest.json")?)?
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let version = installed_command(install, temp.path(), ["version", "--json"])?
+        assert version.status == .Code(0) && std.json.decode<CliResponse>(version.stdout)?.data.get("version")? == .Str(pins.version.clone())
+        assert pins.blood == "0.0.24" && pins.target == "linux-x64"
+        let sandbox = installed_command(install, temp.path(), ["db", "client", "verify", "--sandbox", "--json"])?
+        std.r#test.assert_eq(sandbox.stdout, sandbox.status, .Code(0))
+        let client = std.json.decode<CliResponse>(sandbox.stdout)?.data.get("verification")?
+        for key in ["sandbox", "user_isolation", "private_notes", "signed_out"] { assert client.get(key)? == .Bool(true) }
+
+        let new = installed_command(install, temp.path(), ["new", "garden", "--full-stack", "--no-wasm", "--json"])?
+        std.r#test.assert_eq(new.stdout, new.status, .Code(0))
+        let root = temp.join("garden")?
+        let lock = std.sys.Fs.read("$root/package.lock")?
+        let test_args: Vec<str> = ["trial", "--extension", std.sys.Fs.resolve(seo)?, "--studio", "$install/bin/hc_studio",
+            "--test-path", "test/profile_tests.blood", "--json"]
+        let run = installed_command(install, root, test_args)?
+        std.r#test.assert_eq(run.stdout, run.status, .Code(0))
+        let trial = std.json.decode<CliResponse>(run.stdout)?.data.get("trial")?
+        assert trial.get("blood")? == .Str(pins.blood.clone())
+        assert trial.get("local_passed")? == trial.get("pinned_passed")? && (trial.get("local_passed")?.as_u64() ?? 0) > 0
+        let components = trial.get("pinned")?
+        assert components.len() == 4
+        for i in 0..2u64 { assert components.at(i)?.get("version")? == .Str(pins.version.clone()) }
+        assert components.at(2)?.get("component")? == .Str("vamp_seo")
+        assert components.at(3)?.get("component")? == .Str("hc_studio")
+
+        let path = "$root/framework/vamp_server/package.blood"
+        let original = std.sys.Fs.read_text(path)?
+        let conflict = original.replace("version: \"${pins.version}\"", "version: \"99.0.0\"")
+        assert conflict != original
+        std.sys.write_text(path, conflict)?
+        let refused = installed_command(install, root, test_args)?
+        assert refused.status != .Code(0) && refused.stdout.contains("VAMP_COMPAT_LIBRARY")
+        assert std.sys.Fs.read_text(path)? == conflict && std.sys.Fs.read("$root/package.lock")? == lock
+    }
+}

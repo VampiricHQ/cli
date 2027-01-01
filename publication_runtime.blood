@@ -1,0 +1,18 @@
+namespace vamp
+
+// Exactly one verified Web/Server inventory per build. Regenerate from a
+// fresh publication with factory_tests.blood when the paired sources change.
+// The release adapter supplies its own pin and fresh-template adjustment.
+priv const FACTORY_RUNTIME: str = "6a1fb195f2d3a73fdb1f5882cac68105b3d8a28afbd395c62e9d88c25b435e70"
+
+// Current templates already have the operator. Fail closed if a stale
+// packed template would dispatch operations without its provider.
+priv fn adapt_starter_jobs(mut files: Vec<Proposal>) fails { Diagnostic } {
+    for file in files {
+        if file.path == "config/jobs.blood" && file.content.contains("vamp_server.retry_job(") &&
+            (!file.content.contains("priv layer AppQueueOperator: vamp_web.QueueOperator") ||
+             !file.content.contains("vamp_web.QueueOperator,")) {
+            fail plan_problem(file.path, "Repack the job template with the queue operator for this Web version")
+        }
+    }
+}

@@ -409,7 +409,11 @@ cp dev/toolchains/web-0.0.19/vamp/*.blood "$work/framework/vamp/"
 That release has different test packages and probes. Its [compatibility
 adapter](dev/toolchains/web-0.0.19/vamp/deployment.blood) refuses projects
 that require a deployment contract because the release cannot validate it.
-Use paired development sources for those projects. The
+The [starter adapter](dev/toolchains/web-0.0.19/vamp/publication_runtime.blood)
+keeps ordinary job workers available and denies queue control operations,
+including retry. Use paired development sources for queue operators
+and deployment contracts. Keep each adapter with its matching runtime.
+The
 [two-compiler workflow](.github/workflows/blood-toolchains.yml) checks
 the adapter and verifies that fetching packages preserves the lock.
 
