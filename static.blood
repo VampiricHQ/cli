@@ -158,10 +158,14 @@ priv struct SiteInventory {
 
 /// Walk each directory once. Include directories in the digest so even an
 /// empty directory added by hand prevents the old output being discarded.
-priv fn site_inventory(root: str, prefix: str, mut inventory: SiteInventory)
+priv fn site_inventory(root: str, prefix: str, mut inventory: SiteInventory, omit_root_files: Vec<str> = [])
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     for entry in std.sys.Fs.list("$root/$prefix")? {
         let path = "$prefix${entry.name}"
+        if prefix.is_empty() && omit_root_files.contains(path) {
+            if entry.kind != .File { fail site_error("dist", "Use ordinary files for export metadata.") }
+            continue
+        }
         let lower = entry.name.ascii_lower_str()
         if lower.ends_with(".hcx") || lower.ends_with(".hcx.head") {
             fail site_error("dist", "Keep Hemocortex databases and their commit metadata outside public files.")

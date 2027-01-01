@@ -84,6 +84,28 @@ test "Cloud link metadata pins an account, origin, project, application and exac
     }
 }
 
+test "Cloud links, status and reviewed checks address the same package and never accept conflicting selectors" {
+    let valid: Vec<Vec<str>> = [
+        ["cloud", "link", "--project", "1", "--replace"],
+        ["cloud", "status", "--release", "2"], ["cloud", "logs"],
+        ["deploy", "--rehearse", "--edition", "2"], ["cloud", "deploy", "--rehearse", "--retry", "3"],
+        ["cloud", "rollback", "--rehearse", "--release", "1"],
+    ]
+    for args in valid {
+        let input = args.clone()
+        input.push("--package")
+        input.push("weather")
+        assert dispatch(input).action is .Cloud(request) && request.package == "weather"
+        input.push("--package")
+        input.push("other")
+        assert immediate(input).status is .Usage
+    }
+    for verb in ["link", "whoami", "login", "logout", "status", "logs"] {
+        let error = immediate(["cloud", verb.clone(), "--package", "../private"])
+        assert error.status is .Usage && !render(error).contains("private")
+    }
+}
+
 test "Cloud reports exclude session tokens and reject misdirected account responses" {
     let token = std.enc.hex_str(std.crypto.sha256("session"))
     let session = CloudSession { actor: 11, origin: CLI_ORIGIN.clone(), token: token.clone() }

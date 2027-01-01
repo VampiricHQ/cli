@@ -105,11 +105,13 @@ Follow the [Rails CLI](https://guides.rubyonrails.org/command_line.html) pattern
 
 ### 9. Plan and operate Vampiric Cloud deployments
 
-- [ ] **Plan a deployment.** Extend offline planning to Blood Web and plain Blood services. Identify the selected package, assets or start command, port, readiness and persistent storage.
+- [x] **[Plan and verify a deployment](docs/cloud-operations.md).** Select a package, inspect assets or the server start command, declare storage and check readiness. `vamp cloud verify` checks an export or builds and probes a local stateless service.
 - [ ] **Operate a hosted project.** Verify account access and project binding, inspect health and logs, deploy a preview and test promotion, rollback and cleanup. Keep the [service prerequisites and individual checks](#in-development--vampiric-cloud) visible.
 - [ ] **Preview Canvas and CMS revisions.** When Cloud exposes a versioned export, validate links, asset budgets and draft visibility with the [static site tools](STATIC.md). Submit the reviewed revision for Cloud to authorize and publish. Keep visual editing in Canvas.
 
-**Acceptance test** — Disconnect after submission. Verify the service completes independently and the dashboard, API and a fresh CLI session agree. A failed health check must leave the previous release reachable.
+**Verified locally on Linux x64 · 2027-01-01** — A real Blood Web static export and HTTP service passed. A SQLite service was refused. The [workspace test](dev/framework/test/deploy_workload_smoke_tests.blood) checked readiness and shutdown. The [editor rehearsal](dev/framework/test/cloud_smoke_tests.blood) used a release ID across processes. Hosted previews, promotion and Canvas exports still require Cloud support.
+
+**Hosted acceptance test** — Disconnect after submission. Verify the service completes independently and the dashboard, API and a fresh CLI session agree. A failed health check must leave the previous release reachable.
 
 ### 10. Verify ecosystem releases
 

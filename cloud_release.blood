@@ -17,6 +17,10 @@ priv fn parse_rehearsal(name: str, args: Vec<str>) -> Action {
         if i >= args.len() { return cloud_options_error(name) }
         let value = args[i]
         i += 1
+        if option == "--package" && request.package.is_empty() && pkg_label(value) {
+            request.package = value.clone()
+            continue
+        }
         if option == "--apply" && request.apply.is_empty() && schema_hex(value) {
             request.apply = value.clone()
             continue
@@ -45,7 +49,8 @@ priv fn rehearsal_report(request: CloudRequest, link: CloudLink, report: CloudRe
     } else {
         if report.state != "queued" && report.state != "replayed" { fail cloud_invalid() }
         if report.history.is_empty() || report.history[0].operation != request.operation { fail cloud_invalid() }
-        text.push("\nCheck #${report.history[0].id}. Follow it with vamp cloud status.")
+        let member = if request.package.is_empty() { "" } else { " --package ${request.package}" }
+        text.push("\nCheck #${report.history[0].id}. Follow it with vamp cloud status --release ${report.history[0].id}$member.")
     }
     text.push("\nNo local source was uploaded. Public traffic is unchanged.")
     success(request.name, Data { summary: text, cloud: .Some(report.clone()) })

@@ -3,6 +3,7 @@ namespace vamp
 priv struct CloudRequest {
     name: str
     origin: str = ""
+    package: str = ""
     project: u64 = 0
     replace: bool = false
     operation: str = ""
@@ -12,6 +13,14 @@ priv struct CloudRequest {
 
 priv fn cloud_commands() -> Vec<Command> {
     let commands: Vec<Command> = []
+    commands.push(.{ handler: .Cloud, info: .{ path: "cloud verify",
+        usage: "vamp cloud verify --project SLUG --package NAME --mode static|server [OPTIONS]",
+        description: "Check a local export or build and probe a trusted stateless Blood server on loopback. No credentials, upload or deployment.",
+        arguments: ["--project SLUG --package NAME", "--mode static --assets DIR",
+            "--mode server --port PORT --ready PATH --storage stateless [--assets DIR]"],
+        examples: ["vamp cloud verify --project garden --package landing --mode static --assets target/site",
+            "vamp cloud verify --project garden --package api --mode server --port 8080 --ready /ready --storage stateless"],
+        mutating: true, requires_app: true } })
     for (verb, description) in [
         ("login", "Exchange a five-minute VAMP_CLOUD_CODE from Account for a local Cloud editor session."),
         ("whoami", "Check your session with the local Cloud editor."),
@@ -31,6 +40,8 @@ priv fn cloud_commands() -> Vec<Command> {
             args.push("[--replace]")
             example.push(" --project 3")
         }
+        if verb == "status" || verb == "logs" { args.push("[--release ID]") }
+        if verb == "link" || verb == "status" || verb == "logs" { args.push("[--package NAME]") }
         let usage = if args.is_empty() { example.clone() } else { "vamp $name ${std.text.join(args, " ")}" }
         commands.push(.{ handler: .Cloud, info: .{ path: name, description: description.clone(), usage, arguments: args,
             mutating: verb == "login" || verb == "logout" || verb == "link",
@@ -51,18 +62,35 @@ priv fn cloud_options_error(name: str) -> Action {
 }
 
 priv fn parse_cloud(name: str, args: Vec<str>) -> Action {
+    if name == "cloud verify" { return parse_deploy_plan(name, args) }
     let request = CloudRequest { name: name.clone() }
     if name == "cloud login" {
         if args.len() != 2 || args[0] != "--origin" || !local_cloud_origin(args[1]) { return cloud_options_error(name) }
         request.origin = args[1].clone()
-    } else if name == "cloud link" {
-        let words: Vec<str> = []
-        for arg in args {
-            if arg == "--replace" && !request.replace { request.replace = true } else { words.push(arg.clone()) }
+    } else if name == "cloud link" || name == "cloud status" || name == "cloud logs" {
+        let link = name == "cloud link"
+        let i = 0u64
+        while i < args.len() {
+            let key = args[i]
+            i += 1
+            if key == "--replace" && link && !request.replace {
+                request.replace = true
+                continue
+            }
+            if i >= args.len() { return cloud_options_error(name) }
+            let value = args[i]
+            i += 1
+            if key == "--package" && request.package.is_empty() && pkg_label(value) {
+                request.package = value.clone()
+                continue
+            }
+            let id = std.num.parse_u64(value) ?? return cloud_options_error(name)
+            if id == 0 || value != "$id" { return cloud_options_error(name) }
+            if link && key == "--project" && request.project == 0 { request.project = id }
+            else if !link && key == "--release" && request.target == 0 { request.target = id }
+            else { return cloud_options_error(name) }
         }
-        if words.len() != 2 || words[0] != "--project" { return cloud_options_error(name) }
-        request.project = std.num.parse_u64(words[1]) ?? return cloud_options_error(name)
-        if request.project == 0 || words[1] != "${request.project}" { return cloud_options_error(name) }
+        if link && request.project == 0 { return cloud_options_error(name) }
     } else if !args.is_empty() { return cloud_options_error(name) }
     .Cloud(request)
 }
@@ -210,7 +238,8 @@ priv fn cloud_link(app: Project, session: CloudSession, request: CloudRequest) -
 
 priv fn cloud_project(request: CloudRequest, session: CloudSession) -> Reply
     needs { std.sys.Fs, http.Client } fails { Diagnostic, std.sys.IoError } {
-    let app = compatible_project(std.sys.Fs.resolve(".")?)?
+    let cwd = std.sys.Fs.resolve(".")?
+    let app = if request.package.is_empty() { compatible_project(cwd)? } else { workload_package(cwd, request.package)? }
     let link = cloud_link(app, session, request)?
     let path = "apps/${link.project}"
     let raw = if request.operation.is_empty() { cloud_call(session.origin, session.token, .Get, path)? } else {
@@ -232,6 +261,7 @@ priv fn cloud_project(request: CloudRequest, session: CloudSession) -> Reply
         cloud_save("${app.root}/tmp/vamp/cloud-link.json", std.json.encode(link))?
         summary.push("\nLinked ${app.name} at lock ${link.lock_sha256}.")
     } else {
+        if request.target != 0 { cloud_select_release(mut report, request.target)? }
         summary.push("\n${report.state} · selected ${report.selected} · pending ${report.pending}")
         for row in report.history {
             summary.push("\n#${row.id} ${row.operation} edition ${row.edition} · ${row.state} · attempts ${row.attempts}")
@@ -239,6 +269,22 @@ priv fn cloud_project(request: CloudRequest, session: CloudSession) -> Reply
         }
     }
     success(request.name, Data { summary, cloud: .Some(report) })
+}
+
+// Never substitute a newer job for the caller's approved request. Cloud's
+// selected check is not evidence that public traffic or a route is healthy.
+priv fn cloud_select_release(mut report: CloudReport, id: u64) fails { Diagnostic } {
+    let found: Vec<CloudRelease> = []
+    for row in report.history {
+        if row.id != id { continue }
+        if !found.is_empty() || row.edition == 0 || !pkg_label(row.operation) || !pkg_label(row.state) ||
+            (report.selected == id && row.state != "verified") { fail cloud_invalid() }
+        found.push(row.clone())
+    }
+    if found.is_empty() {
+        fail cloud_problem("RELEASE", "The release is outside this project's last 12 checks. Review the full history in the editor.")
+    }
+    report.history = found
 }
 
 priv fn cloud_execute(request: CloudRequest) -> Reply

@@ -1,0 +1,104 @@
+namespace vamp_test
+
+// A real, independently pinned HTTP member exercises both the executable
+// boundary and the process cleanup path without a Cloud account or Docker.
+priv fn workload_fixture(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/services/weather")?
+    std.sys.write_text("$root/workspace.blood", r#"Workspace {
+    members: ["services/*"]
+    toolchain: "0.0.24"
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] },
+        Grant { via: ["http", "tls"], caps: [.Fs] },
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
+"#)?
+    std.sys.write_text("$root/services/weather/package.blood", r#"Package {
+    name: "weather"
+    version: "0.1.0"
+    entry: "weather.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}
+"#)?
+    std.sys.write_text("$root/services/weather/main.blood", r#"namespace weather
+
+priv layer Weather: http.App {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/station/healthy", 1)?
+    }
+    fn handle(mut request: http.Request) -> http.Response {
+        http.unmatched_response(request) ?? http.Response.ok("sunny")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals }
+    fails { std.sys.IoError, http.RouteConflict } {
+    if std.sys.Env.var("BIND") != .Some("127.0.0.1") { return 2 }
+    let port = std.num.parse_u16(std.sys.Env.var("PORT") ?? "") ?? return 2
+    let stop = std.sys.Signals.open([.Term])?
+    defer { let _ = try stop.close() }
+    let listener = http.listen_on(http.LOOPBACK, port)?
+    defer std.sys.Net.close_quiet(move listener)
+    provide { Weather } {
+        http.serve_on_signals(listener, stop, .{ drain_ms: 500 }, |_elapsed| .Continue)?
+    }
+    0
+}
+"#)?
+}
+
+@timeout(ms: 1_800_000)
+test "offline plans, real readiness, failure cleanup and public asset checks preserve workspace inputs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let bin = tmp.join("vamp")?
+        stage_cli(bin)?
+        let root = tmp.join("multi package")?
+        workload_fixture(root)?
+        let _ = compiler_ok(root, ["pkg", "lock"])?
+        let lock = std.sys.Fs.read("$root/package.lock")?
+        let ip = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail std.NotFound {}
+        let port = {
+            let socket = std.sys.Net.listen(.V4 { ip, port: 0 }, .{})?
+            defer std.sys.Net.close_quiet(move socket)
+            std.sys.Net.local_port(socket)?
+        }
+        let args: Vec<str> = ["--project", "forecast", "--package", "weather", "--mode", "server",
+            "--port", "$port", "--storage", "stateless", "--json", "--ready", "/station/healthy"]
+        let preview: Vec<str> = ["deploy", "--dry-run"]
+        let verify: Vec<str> = ["cloud", "verify"]
+        for arg in args {
+            preview.push(arg.clone())
+            verify.push(arg.clone())
+        }
+        let plan = std.json.decode<CliResponse>(scaffold_ok(bin, root, preview)?)?.data.get("deployment")?.clone()
+        assert plan.get("dry_run")? == .Bool(true) && plan.get("built")? == .Bool(false)
+        assert plan.get("workload")?.get("member")? == .Str("services/weather")
+        assert !std.sys.Fs.exists("$root/target/weather")?
+        std.sys.Fs.make_dir_all("$root/target")?
+        std.sys.write_text("$root/target/weather", "keep")?
+        let result = std.json.decode<CliResponse>(scaffold_ok(bin, root, verify)?)?
+        let checked = result.data.get("deployment")?
+        assert checked.get("built")? == .Bool(true) && checked.get("cloud_contacted")? == .Bool(false)
+        assert checked.get("deployed")? == .Bool(false) && checked.get("workload")?.get("verified")? == .Bool(true)
+        assert checked.get("workload")?.get("shutdown")? == .Bool(true)
+        verify[verify.len() - 1] = "/missing"
+        let refused = app_invoke(bin, root, verify)?
+        assert refused.status == .Code(1) && refused.stdout.contains("VAMP_DEPLOY_READY")
+        let reuse = std.sys.Net.listen(.V4 { ip, port }, .{})?
+        std.sys.Net.close(move reuse)?
+        std.sys.Fs.make_dir_all("$root/target/public")?
+        std.sys.write_text("$root/target/public/index.html", "Today")?
+        let assets = scaffold_ok(bin, root, ["cloud", "verify", "--project", "forecast", "--package", "weather",
+            "--mode", "static", "--assets", "target/public", "--json"])?
+        let report = std.json.decode<CliResponse>(assets)?
+        let inventory = report.data.get("deployment")?.get("workload")?
+        assert inventory.get("files")?.as_u64() == .Some(1) && inventory.get("bytes")?.as_u64() == .Some(5)
+        assert std.sys.Fs.read("$root/package.lock")? == lock
+        assert std.sys.Fs.read_text("$root/target/weather")? == "keep"
+        assert std.sys.Fs.read_text("$root/target/public/index.html")? == "Today"
+    }
+}

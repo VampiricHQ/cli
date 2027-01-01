@@ -1,0 +1,107 @@
+# Plan and verify a Blood app locally
+
+Development builds can plan a deployment and check local artifacts without a
+Cloud account. Choose a workspace member by its **package name**. All paths
+are relative to the workspace root. Use the project's pinned Blood compiler
+and restore its locked dependencies first. Run `vamp workspace` to see the
+members. Generated Vampiric Web apps keep their [existing deployment
+plan](../README.md#preview-a-deployment) without `--package` or `--mode`.
+
+## Static sites
+
+For a Blood Web exporter named `landing`, plan the build and then check the
+directory produced by your usual export command.
+
+```sh
+vamp deploy --dry-run --project garden --package landing --mode static --assets target/site
+vamp cloud verify --project garden --package landing --mode static --assets target/site --json
+```
+
+The plan reads frozen package metadata and shows the compiler command.
+Verification checks an **existing export**. It does not run the exporter or
+rebuild browser assets. A successful check requires a nonempty `index.html`.
+It reports the public file count, bytes and SHA-256 of the sorted inventory.
+The limits are 25,000 files, 2,048 directories and 200 MiB in total.
+
+A Blood Web static export can contain `.bw-manifest`, `build-manifest.json`
+and `_headers`. Vamp omits these three regular files at the export root
+from the public inventory and leaves them on disk. Review host-specific
+header rules separately. Keep credentials, source, databases and symlinks
+outside public directories. Review all files before sharing an export.
+
+## Stateless HTTP services
+
+For an HTTP package named `weather`, choose an unused port from 1024 through
+65535 and supply a readiness path without a query string.
+
+```sh
+vamp deploy --dry-run --project garden --package weather --mode server \
+  --port 8080 --ready /station/healthy --storage stateless --json
+
+vamp cloud verify --project garden --package weather --mode server \
+  --port 8080 --ready /station/healthy --storage stateless --json
+```
+
+Add `--assets public` to include a prepared client directory. The plan shows
+the start command and its environment. A server must honor `BIND=127.0.0.1`
+and `PORT`, respond to the specified GET with HTTP 200, and exit successfully
+within five seconds of SIGTERM. During verification Vamp copies any requested
+assets to the temporary working directory and sets `ASSET_ROOT` to their
+relative path. A readiness check alone cannot verify browser behavior.
+
+**Only verify code you trust.** Server verification builds a frozen release
+for the local Linux host and runs it with your user permissions. The process
+has a temporary working directory and a minimal environment. It has no
+filesystem or network sandbox. The verifier checks that the executable and
+staged assets are unchanged and removes the temporary copy on exit. The
+compiler can still populate its own caches. Cross-target planning supports
+`--target linux-x64` and `--target linux-arm64`.
+
+`--storage stateless` is your declaration. The planner also checks runtime
+dependency chains for known local database packages, including SQLite and
+Hemocortex. It refuses `--storage persistent` and detected local storage.
+It cannot infer how arbitrary code writes files. Use a host with durable
+storage or a separate database service if the app needs persistence.
+
+## Read the result
+
+`vamp cloud deploy --dry-run` is another spelling of `vamp deploy --dry-run`.
+The project slug and environment identify an intended destination only.
+Planning accepts `preview`, `staging` and `production`. Verification runs
+only for `preview`. Neither command uploads source or contacts Cloud.
+
+With `--json` inspect `data.deployment` for the lock digest, build and output.
+`workload` contains the selected member, framework and runtime requirements.
+A successful local check sets `workload.verified` and reports a revision
+digest over Blood source and the lockfile. The binary and asset digests are
+separate. `built` is false for a checked static export. `cloud_contacted`,
+`remote_verified` and `deployed` remain false.
+
+## Follow a local Cloud check
+
+[Sign in to a disposable loopback editor](../README.md#connect-a-local-cloud-editor).
+Use its **numeric hosting project ID** and the same package on each command.
+
+```sh
+vamp cloud link --project 3 --package weather
+vamp deploy --rehearse --edition 1 --package weather
+```
+
+Read the project, lock and artifact digests. To queue the editor's fixed
+fixture, repeat the rehearsal with `--apply CODE` from that review. Follow
+the returned check ID from another CLI process, for example check 7.
+
+```sh
+vamp cloud status --package weather --release 7
+vamp cloud logs --package weather --release 7 --json
+vamp cloud logout
+```
+
+The CLI keeps the link in that member's `tmp/vamp/cloud-link.json`. It
+checks the owner, editor origin, package and workspace lock on reuse.
+`--release` selects exactly one of the last 12 checks. A missing check
+returns `VAMP_CLOUD_RELEASE`. The editor's current selection and pending
+check remain visible separately. Logs describe release checks. The editor
+checks only its prepared editions. It never receives the local build from
+`cloud verify`. Hosted transfers, traffic changes, promotion and domain
+operations are unavailable.

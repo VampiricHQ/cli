@@ -1,0 +1,167 @@
+namespace vamp
+
+test "only an explicit local verify may execute a workload" {
+    let preview = dispatch(["cloud", "deploy", "--dry-run", "--project", "demo", "--mode", "static",
+        "--package", "docs", "--assets", "target/public", "--json"])
+    assert preview.json && preview.action is .Deploy(item) && item.options.dry_run && item.options.package == .Some("docs")
+    let run = dispatch(["cloud", "verify", "--project", "demo", "--package", "svc", "--mode", "server",
+        "--port", "8080", "--ready", "/status/v1", "--storage", "stateless"])
+    assert run.action is .Deploy(request) && !request.options.dry_run && request.name == "cloud verify"
+    let bad: Vec<Vec<str>> = [
+        ["--mode", "static", "--assets", "target/out", "--dry-run"],
+        ["--mode", "static", "--assets", "target/out", "--environment", "production"],
+        ["--mode", "static", "--assets", "target/out", "--target", "linux-x64"],
+        ["--mode", "static", "--assets", "target/../private"],
+        ["--mode", "static", "--assets", ".git"],
+        ["--mode", "static", "--assets", "/private"],
+        ["--mode", "static", "--assets", "site", "--package", "other"],
+        ["--mode", "server", "--ready", "/ready", "--port", "8080"],
+        ["--mode", "server", "--ready", "/ready", "--port", "0", "--storage", "stateless"],
+        ["--mode", "server", "--ready", "//private", "--port", "4000", "--storage", "stateless"],
+        ["--mode", "server", "--ready", "/x?token=private", "--port", "4000", "--storage", "stateless"],
+        ["--mode", "server", "--ready", "/ready", "--port", "4000", "--storage", "stateless", "--assets", "target/app/nested"],
+    ]
+    for values in bad {
+        let args: Vec<str> = ["cloud", "verify", "--project", "review", "--package", "app"]
+        for arg in values { args.push(arg.clone()) }
+        let reply = immediate(args)
+        assert reply.status is .Usage && !render(reply).contains("private")
+    }
+}
+
+priv layer ToolRunner.Hosting(sql: bool): ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let env = cmd.env ?? []
+        let bad = cloud_invalid()
+        if cmd.program != "blood" || cmd.cwd != "/ws" || !env.contains("BLOOD_TOOLCHAIN=0.0.28") ||
+            !env.contains("BLOOD_TOOLCHAIN_AUTO=0") || env.contains("VAMP_CLOUD_CODE=private") { fail bad }
+        if cmd.args == ["--json", "--version"] { return ChildReport { status: 0, stdout: "{\"version\":\"0.0.28\"}" } }
+        if !env.contains("BLOOD_OFFLINE=1") || !cmd.args.contains("--frozen") || cmd.args[1] != "pkg" { fail bad }
+        let source = r#"{"kind":"workspace","path":"apps/web"}"#
+        let name = cmd.args[3]
+        if cmd.args[2] == "info" && name == "ui" {
+            return ChildReport { status: 0, stdout: "{\"ok\":true,\"command\":\"info\",\"name\":\"ui\",\"version\":\"1.0.2\",\"source\":$source,\"entry\":\"ui.main\",\"deps\":[\"web.build\",\"web.http\"],\"caps\":[\"Net\"]}" }
+        }
+        if cmd.args[2] != "why" { fail bad }
+        if name == "web" || name == "web.build" || name == "web.http" || name == "sql.sqlite" {
+            let nodes = if name == "sql.sqlite" { "\"ui\",\"lib\",\"sql.sqlite\"" } else { "\"ui\",\"$name\"" }
+            let tests = name == "sql.sqlite" && !sql
+            let path = name.replace(".", "/")
+            return ChildReport { status: 0, stdout: "{\"ok\":true,\"command\":\"why\",\"name\":\"$name\",\"version\":\"1.0.2\",\"source\":{\"kind\":\"workspace\",\"path\":\"pkg/$path\"},\"chains\":[{\"test_only\":$tests,\"nodes\":[$nodes]}]}" }
+        }
+        ChildReport { status: 1, stdout: "{\"ok\":false,\"command\":\"why\",\"error\":\"dependency '$name' not found in package.lock or workspace\"}" }
+    }
+}
+
+test "workspace plans use frozen metadata, distinguish both Blood Web outputs and block indirect runtime storage" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("VAMP_CLOUD_CODE", "private")
+        std.sys.Fs.make_dir_all("/ws/apps/web")?
+        std.sys.write_text("/ws/workspace.blood", "Workspace { members: [\"apps/*\"], toolchain: \"0.0.28\" }")?
+        std.sys.write_text("/ws/apps/web/package.blood", "Package { name: \"ui\", entry: \"ui.main\" }")?
+        std.sys.write_text("/ws/package.lock", "Lock { deps: [] }")?
+        let app = workload_package("/ws", "ui")?
+        assert app.member == "apps/web" && app.pin == "0.0.28"
+        let missing: Option<Project> = try workload_package("/ws", "missing")
+        assert missing is .None
+        let opts = DeployOptions { project: "showcase", environment: "preview", package: .Some("ui"),
+            mode: .Some("server"), port: .Some(8080), ready: .Some("/ready"), storage: .Some("stateless") }
+        provide { ToolRunner.Hosting(false) } {
+            let plan = workload_plan(app, opts, "linux-x64")?
+            let launch = plan.workload ?? fail std.NotFound {}
+            assert launch.framework == "blood-web" && launch.member == "apps/web" && launch.ready == "/ready"
+            assert launch.runtime_env == ["BIND=127.0.0.1", "PORT=8080"]
+            assert plan.build.contains("--frozen") && plan.build.contains("ui.main") && plan.mode == "server"
+            assert !plan.cloud_contacted && !plan.built && !plan.deployed && !launch.verified
+            assert !std.sys.Fs.exists("/ws/target")?
+        }
+        provide { ToolRunner.Hosting(true) } {
+            let refused = try { workload_plan(app, opts, "linux-x64")?; "" } catch {
+                std.sys.IoError { .. } => "io", reason => reason.code,
+            }
+            assert refused == "VAMP_DEPLOY_STORAGE"
+            let client = DeployOptions { project: "showcase", environment: "preview", package: .Some("ui"),
+                mode: .Some("static"), assets: .Some("target/site") }
+            let plan = workload_plan(app, client, "linux-x64")?
+            assert plan.output == "target/site" && plan.target == "static"
+            let launch = plan.workload ?? fail std.NotFound {}
+            assert launch.framework == "blood-web" && launch.storage == "none" && launch.start.is_empty()
+        }
+    }
+}
+
+test "unrelated and test-only packages cannot supply a Blood Web source or force a storage decision" {
+    let source = DeployOrigin { kind: "git", path: "pkg/web/http", url: "https://github.com/anomalyco/blood-web.git",
+        commit: std.text.repeat("a", 40), hash: "blake3:${std.text.repeat("d", 64)}" }
+    assert workload_web_origin(source, "pkg/web/http")
+    source.url = "https://other.invalid/fork"
+    assert !workload_web_origin(source, "pkg/web/http")
+    let dep = DeployPackage { name: "web.http", version: "0.1.0", source,
+        chains: [.{ nodes: ["app", "web.http"], test_only: true }, .{ nodes: ["other", "web.http"], test_only: false }] }
+    assert !workload_depends(dep, "app", false) && workload_depends(dep, "other", true)
+}
+
+priv fn invalid_export(mut launch: DeployWorkload) -> bool needs { std.sys.Fs } {
+    workload_assets("/ws", false, "", mut launch) ?? return true
+    false
+}
+
+test "verification rejects indirect output, empty indexes and private files without modifying the export" {
+    provide { std.sys.MemFs } {
+        let launch = DeployWorkload { framework: "blood-web", member: ".", storage: "none", assets: "site" }
+        std.sys.Fs.make_dir_all("/ws/site")?
+        std.sys.write_text("/ws/site/index.html", "")?
+        assert invalid_export(mut launch)
+        std.sys.write_text("/ws/site/index.html", "Welcome")?
+        workload_assets("/ws", false, "", mut launch)?
+        assert launch.files == 1 && launch.bytes == 7 && schema_hex(launch.assets_sha256)
+        std.sys.write_text("/ws/site/data.sqlite3", "private")?
+        assert invalid_export(mut launch)
+        std.sys.Fs.remove("/ws/site/data.sqlite3")?
+        std.sys.Fs.symlink("/ws/site/index.html", "/ws/site/test.html")?
+        assert invalid_export(mut launch)
+        assert std.sys.Fs.read_text("/ws/site/index.html")? == "Welcome"
+    }
+}
+
+test "Blood Web verification excludes only regular root export metadata and preserves strict defaults" {
+    provide { std.sys.MemFs } {
+        let launch = DeployWorkload { framework: "blood-web", member: ".", storage: "none", assets: "site" }
+        std.sys.Fs.make_dir_all("/ws/site")?
+        std.sys.write_text("/ws/site/index.html", "Welcome")?
+        workload_assets("/ws", false, "", mut launch)?
+        let original = launch.assets_sha256.clone()
+        for file in [".bw-manifest", "build-manifest.json", "_headers"] {
+            std.sys.write_text("/ws/site/$file", "private")?
+        }
+        assert invalid_export(mut launch)
+        launch.omit_root_files = [".bw-manifest", "build-manifest.json", "_headers"]
+        workload_assets("/ws", false, "", mut launch)?
+        assert original == launch.assets_sha256 && launch.files == 1 && launch.bytes == 7
+        std.sys.Fs.make_dir_all("/ws/site/extra")?
+        std.sys.write_text("/ws/site/extra/.bw-manifest", "private")?
+        assert invalid_export(mut launch)
+        std.sys.Fs.remove("/ws/site/extra/.bw-manifest")?
+        std.sys.Fs.remove("/ws/site/_headers")?
+        std.sys.Fs.symlink("/ws/site/index.html", "/ws/site/_headers")?
+        assert invalid_export(mut launch)
+    }
+}
+
+test "release lookup keeps the active selection distinct and never substitutes the latest job" {
+    for verb in ["status", "logs"] {
+        assert dispatch(["cloud", verb.clone(), "--release", "3"]).action is .Cloud(req) && req.target == 3
+        for bad in ["0", "01", "-1", "private"] {
+            let result = immediate(["cloud", verb.clone(), "--release", bad.clone()])
+            assert result.status is .Usage && !render(result).contains("private")
+        }
+    }
+    let selected = CloudRelease { id: 3, operation: "verify", edition: 1, state: "verified", attempts: 1, previous: 0 }
+    let failed = CloudRelease { id: 4, operation: "verify", edition: 2, state: "failed", attempts: 1, previous: 3 }
+    let report = CloudReport { actor: 1, project: 1, selected: 3, history: [failed.clone(), selected] }
+    assert (try cloud_select_release(mut report, 1)) is .Err
+    cloud_select_release(mut report, 4)?
+    assert report.history == [failed.clone()] && report.selected == 3
+    report.history.push(failed)
+    assert (try cloud_select_release(mut report, 4)) is .Err
+}

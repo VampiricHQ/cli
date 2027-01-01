@@ -298,6 +298,10 @@ while the destination is absent.
 
 ## Preview a deployment
 
+For plain Blood services and Blood Web exports, [select a workspace package
+and verify the result locally](docs/cloud-operations.md) with `vamp cloud verify`.
+You can also follow a specific local Cloud editor check with `--release ID`.
+
 Development builds can check an app's private `config/deployment.json`
 before packaging. Serialize the current Web route plan with
 `std.json.encode(plan.deployment(providers)?)` when routes or providers change.

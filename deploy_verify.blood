@@ -1,0 +1,139 @@
+namespace vamp
+
+priv fn workload_assets(root: str, server: bool, stage: str, mut workload: DeployWorkload)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let path = workload.assets
+    if path.is_empty() { return }
+    let invalid = Diagnostic { code: "VAMP_DEPLOY_ASSETS", message: "Use a prepared public directory with ordinary files. Static exports need a nonempty index.html. Keep build receipts, databases and source files outside it." }
+    if !inspect_path(root, path, true)? { fail invalid }
+    let source = "$root/$path"
+    let inventory = SiteInventory {}
+    site_inventory(source, "", mut inventory, workload.omit_root_files) ?? fail invalid
+    let digest = inventory_digest(mut inventory)
+    if inventory.files == 0 || (!server && !inspect_path(source, "index.html", false)?) { fail invalid }
+    for entry in inventory.entries {
+        let file = entry.path.ascii_lower_str()
+        if file.ends_with(".blood") || file.ends_with(".sqlite") || file.ends_with(".sqlite3") ||
+            file.ends_with(".db") || file.ends_with(".pem") || file.ends_with(".key") ||
+            file == "package.lock" || file == "_headers" || file == "build-manifest.json" { fail invalid }
+        if !server { continue }
+        let target = "$stage/$path/${entry.path}"
+        if file.ends_with("/") { std.sys.Fs.make_dir_all(target)? }
+        else {
+            std.sys.Fs.make_dir_all(std.path.parent(target) ?? fail invalid)?
+            let _ = std.sys.Fs.copy_file_with("$source/${entry.path}", target, .{ overwrite: .FailIfExists })?
+        }
+    }
+    if server {
+        let copied = SiteInventory {}
+        if site_digest("$stage/$path", mut copied)? != digest { fail invalid }
+    }
+    workload.assets_sha256 = digest
+    workload.files = inventory.files
+    workload.bytes = inventory.bytes
+}
+
+// Check port availability before launching the reviewed program. Avoid
+// mistaking a pre-existing service for a successful readiness response.
+priv fn workload_probe(stage: str, plan: DeployPlan, workload: DeployWorkload)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Process, http.Client } fails { Diagnostic } {
+    let problem = Diagnostic { code: "VAMP_DEPLOY_READY", message: "The temporary server did not return HTTP 200 from the specified readiness path.",
+        hint: .Some("Check BIND, PORT and startup requirements. Run the same build locally with the reported environment.") }
+    let port = workload.port ?? fail problem
+    let ip = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail problem
+    let check = std.sys.Net.listen(.V4 { ip, port }, .{}) ??
+        fail Diagnostic { code: "VAMP_DEPLOY_PORT", message: "Choose an unused loopback port for verification." }
+    std.sys.Net.close(move check) ?? fail problem
+    let cmd = rehearsal_process(stage, plan.output, [], [])
+    let env = cmd.env ?? []
+    for field in workload.runtime_env { env.push(field.clone()) }
+    cmd.env = .Some(env)
+    let child = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true) ?? fail problem
+    defer child.abort()
+    let request = http.ClientRequest.get("http://127.0.0.1:$port${workload.ready}").with_max_response_bytes(65_536)
+        .with_timeout(.{ total_ms: 1_000, connect_ms: 300, headers_ms: 500, idle_ms: 500 })
+    for _ in 0..25 {
+        if (child.try_wait() ?? fail problem) is .Some { fail problem }
+        if (try http.Client.execute(request)) is .Ok(response) {
+            if response.status == 200 { break }
+            if response.status != 503 { fail problem }
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    } else { fail problem }
+    if (child.try_wait() ?? fail problem) is .Some { fail problem }
+    let stop = Diagnostic { code: "VAMP_DEPLOY_SHUTDOWN", message: "The temporary server must exit successfully within five seconds of SIGTERM." }
+    if (drain(mut child, .Term, 5_000) ?? fail stop) != .Code(0) { fail stop }
+}
+
+priv fn verify_workload(app: Project, mut plan: DeployPlan)
+    needs { std.sys.Fs, std.sys.Env, ToolRunner, std.sys.Process, std.sys.Net, std.sys.Clock, http.Client }
+    fails { Diagnostic, std.sys.IoError } {
+    let workload = plan.workload.clone() ?? fail pkg_invalid()
+    let server = plan.mode == "server"
+    let tmp = std.r#test.TempDir.new()?
+    defer tmp.close_quiet()
+    let stage = std.sys.Fs.resolve(tmp.path())?
+    if stage.starts_with("${app.workspace}/") {
+        fail Diagnostic { code: "VAMP_DEPLOY_TEMP", message: "Set TMPDIR outside the Blood workspace." }
+    }
+    workload.revision = staged_revision(app.workspace)?
+    workload_assets(app.workspace, server, stage, mut workload)?
+    if server {
+        std.sys.Fs.make_dir_all("$stage/target")?
+        let args: Vec<str> = ["--json"]
+        for i in 1..plan.build.len()-1 { args.push(plan.build[i].clone()) }
+        args.push("$stage/${plan.output}")
+        let cmd = workload_command(app, args)
+        let env = cmd.env ?? []
+        for item in workload.build_env { env.push(item.clone()) }
+        cmd.env = .Some(env)
+        if ToolRunner.run(cmd)?.status != 0 {
+            fail Diagnostic { code: "VAMP_DEPLOY_BUILD", message: "The frozen preview build failed. Check the selected package with vamp check." }
+        }
+        let file = digest_file(stage, plan.output)?
+        workload_probe(stage, plan, workload)?
+        if digest_file(stage, plan.output)? != file { fail cloud_stale() }
+        workload.binary_sha256 = file.sha256
+        workload.shutdown = true
+        plan.built = true
+        if !workload.assets.is_empty() {
+            let verified = SiteInventory {}
+            if site_digest("$stage/${workload.assets}", mut verified)? != workload.assets_sha256 { fail cloud_stale() }
+        }
+    }
+    if deploy_lock(app.workspace)? != plan.lock_sha256 || staged_revision(app.workspace)? != workload.revision { fail cloud_stale() }
+    workload.verified = true
+    plan.workload = .Some(workload)
+    plan.dry_run = false
+}
+
+priv fn run_workload(root: str, request: DeployRequest) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner, std.sys.Process, std.sys.Net, std.sys.Clock, http.Client } {
+    let name = request.name
+    try {
+        let app = workload_package(root, request.options.package ?? fail pkg_invalid())?
+        let plan = workload_plan(app, request.options, host_spelling())?
+        if name == "cloud verify" { verify_workload(app, mut plan)? }
+        let w = plan.workload.clone() ?? fail pkg_invalid()
+        let build = std.text.join(plan.build, " ")
+        let title = if plan.dry_run { "Dry run" } else { "Local verification" }
+        let text = "$title  ${plan.project} / ${plan.environment}\n${plan.app} ${plan.version}  ${w.framework}  ${plan.mode}  Blood ${plan.blood}"
+        text.push("\nMember  ${w.member}\nLock SHA-256  ${plan.lock_sha256}\nBuild  $build\nOutput  ${plan.output}")
+        if !w.assets.is_empty() { text.push("\nAssets  ${w.assets}") }
+        if !w.omit_root_files.is_empty() { text.push("\nExclude from public files  ${std.text.join(w.omit_root_files, ", ")}") }
+        if plan.mode == "server" {
+            text.push("\nBuild environment  ${std.text.join(w.build_env, " ")}")
+            text.push("\nStart  ${std.text.join(w.runtime_env, " ")} ${std.text.join(w.start, " ")}")
+            text.push("\nReadiness  GET ${w.ready}\nStorage  ${w.storage}")
+        }
+        if w.verified {
+            if w.shutdown { text.push("\nReadiness passed. The temporary server stopped cleanly.\nBinary SHA-256  ${w.binary_sha256}") }
+            if w.files > 0 { text.push("\n${w.files} public files  ${w.bytes} bytes\nAssets SHA-256  ${w.assets_sha256}") }
+        } else { text.push("\nNothing was built or run.") }
+        text.push("\nCloud was not contacted. The remote target is unverified. Nothing was deployed.")
+        success(name, Data { summary: text, deployment: .Some(plan) })
+    } catch {
+        std.sys.IoError { .. } => failure(name, Diagnostic { code: "VAMP_DEPLOY_INPUT", message: "Check the local project, public files and temporary directory." }),
+        issue => failure(name, issue),
+    }
+}
