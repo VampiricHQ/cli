@@ -57,9 +57,11 @@ used in the check.
 
 ## Local check on 2027-01-01
 
-Blood 0.0.24 passed six native checks on Linux x64. The installed 0.0.22
-baseline exposed 138 commands. The development candidate reported 0.0.21
-and exposed 270. These results describe those two binaries only.
+Blood 0.0.24 passed six native checks on Linux x64. The
+[published Linux archive](https://github.com/VampiricHQ/cli/releases/tag/v0.0.23)
+passed its SHA-256 check. Its extracted 0.0.23 CLI exposed 138 commands.
+The paired development candidate reported 0.0.21 and exposed 270. The
+installed 0.0.22 baseline gave the same counts as 0.0.23 on these pages.
 
 | Site | Checkout | Source digest prefix | References | In baseline | Marked development | Errors |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
@@ -67,7 +69,7 @@ and exposed 270. These results describe those two binaries only.
 | hemocortex.com | 97cb456 with local edits | `cd6c26c10bd4` | 27 | 13 | 14 | 0 |
 | vampiric.cloud | e70f6d7 | `aa49cb43bbaa` | 3 | 3 | 0 | 0 |
 
-The check exited 1. Both executables returned `VAMP_UNKNOWN_COMMAND` for
+The check exited 1. All three executables returned `VAMP_UNKNOWN_COMMAND` for
 `vamp db`, listed in `vampiric.dev/site/pages/structure.html` on line 134.
 Using `vamp db status` in a temporary copy made the same check pass with
 415 references and no errors. The three site checkouts remained unchanged.
