@@ -133,9 +133,9 @@ fixture, repeat the rehearsal with `--apply CODE` from that review. Follow
 the returned check ID from another CLI process, for example check 7.
 
 ```sh
-vamp cloud status --package weather --release 7
-vamp cloud logs --package weather --release 7 --json
-vamp cloud logout
+vamp cloud status --package weather --release 7 --wait --timeout 120 --json
+vamp logs --package weather --limit 3
+vamp logs --package weather --release 7 --tail --timeout 60
 ```
 
 The CLI keeps the link in that member's `tmp/vamp/cloud-link.json`. It
@@ -146,3 +146,47 @@ check remain visible separately. Logs describe release checks. The editor
 checks only its prepared editions. It never receives the local build from
 `cloud verify`. Hosted transfers, traffic changes, promotion and domain
 operations are unavailable.
+
+### Wait for a result
+
+Use `--wait` with an explicit release ID for a CI check. A plain status
+lookup reports what happened and succeeds even if the selected check
+failed. A wait exits 0 for a verified check. It exits 1 with
+`VAMP_CLOUD_CHECK` for a failed, cancelled, superseded or parked check.
+An unfinished check returns `VAMP_CLOUD_TIMEOUT` when the deadline passes.
+The previous selection stays visible in `data.cloud.selected`. No check
+is submitted, retried or cancelled by waiting.
+
+`vamp logs` and `vamp cloud logs` accept the same options. Use `--limit`
+from 1 through 12 to bound the displayed history. With `--tail`, Vamp polls
+the editor once per second and prints changes to stderr. For one release
+it stops at the same outcomes as `--wait`. Without a release ID it follows
+the project until the observation window ends. Both commands default to
+300 seconds and accept `--timeout` from 1 through 3600 seconds.
+
+For automation, `--json` suppresses progress and returns one final
+response. Inspect `data.cloud_follow` for the outcome, poll and reconnect
+counts and the last observed changes, oldest first. These are snapshots
+of check history. The service does not expose application or build log
+streams. Changes between polls can be missed.
+
+If the editor goes offline, Vamp retries the read within the original
+deadline. Reopen it on the same port. The CLI checks the session, project
+binding and package lock on every poll. A different session or changed
+target stops the command. You can also exit and start a fresh wait for
+the same ID. Run `vamp logout` to revoke the local session.
+
+### Recover an earlier edition
+
+Review the selected release and history first. Choose a previously verified
+release, then review the proposed rollback before approving it.
+
+```sh
+vamp logs --package weather
+vamp rollback --package weather --rehearse --release 4
+```
+
+Repeat the second command with `--apply CODE` from that review. Follow
+the **new** check ID. The editor rechecks the approval against the current
+selection. Rehearsal leaves public traffic and database state unchanged.
+Use the separate database recovery workflow for data changes.

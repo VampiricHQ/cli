@@ -1,0 +1,116 @@
+namespace vamp_test
+
+// Model a short editor restart between two authenticated observations. Only
+// the read route exists, so an attempted re-submission fails the scenario.
+priv layer ReleaseStream(script: std.sync.Channel<str>, token: str): http.Exchange {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/cli/v1/apps/3", 1, .Discard)?
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if req.header("Authorization") != .Some("Bearer $token") { return .Reply(http.Response.status(403)) }
+        let .Ok(step) = script.try_recv() else { return .Reply(http.Response.status(500)) }
+        if step == "offline" { return .Reply(http.Response.text(503, "fixture-private")) }
+        if step == "revoked" { return .Reply(http.Response.text(403, "fixture-private")) }
+        let pending = if step == "running" { 7u64 } else { 0 }
+        let selected = if step == "verified" { 7u64 } else { 4 }
+        let body = r#"{"actor":11,"project":3,"role":"owner","name":"Garden","state":"configured","#
+        body.push("\"pending\":$pending,\"selected\":$selected,\"history\":[")
+        body.push("{\"id\":7,\"edition\":2,\"operation\":\"verify\",\"state\":\"$step\",\"previous\":4,\"attempts\":1},")
+        body.push(r#"{"id":4,"edition":1,"operation":"verify","state":"verified","previous":0,"attempts":1}]}"#)
+        .Reply(http.Response.text(200, body).with_content_type("application/json"))
+    }
+}
+
+priv fn follow_fixture(home: str, origin: str, token: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let app = "$home/garden"
+    std.sys.Fs.make_dir_all("$app/tmp/vamp")?
+    std.sys.Fs.make_dir_all("$home/config/vamp")?
+    std.sys.write_text("$app/workspace.blood", "Workspace {\n members: [\".\"]\n toolchain: \"0.0.24\"\n}\n")?
+    std.sys.write_text("$app/package.blood", "Package {\n name: \"garden\"\n version: \"0.1.0\"\n entry: \"garden.main\"\n}\n")?
+    let lock = "Lock { deps: [] }\n"
+    let digest = std.enc.hex_32(std.crypto.sha256(lock))
+    std.sys.write_text("$app/package.lock", lock)?
+    std.sys.write_text("$app/tmp/vamp/cloud-link.json",
+        "{\"app\":\"garden\",\"origin\":\"$origin\",\"actor\":11,\"project\":3,\"lock_sha256\":\"$digest\"}")?
+    let file = std.sys.AtomicFile.create("$home/config/vamp/cloud.json", 384)?
+    if (try file.write_all("{\"origin\":\"$origin\",\"actor\":11,\"token\":\"$token\"}")) is .Err(error) {
+        file.abort()
+        fail error
+    }
+    file.commit()?
+}
+
+priv fn observe_cli(cli: str, home: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(cli)
+    command.cwd = "$home/garden"
+    command.args = args.clone()
+    command.args.push("--json")
+    command.env = .Some(["XDG_CONFIG_HOME=$home/config", "HOME=$home", "PATH=/absent"])
+    command.timeout_ns = 15_000_000_000
+    std.sys.Process.run_status(command)?
+}
+
+@timeout(ms: 45_000)
+test "Cloud tail reconnects with GET, bounds output and stops on a revoked session" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.tasks.PoolTasks, http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let home = temp.path()
+        let token = std.text.repeat("a", 64)
+        let script = std.sync.Channel.new<str>(8)
+        defer script.release()
+        for step in ["running", "offline", "verified", "failed", "running", "running", "revoked"] {
+            assert script.try_send(step.clone()) is .Ok
+        }
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let origin = "http://127.0.0.1:${handle.port()}"
+        let results = provide { ReleaseStream(script, token) } {
+            scope {
+                let driver = fork {
+                    defer handle.shutdown()
+                    let out = Vec.new<std.sys.Output>()
+                    let calls: Vec<Vec<str>> = [
+                        ["logs", "--tail", "--release", "7", "--timeout", "9"],
+                        ["cloud", "logs", "--limit", "1"],
+                        ["cloud", "status", "--release", "7", "--wait", "--timeout", "1"],
+                        ["cloud", "status", "--release", "7", "--wait", "--timeout", "7"],
+                    ]
+                    if (try follow_fixture(home, origin, token)) is .Ok {
+                        for call in calls {
+                            let result = observe_cli(cli, home, call) ?? break
+                            out.push(move result)
+                        }
+                    }
+                    out
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move driver)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move driver)
+            }
+        }
+        assert results.len() == 4
+        for result in results {
+            assert result.stderr.is_empty() && result.stdout.lines().len() == 1
+            assert !result.stdout.contains(token) && !result.stdout.contains("fixture-private")
+        }
+        let tail = std.json.decode<CliResponse>(results[0].stdout)?
+        assert results[0].status == .Code(0) && tail.ok && tail.command == "logs"
+        let follow = tail.data.get("cloud_follow")?
+        assert follow.get("polls")?.as_u64() == .Some(3) && follow.get("reconnects")?.as_u64() == .Some(1)
+        assert follow.get("outcome")? == .Str("verified")
+        assert results[0].stdout.contains("running") && results[0].stdout.contains("verified")
+        assert results[1].status == .Code(0) && results[1].stdout.contains("failed") && !results[1].stdout.contains("verified")
+        assert results[2].status == .Code(1) && results[2].stdout.contains("VAMP_CLOUD_TIMEOUT")
+        assert results[3].status == .Code(1) && results[3].stdout.contains("VAMP_CLOUD_DENIED")
+        assert !std.sys.Fs.exists("$home/config/vamp/cloud.json")? && script.try_recv() is .Err
+    }
+}

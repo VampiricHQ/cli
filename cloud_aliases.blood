@@ -1,0 +1,45 @@
+namespace vamp
+
+priv fn cloud_short_form(name: str) -> bool {
+    match name {
+        "login" | "logout" | "whoami" | "logs" | "rollback" => true,
+        _ => false,
+    }
+}
+
+// Copy the canonical metadata so help, completions and JSON discovery stay
+// in sync when the editor adds another filter or rehearsal option.
+priv fn cloud_aliases(commands: [Command]) -> Vec<Command> {
+    let aliases = Vec.new<Command>()
+    for command in commands {
+        let name = command.info.path.strip_prefix("cloud ") ?? continue
+        if !cloud_short_form(name) { continue }
+        let info = command.info.clone()
+        info.path = name.clone()
+        info.usage = info.usage.replace("vamp cloud $name", "vamp $name")
+        for i in 0..info.examples.len() {
+            info.examples[i] = info.examples[i].replace("vamp cloud $name", "vamp $name")
+        }
+        aliases.push(.{ info, handler: command.handler })
+    }
+    aliases
+}
+
+// Keep the canonical name in the request through parsing, session selection,
+// approvals and execution. Only the outward command spelling changes.
+priv fn cloud_alias_invocation(entries: Vec<Command>, words: Vec<str>, json: bool) -> Invocation {
+    let name = words[0]
+    let canonical: Vec<str> = ["cloud"]
+    for word in words { canonical.push(word.clone()) }
+    let action = parse_action(entries, canonical)
+    if action is .Print(result) {
+        let reply = result.clone()
+        reply.body.command = name.clone()
+        if reply.body.next == ["vamp help cloud $name"] {
+            reply.body.next = ["vamp help $name"]
+            if !reply.body.errors.is_empty() { reply.body.errors[0].hint = .Some("Try vamp help $name") }
+        }
+        return Invocation { json, action: .Print(reply) }
+    }
+    Invocation { json, action, cloud_alias: name.clone() }
+}

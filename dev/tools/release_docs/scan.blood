@@ -56,11 +56,12 @@ priv fn requires_development(data: Catalog, text: str) -> Option<str> {
 // Public Cloud instructions must not turn a local fixture or offline plan
 // into a claim that the CLI can authenticate against a hosted account.
 priv fn hosted(path: str, text: str, public_instructions: bool) -> bool {
-    if path == "cloud login" {
+    if path == "cloud login" || path == "login" {
         return !text.contains("--origin http://127.0.0.1:") && !text.contains("--origin=http://127.0.0.1:")
     }
     if path == "deploy" || path == "cloud deploy" { return !declares(text, "--dry-run") && !declares(text, "--rehearse") }
-    if path == "cloud rollback" { return !declares(text, "--rehearse") }
+    if path == "cloud rollback" || path == "rollback" { return !declares(text, "--rehearse") }
+    if path == "whoami" || path == "logout" || path == "logs" { return public_instructions }
     if public_instructions && path.starts_with("cloud ") && path != "cloud verify" && path != "cloud canvas" { return true }
     path == "cloud promote" || path == "cloud domains add"
 }

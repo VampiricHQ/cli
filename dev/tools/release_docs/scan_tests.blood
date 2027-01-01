@@ -76,6 +76,13 @@ vamp deploy --dry-run</code></pre>"#)
     assert hosted("cloud whoami", "cloud whoami", true)
     assert !hosted("cloud canvas", "cloud canvas --assets dist", true)
     assert !hosted("cloud whoami", "cloud whoami", false)
+    for command in ["login", "logout", "whoami", "logs", "rollback"] {
+        assert hosted(command, command, true)
+        assert hosted(command, command, false) == hosted("cloud $command", "cloud $command", false)
+    }
+    assert hosted("login", "login --origin https://example.invalid", false)
+    assert !hosted("login", "login --origin http://127.0.0.1:4181", true)
+    assert !hosted("rollback", "rollback --rehearse --release 7", true)
 }
 
 test "real site inputs are mandatory and a missing or empty guide cannot pass" {

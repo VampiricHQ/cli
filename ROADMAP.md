@@ -108,11 +108,14 @@ The community trial also passed with an author's example package beside the publ
 ### 9. Plan and operate Vampiric Cloud deployments
 
 - [x] **[Plan and verify a deployment](docs/cloud-operations.md).** Select a package, inspect assets or the server start command, declare storage and check readiness. `vamp cloud verify` checks an export or builds and probes a local stateless service.
+- [x] **[Follow a local release](docs/cloud-operations.md#follow-a-local-cloud-check).** Wait for an exact check with `vamp cloud status --release ID --wait`, follow changes with `vamp logs --tail` and recover a verified edition with `vamp rollback --rehearse`. The editor owns the queue and can finish checks after Vamp exits.
 - [ ] **Operate a hosted project.** Verify account access and project binding, inspect health and logs, deploy a preview and test promotion, rollback and cleanup. Keep the [service prerequisites and individual checks](#in-development--vampiric-cloud) visible.
 - [x] **[Review a rendered Canvas export](docs/cloud-operations.md#review-a-canvas-export).** Check the `static-v1` inventory against reviewed bytes, enforce a size budget, check links and redirects, and reject known draft markers. Preview the files with [the static server](STATIC.md).
 - [ ] **Authorize and publish a Canvas revision.** Ask Cloud to verify the project, revision, CMS visibility and approval. Reject a stale revision before publishing. Keep visual editing in Canvas. A matching inventory alone cannot verify draft permissions.
 
 **Verified locally on Linux x64 · 2027-01-01** — A real Blood Web static export and HTTP service passed. A SQLite service was refused. The [workspace test](dev/framework/test/deploy_workload_smoke_tests.blood) checked readiness and shutdown. The [editor rehearsal](dev/framework/test/cloud_smoke_tests.blood) used a release ID across processes.
+
+**Local worker · 2027-01-01** — After the CLI and editor exited, a separate worker verified the first edition in Docker. A missing artifact failed the next check and left the first edition selected. A retry succeeded. Rollback restored the first edition from retained bytes with both original inputs unavailable. The dashboard, API and fresh CLI agreed after each restart. This tested selection in a disposable local project. Live traffic during a failed readiness check still needs hosted verification.
 
 **Canvas · 2027-01-01** — `vamp cloud canvas` reproduced Cloud's recorded inventory digest for a real four-page, seven-file local export at the exact byte limit. [Unit tests](canvas_tests.blood) rejected changed bytes, broken links, leaked draft markers and symlinks. The [executable test](dev/framework/test/canvas_smoke_tests.blood) verified redacted output and exit codes without a compiler, account or project. The Cloud CLI API has no Canvas revision endpoint yet.
 
@@ -340,7 +343,7 @@ The [source commands](README.md#manage-blood-toolchains) use the installed Blood
 - [x] Provision both compilers from an empty temporary home on Linux x64. Reject an unavailable version, disable downloads, run the two-version smoke test and verify restoration.
 - [x] Interrupt an upgrade and run concurrent installations in a disposable home. Verify that the previous compiler still builds the library and runs its tests.
 - [x] Rehearse the [Linux x64 job](.github/workflows/blood-toolchains.yml) from a clean home, including offline setup and live interrupted downloads.
-- [ ] Confirm the [two-version smoke test](dev/framework/test/blood_manager_smoke_tests.blood) passes on the hosted Linux x64 runner. Repeat it on each additional supported host.
+- [x] Confirm the [two-version smoke test](dev/framework/test/blood_manager_smoke_tests.blood) on the hosted Linux x64 runner. [GitHub Actions on `fac1d3d`](https://github.com/VampiricHQ/cli/actions/runs/53167558983/job/164641959613) verified Blood 0.0.24 and 0.0.28 and passed both offline smoke tests. Repeat on each additional supported host.
 
 ## In development · Hemocortex Studio
 
@@ -400,8 +403,9 @@ Use the [Supabase product areas](https://supabase.com/docs) as a checklist for f
 
 The local Cloud editor lets us rehearse account and release workflows on loopback. The [account and project tests](dev/framework/test/cloud_smoke_tests.blood) target a disposable local instance. Hosted access and deployments require separate verification.
 
-- [x] Exchange a dashboard code for a local session, verify account and project ownership, bind a generated app to the selected project and lockfile, and revoke the session.
-- [x] Rehearse a local release from the CLI. Check an exact edition and retry or roll back through the editor’s existing queue. Verify that another CLI process and the dashboard agree after reopening the journal. The CLI suite supplies the worker outcome. The Cloud project also recorded a separate local Docker run with two editions and a rollback.
+- [x] Exchange a dashboard code for a local session, verify ownership, bind the project and lockfile, and revoke the session. The [account checks](dev/framework/test/cloud_smoke_tests.blood) cover cancelled and superseded codes. Cloud's local service tests cover expiry. [Short commands](cloud_aliases_tests.blood) share the session and approval rules with `vamp cloud`.
+- [x] Rehearse, retry and roll back checks through the local queue. Repeating an approved submission returned the existing check. A stale approval was refused. The CLI suite supplies worker outcomes. The separate Docker runs above used the development editor and a real worker.
+- [x] Follow a check across a temporary disconnect. Bound the history with `--limit`, return one JSON response and stop on timeout, changed bindings or revoked access. [Follow tests](cloud_follow_tests.blood) and the [executable test](dev/framework/test/cloud_follow_smoke_tests.blood) cover polling and failure handling. The editor exposes release checks only. Application and build logs still require service support.
 
 - [x] [Preview a local build](README.md#preview-a-deployment) with `vamp deploy --dry-run --project garden`. Report the requested environment, build inputs, lock digest, command and output for static, native and mixed apps. Keep the remote project explicitly unverified.
 - [x] Extend [offline planning](docs/cloud-operations.md) to Blood Web static and server apps and plain Blood HTTP services. Select a workspace member, show the asset root or start command, and verify the port, readiness and persistence requirements before proposing a host.

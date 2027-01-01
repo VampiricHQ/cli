@@ -353,6 +353,13 @@ digest in `tmp/vamp/cloud-link.json`. If a value changes, check the new
 destination and lock first. Use `vamp cloud link --project 3 --replace` to
 accept the change. Logs show the most recent 12 release checks.
 
+The short forms `vamp login`, `vamp whoami`, `vamp logout`, `vamp logs` and
+`vamp rollback` use the same local Cloud session, options and approvals.
+Use `vamp logs --limit 3` for the latest three checks. After submitting a
+check, [follow its exact ID](docs/cloud-operations.md#follow-a-local-cloud-check)
+with `vamp cloud status --release 7 --wait --timeout 120 --json`. Replace 7
+with the ID returned by the editor.
+
 For a prepared local fixture, review `vamp deploy --rehearse --edition 1`.
 Check the project and artifact digests and repeat with `--apply CODE` to
 queue verification. Cloud owns the queue and records the result after the

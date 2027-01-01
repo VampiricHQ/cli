@@ -136,7 +136,13 @@ test "Cloud login, project linking and revocation survive separate CLI processes
         let project = location.strip_prefix("/apps/")?
         let id = project.parse_u64() ?? fail std.NotFound {}
         assert id > 0 && project == "$id"
+        // Issuing a second hosting code invalidates the first. A refused
+        // exchange must leave the newer code usable in another process.
+        let superseded = cloud_test_code(origin, cookie, proof)?
         let code = cloud_test_code(origin, cookie, proof)?
+        let replaced = cloud_test_call(ctx, "login", 1, "", superseded)?
+        assert replaced.errors[0].get("code")? == .Str("VAMP_CLOUD_DENIED")
+        assert !std.sys.Fs.exists(session)? && !std.sys.Fs.exists(link)?
         let login = cloud_test_call(ctx, "login", 0, "", code)?
         let user = login.data.get("cloud")?
         assert user.get("email")? == .Str("owner@field.test") && (user.get("actor")?.as_u64() ?? 0) > 0
@@ -180,6 +186,14 @@ test "Cloud login, project linking and revocation survive separate CLI processes
         let used = cloud_test_call(ctx, "login", 1, "", code)?
         assert used.errors[0].get("code")? == .Str("VAMP_CLOUD_DENIED")
         assert !std.sys.Fs.exists(session)?
+        // Cancel a pending sign-in in Account before the CLI exchanges it.
+        // Keep the app's existing binding ready for the next valid session.
+        let pending = cloud_test_code(origin, cookie, proof)?
+        let _ = cloud_test_form(origin, "/account/cli-revoke", cookie, proof, "", 303)?
+        let cancelled = cloud_test_call(ctx, "login", 1, "", pending)?
+        assert cancelled.errors[0].get("code")? == .Str("VAMP_CLOUD_DENIED")
+        assert !std.sys.Fs.exists(session)? && std.sys.Fs.read_text(link)? == record
+        assert std.sys.Fs.read_text(lock)? == original
         let fresh = cloud_test_code(origin, cookie, proof)?
         let _ = cloud_test_call(ctx, "login", 0, "", fresh)?
         let _ = cloud_test_call(ctx, "status", 0)?

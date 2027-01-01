@@ -30,6 +30,7 @@ priv fn preview_commands() -> Vec<Command> {
             examples: ["vamp $path --dry-run --project garden --json", "vamp $path --rehearse --edition 1"], requires_app: true, mutating: true,
         } })
     }
+    for alias in move cloud_aliases(commands) { commands.push(alias) }
     commands
 }
 

@@ -27,7 +27,7 @@ priv fn parse_rehearsal(name: str, args: Vec<str>) -> Action {
         }
         if !request.operation.is_empty() { return cloud_options_error(name) }
         let target = std.num.parse_u64(value) ?? return cloud_options_error(name)
-        if target == 0 || "$target" != value { return cloud_options_error(name) }
+        if target == 0 || target > 9_223_372_036_854_775_807 || "$target" != value { return cloud_options_error(name) }
         request.target = target
         if name == "cloud rollback" && option == "--release" { request.operation = "rollback" }
         else if name != "cloud rollback" && option == "--retry" { request.operation = "retry" }
@@ -50,8 +50,9 @@ priv fn rehearsal_report(request: CloudRequest, link: CloudLink, report: CloudRe
         if report.state != "queued" && report.state != "replayed" { fail cloud_invalid() }
         if report.history.is_empty() || report.history[0].operation != request.operation { fail cloud_invalid() }
         let member = if request.package.is_empty() { "" } else { " --package ${request.package}" }
-        text.push("\nCheck #${report.history[0].id}. Follow it with vamp cloud status --release ${report.history[0].id}$member.")
+        text.push("\nCheck #${report.history[0].id}. Follow it with vamp cloud status --release ${report.history[0].id} --wait$member.")
     }
+    if request.operation == "rollback" { text.push("\nApp rollback leaves database state unchanged.") }
     text.push("\nNo local source was uploaded. Public traffic is unchanged.")
     success(request.name, Data { summary: text, cloud: .Some(report.clone()) })
 }

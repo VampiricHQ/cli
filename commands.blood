@@ -176,7 +176,7 @@ priv enum Action {
     ExtensionFlow(ExtensionRequest),
     Assets(AssetRequest), Credentials(str)
 }
-priv struct Invocation { json: bool, action: Action }
+priv struct Invocation { json: bool, action: Action, cloud_alias: str = "" }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
     if topic.is_empty() {
@@ -185,6 +185,10 @@ priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
     let path = std.text.join(topic, " ")
     for entry in entries {
         if entry.info.path == path { return success("help", Data { commands: [entry.info.clone()] }) }
+    }
+    // A pasted Cloud argument may be a credential or an approval code.
+    if topic[0] == "cloud" || cloud_short_form(topic[0]) {
+        return usage_error("help", code: "VAMP_UNKNOWN_COMMAND", message: "Unknown Cloud help topic.", next: "vamp cloud")
     }
     unknown(entries, path)
 }
@@ -520,6 +524,9 @@ priv fn dispatch_with(entries: Vec<Command>, argv: Vec<str>) -> Invocation {
     if json && words.len() >= 2 && words[0] == "db" && words[1] == "studio" && words.contains("--mcp") {
         return Invocation { json: false, action: .Print(usage_error("db studio", code: "VAMP_INVALID_ARGUMENT",
             message: "MCP uses its own stdio framing. Omit --json.", next: "vamp help db studio")) }
+    }
+    if cloud_short_form(words[0]) && entries.any({ entry => entry.info.path == words[0] }) {
+        return cloud_alias_invocation(entries, words, json)
     }
     let action = parse_action(entries, words)
     if json && action is .NativeBlood(args) {

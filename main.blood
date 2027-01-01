@@ -18,7 +18,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { execute_deploy_plan(request) },
         .Cloud(request) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_cloud(request) },
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_cloud_command(request, plan.json) },
         .DbService(name) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live } { run_db_service(name) },
         .Blood(request) => provide { ToolRunner.Local } { execute_blood(request) },
         .ProjectSetup(options) => provide { ToolRunner.Local } { execute_project_setup(options) },
@@ -130,6 +130,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
                                   std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } { execute_new(request) },
         .Destroy(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_destroy(request) },
     }
+    if !plan.cloud_alias.is_empty() { reply.body.command = plan.cloud_alias }
     reply.json = plan.json
     if width is .Some(columns) && !reply.body.errors.is_empty() && reply.body.errors[0].code == "VAMP_COMING_SOON" {
         provide { std.sys.Clock.Live } { coming_soon(columns) }
