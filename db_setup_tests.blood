@@ -1,0 +1,75 @@
+namespace vamp
+
+test "setup checks the existing framework layout and avoids duplicate routes" {
+    provide { std.sys.MemFs } {
+        let data = Data { summary: "schema-data" }
+        std.sys.Fs.make_dir_all("/app/src/app")?
+        for kind in ["javascript", "nextjs", "rails"] {
+            assert !setup_backend("/app", kind, .None, data, false).body.ok
+        }
+        std.sys.write_text("/app/package.json", "{}")?
+        std.sys.Fs.make_dir_all("/app/app")?
+        assert !setup_backend("/app", "nextjs", .None, data, false).body.ok
+        std.sys.Fs.remove("/app/app")?
+        std.sys.Fs.make_dir_all("/app/src/app/api/session")?
+        std.sys.Fs.make_dir_all("/app/src/lib")?
+        for file in ["app/api/session/page.jsx", "app/api/session/route.ts", "lib/hemocortex.tsx", "lib/Hemocortex.js"] {
+            let path = "/app/src/$file"
+            std.sys.write_text(path, "fixture-existing")?
+            let reply = setup_backend("/app", "nextjs", .Some("fixture-settings"), data, false)
+            assert exit_code(reply.status) == 1 && !std.json.encode(reply.body).contains("fixture-")
+            assert !std.sys.Fs.exists("/app/.env.local")?
+            assert std.sys.Fs.read_text(path)? == "fixture-existing"
+            std.sys.Fs.remove(path)?
+        }
+    }
+}
+
+test "setup preview and repair leave unrelated files and exact matches alone" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.write_text("/app/package.json", "{}")?
+        std.sys.write_text("/app/.env.hemocortex", "fixture-local")?
+        let data = Data { summary: "fixture-schema" }
+        let blocked = setup_backend("/app", "javascript", .Some("fixture-settings"), data, false)
+        assert !blocked.body.ok && render(blocked).contains("--from-env")
+        assert !std.json.encode(blocked.body).contains("fixture-")
+        let preview = setup_backend("/app", "javascript", .None, data, true)
+        assert preview.body.ok && preview.body.data.changes.len() == 2
+        assert !std.sys.Fs.exists("/app/hemocortex-schema.d.ts")?
+        let saved = setup_backend("/app", "javascript", .None, data, false)
+        assert saved.body.ok && saved.body.data.changes == preview.body.data.changes
+        assert !std.json.encode(saved.body).contains("fixture-")
+        std.sys.Fs.remove("/app/hemocortex.mjs")?
+        let repair = setup_backend("/app", "javascript", .None, data, false)
+        assert repair.body.ok && repair.body.data.changes[0].operation == "unchanged"
+        assert repair.body.data.changes[1].operation == "create"
+        assert std.sys.Fs.read_text("/app/.env.hemocortex")? == "fixture-local"
+        assert std.sys.Fs.read_text("/app/hemocortex-schema.d.ts")? == "fixture-schema\n"
+    }
+}
+
+test "setup refuses linked destinations, rolls back new files and detects a newly conflicting route" {
+    provide { std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "setup-test")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.write_text("$root/package.json", "{}")?
+        std.sys.Fs.make_dir_all("$root/app")?
+        std.sys.Fs.symlink("app", "$root/lib")?
+        assert !setup_backend(root, "nextjs", .Some("settings"), Data { summary: "schema" }, false).body.ok
+        assert !std.sys.Fs.exists("$root/.env.local")?
+        std.sys.Fs.remove("$root/lib")?
+        let setup = setup_files(root, "nextjs", .Some("settings"), "schema")?
+        let work = prepare_setup(root, setup)?
+        let before = std.sys.Fs.list(root)?
+        let failed = try transaction(root, work, |step| {
+            if step == 3 { Option.Some(plan_problem("test", "interrupted")) } else { Option.None }
+        })
+        assert failed is .Err(_) && std.sys.Fs.list(root)? == before
+        std.sys.Fs.make_dir_all("$root/app/api/session")?
+        std.sys.write_text("$root/app/api/session/route.ts", "app route")?
+        assert (try apply_plan(root, work)) is .Err(_)
+        assert !std.sys.Fs.exists("$root/.env.local")? && !std.sys.Fs.exists("$root/lib")?
+    }
+}

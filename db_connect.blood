@@ -11,6 +11,8 @@ priv struct DbConnectOptions {
     types: Option<str>
     check: Option<str>
     output: Option<str>
+    setup: Option<str>
+    dry_run: bool = false
 }
 
 priv struct DbConnectTarget {
@@ -38,10 +40,11 @@ priv struct DbConnection {
 priv fn db_connect_command() -> Command {
     Command { handler: .DbConnect, info: CommandInfo {
         path: "db connect", mutating: true,
-        usage: "vamp db connect (--from-env | --origin URL --project ID --client ID --app-origin URL) [--types typescript|ruby] [--check PATH | --output PATH] [--ca PATH]",
-        description: "Verify registration and print settings or app types. --output creates a new relative file. --from-env uses HEMOCORTEX_URL, HEMOCORTEX_CLIENT_ID and HEMOCORTEX_APP_ORIGIN. --check detects stale types.",
-        arguments: ["--from-env | --origin URL --project ID --client ID --app-origin URL", "[--types typescript|ruby]", "[--check PATH | --output PATH]", "[--ca PATH]"],
+        usage: "vamp db connect (--from-env | --origin URL --project ID --client ID --app-origin URL) [--setup nextjs|javascript|rails [--dry-run] | [--types typescript|ruby] [--check PATH | --output PATH]] [--ca PATH]",
+        description: "Verify registration and print settings or app types. --setup creates missing integration files. Preview with --dry-run. --from-env uses HEMOCORTEX_URL, HEMOCORTEX_CLIENT_ID and HEMOCORTEX_APP_ORIGIN and skips settings files. --output creates a new relative file. --check detects stale types.",
+        arguments: ["--from-env | --origin URL --project ID --client ID --app-origin URL", "[--setup nextjs|javascript|rails [--dry-run]]", "[--types typescript|ruby]", "[--check PATH | --output PATH]", "[--ca PATH]"],
         examples: ["vamp db connect --origin http://127.0.0.1:4181 --project 2 --client 1 --app-origin http://localhost:3000",
+                   "vamp db connect --from-env --setup nextjs --dry-run",
                    "vamp db connect --from-env --types typescript --output database.ts",
                    "vamp db connect --from-env --types typescript --check database.ts"],
     } }
@@ -123,9 +126,12 @@ priv fn confirmed_connection(options: DbConnectTarget, body: str, expected: Opti
     if !matches_registration(options, receipt) {
         return connect_error("Studio did not confirm the requested registration.")
     }
+    success("db connect", Data { summary: connect_settings(options), connection: .Some(receipt) })
+}
+
+priv fn connect_settings(options: DbConnectTarget) -> str {
     let url = "${options.origin}/api/v1/${options.project}"
-    let settings = "HEMOCORTEX_URL=$url\nHEMOCORTEX_CLIENT_ID=${options.client}\nHEMOCORTEX_APP_ORIGIN=${options.app_origin}"
-    success("db connect", Data { summary: settings, connection: .Some(receipt) })
+    "HEMOCORTEX_URL=$url\nHEMOCORTEX_CLIENT_ID=${options.client}\nHEMOCORTEX_APP_ORIGIN=${options.app_origin}"
 }
 
 // Keep partial writes out of the app and publish without replacing a concurrent edit.
@@ -155,6 +161,16 @@ priv fn connect_output(move reply: Reply, output: Option<str>) -> Reply needs { 
 }
 
 priv fn run_db_connect(args: DbConnectOptions) -> Reply needs { http.Client, std.sys.Fs, std.sys.Env } {
+    if args.setup is .Some(kind) {
+        if kind != "nextjs" && kind != "javascript" && kind != "rails" {
+            return spec_error("db connect", "--setup", "Choose nextjs, javascript or rails")
+        }
+        if args.types is .Some || args.output is .Some || args.check is .Some {
+            return spec_error("db connect", "--setup", "Use --setup separately from --types, --output and --check")
+        }
+    } else if args.dry_run {
+        return spec_error("db connect", "--dry-run", "Use --dry-run with --setup")
+    }
     if args.output is .Some(path) {
         if args.check is .Some { return spec_error("db connect", "--output", "Choose --output or --check") }
         if !safe_relative(path) { return spec_error("db connect", "--output", "Choose a relative filename inside the app") }
@@ -167,6 +183,9 @@ priv fn run_db_connect(args: DbConnectOptions) -> Reply needs { http.Client, std
     if options.project == 0 || options.client == 0 { return connect_error("Supply positive project and client IDs.") }
     let action = "connect"
     let limit = 4096u64
+    if args.setup is .Some(kind) {
+        options.types = .Some(if kind == "rails" { "ruby" } else { "typescript" })
+    }
     if options.types is .Some(lang) {
         if lang != "typescript" && lang != "ruby" { return spec_error("db connect", "--types", "Choose typescript or ruby") }
         action = "schema"
@@ -184,5 +203,12 @@ priv fn run_db_connect(args: DbConnectOptions) -> Reply needs { http.Client, std
     request.headers.append("X-Client-Id", "${options.client}") ?? return connect_error("Invalid client ID.")
     let response = http.Client.execute(request) ?? return connect_error("Studio did not reply.")
     if response.status != 200 { return connect_error("Studio returned HTTP ${response.status}. Check API clients in the selected project.") }
-    connect_output(confirmed_connection(options, response.text() ?? "", expected), args.output)
+    let reply = confirmed_connection(options, response.text() ?? "", expected)
+    if !reply.body.ok { return reply }
+    if args.setup is .Some(kind) {
+        let root = std.sys.Fs.resolve(".") ?? return connect_error("Run from a readable app directory.")
+        let settings: Option<str> = if args.from_env { .None } else { .Some(connect_settings(options)) }
+        return setup_backend(root, kind, settings, reply.body.data, args.dry_run)
+    }
+    connect_output(reply, args.output)
 }

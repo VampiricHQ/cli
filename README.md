@@ -1919,7 +1919,8 @@ vamp db protection status /private/daily/state --json
 If interrupted, retry with the same approval, unchanged group file and
 original paths. Once confirmed, `status`, `tick` and `cancel` report
 `retired`. The state cannot be reactivated. Keep the state, backups,
-receipts and keys for recovery indefinitely. For future collections,
+receipts and keys while their recovery points are needed. Preserve the
+retirement guard with the live original directory. For future collections,
 use a new group file listing the remaining schedules, or use
 `original-plan` with the sole remaining state.
 
@@ -1975,6 +1976,10 @@ For an original, compare `allocated_bytes` with the logical length in
 files selected for removal and `shared_allocated_bytes` covers files still
 needed by other generations. Compare these with `replica.bytes` and
 `replica.shared_bytes`.
+
+To review allocation in Studio, paste the complete plain output without
+`--json` into the original or replica review form. Keep the approval
+from the separate plan on the operator host.
 
 The filesystem reports allocation in 512-byte units. Sparse files can
 occupy zero blocks. Snapshots and shared storage can retain blocks after
@@ -3140,6 +3145,26 @@ After Studio confirms the project, client and origin, copy `HEMOCORTEX_URL`, `HE
 To create a new Next.js settings file, append `--output .env.local`. Keep this file out of Git. For generated types append `--types typescript --output database.ts` or `--types ruby --output app/models/hemocortex_schema.rb`. Use a relative path in an existing directory. Vamp stages the verified result and links it into place without replacing an existing file. With `--output PATH --json`, read the path in `data.files`. The response omits file contents. Choose a fresh path if you get `VAMP_CONNECT_OUTPUT`. Use `--check` separately for drift detection.
 
 For a Cloud HTTPS listener you can register a deployed browser origin such as `https://notes.example.test`. With a local TLS rehearsal, append `--ca tmp/https/ca.pem` to `vamp db connect`, `vamp db schema push` or `vamp db schema pull`. The public PEM bundle replaces system roots only for that command. Use a regular file up to 64 KiB. Keep the server private key on the server.
+
+### Set up an existing app
+
+Use the development CLI from the app root. Install the JavaScript package or Rails gem separately. Preview the files with the command in Studio’s **API clients → Connect an app**, then omit `--dry-run` to create them.
+
+```sh
+vamp db connect --origin http://127.0.0.1:45217 --project 2 --client 1 --app-origin http://localhost:3000 --setup nextjs --dry-run
+vamp db connect --from-env --setup javascript --dry-run
+vamp db connect --from-env --setup rails --dry-run
+```
+
+Explicit registration flags create `.env.local` for Next.js or `.env.hemocortex` for Node.js and Rails. Keep those files out of Git. Load the settings in your server. With `--from-env`, export the three variables first. Vamp leaves environment files alone in this mode.
+
+| Target | Existing app | Generated integration |
+| --- | --- | --- |
+| `nextjs` | `package.json` and exactly one of `app/` or `src/app/` | App Router handler for `POST /api/session`, `lib/hemocortex` server helper and `lib/hemocortex-schema.d.ts` under the same root as the app directory. A root `tsconfig.json` selects TypeScript. |
+| `javascript` | `package.json` | `hemocortex.mjs` and `hemocortex-schema.d.ts`. Import `{hemocortex}` in your server and run `await hemocortex().verify()`. |
+| `rails` | `config/routes.rb` | Session controller, route fragment and `app/models/hemocortex_schema.rb`. Add `draw :hemocortex` inside the routes block. |
+
+Vamp verifies the registration and app-visible schema before creating files. Matching files stay unchanged. A conflict stops the entire setup. Run `--types`, `--output` and `--check` separately. With `--json`, inspect `data.changes` and `data.connection`. Setup omits file contents. Exit 1 indicates a registration, schema or filesystem failure. Invalid setup options exit 2.
 
 ### Generate live app types
 
