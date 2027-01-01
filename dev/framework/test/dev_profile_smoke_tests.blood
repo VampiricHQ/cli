@@ -54,7 +54,7 @@ test "dev profile preflight, failed roles, independent restarts and owned shutdo
         let cli = stage_studio(temp.path(), studio ?? fail std.NotFound {})?
         let root = temp.join("shop")?
         std.sys.Fs.make_dir_all("$root/config")?
-        std.sys.write_text("$root/package.blood", "Package {\n name: \"shop\"\n entry: \"shop.main\"\n toolchain: \"0.0.24\"\n caps: [.Env, .Fs, .Net, .Process, .Stdio]\n}")?
+        std.sys.write_text("$root/package.blood", "Package {\n name: \"shop\"\n entry: \"shop.main\"\n toolchain: \"0.0.30\"\n caps: [.Env, .Fs, .Net, .Process, .Stdio]\n}")?
         let source = DEV_DATABASE_PROBE.replace("let words = std.os.args()", PROFILE_JOBS_PROBE)
             .replace("let _ = std.sys.Signals.wait(signals, .Some(60_000_000_000))?", PROFILE_WEB_WAIT)
         std.sys.write_text("$root/main.blood", source)?

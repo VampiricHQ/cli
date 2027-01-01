@@ -113,7 +113,7 @@ priv fn schema_grant(origin: str, launch: str) -> str needs { http.Client, std.r
 test "separate CLI processes review and apply changes to a disposable standalone Studio backend" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+              tls.Disabled, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
         if binary is .None { std.r#test.skip("Set VAMP_TEST_SCHEMA_STUDIO to a Studio build supporting schema deployment") }
         let temp = std.r#test.TempDir.new()?
@@ -192,7 +192,7 @@ test "separate CLI processes review and apply changes to a disposable standalone
 test "db connect verifies explicit and environment registrations without Studio credentials" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+              tls.Disabled, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
         if binary is .None { std.r#test.skip("Set VAMP_TEST_SCHEMA_STUDIO to a Studio build supporting db connect") }
         let temp = std.r#test.TempDir.new()?

@@ -169,7 +169,7 @@ priv fn execute_seo(options: SeoOptions) -> Reply
     try {
         if options.origin is .Some(origin) {
             let paths = audit_live_paths(options.paths, options.from_dist)?
-            provide { http.DnsLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
                 return seo_live(origin, paths)
             }
         }

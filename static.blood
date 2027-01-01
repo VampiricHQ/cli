@@ -49,7 +49,7 @@ priv const SITE_HANDLER: str = r#"    if info.handler == "render_site_page" {
 
 priv const SITE_TESTS: str = r#"
 test "every public site page renders as typed HTML and has a working GET route" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         assert http.call(.Get, "/").status == 200
         for page in site_pages() {
             let document = render_site_page(page, "/assets/vamp.css")?

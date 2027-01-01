@@ -135,7 +135,7 @@ priv fn execute_lighthouse(options: LighthouseOptions) -> Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, ToolRunner, std.sys.Clock, std.sys.Net, std.sys.Poll,
             std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
     try {
-        provide { http.DnsLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             lighthouse_project(options)?
         }
     } catch {

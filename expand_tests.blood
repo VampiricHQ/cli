@@ -8,7 +8,7 @@ test "expand requires one symbol and reserves compiler switches" {
 }
 
 test "compact expansion keeps the declaration and member names without source" {
-    let app = Project { root: "/repo/garden", workspace: "/repo", member: "garden", name: "garden", entry: "garden.main", pin: "0.0.24" }
+    let app = Project { root: "/repo/garden", workspace: "/repo", member: "garden", name: "garden", entry: "garden.main", pin: "0.0.30" }
     let output = r#"{"target":"garden.Post","binding":"garden.Post","count":2,"items":[{"name":"garden.Show_for_Post","source":"show source","error":null},{"name":"garden.Row_for_Post","source":"row source","error":null}]}"#
     let index = r#"[{"name":"garden.Post","file":"garden/app/data/post.blood","kind":"struct"}]"#
     provide { std.sys.MemFs } {

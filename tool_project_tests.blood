@@ -5,7 +5,7 @@ priv layer ToolRunner.ProjectVersion(allow_probe: bool): ToolRunner {
         if !allow_probe || cmd.program != "blood" || cmd.args != ["--json", "--version"] {
             fail blood_issue("Unexpected compiler call.")
         }
-        let version = if (cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.24") { "0.0.24" } else { "0.0.28" }
+        let version = if (cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.30") { "0.0.30" } else { "0.0.28" }
         ChildReport { status: 0, stdout: std.json.encode(Version { version }) }
     }
 }
@@ -22,7 +22,7 @@ priv fn project_refusal(path: str) -> str needs { std.sys.Fs, std.sys.Env, ToolR
 
 test "plain compiler operations use a library workspace pin even under a different shell" {
     provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.ProjectVersion(false) } {
-        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.24")
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.30")
         std.sys.Fs.make_dir_all("/repo/lib/src")?
         std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"lib\"], toolchain: \"0.0.28\" }")?
         std.sys.write_text("/repo/lib/package.blood", "Package { name: \"garden\" }")?
@@ -32,10 +32,10 @@ test "plain compiler operations use a library workspace pin even under a differe
         let cmd = test_command(app, ["test", "lib"], 2, true)
         assert cmd.cwd == "/repo" && cmd.args == ["--json", "test", "lib", "--frozen"]
         let env = cmd.env ?? []
-        assert env.contains("BLOOD_TOOLCHAIN=0.0.28") && !env.contains("BLOOD_TOOLCHAIN=0.0.24")
+        assert env.contains("BLOOD_TOOLCHAIN=0.0.28") && !env.contains("BLOOD_TOOLCHAIN=0.0.30")
         let root = tool_project("/repo")?
         assert root.plain && root.member == "." && root.pin == "0.0.28"
-        std.sys.write_text("/repo/lib/package.blood", "Package { name: \"garden\", toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/repo/lib/package.blood", "Package { name: \"garden\", toolchain: \"0.0.30\" }")?
         assert project_refusal("/repo/lib")? == "VAMP_BLOOD_CONFLICT"
         assert project_refusal("/repo")? == "VAMP_BLOOD_CONFLICT"
     }
@@ -59,12 +59,12 @@ test "Web dependencies or generated files keep full compatibility checks on the 
 test "setup and compiler commands accept a Web-dependent library without accepting a damaged app" {
     provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.ProjectVersion(false) } {
         std.sys.Fs.make_dir_all("/repo/server/src")?
-        std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"server\"], toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"server\"], toolchain: \"0.0.30\" }")?
         std.sys.write_text("/repo/server/package.blood", "Package {\n name: \"vamp_server\"\n deps: [Dep { name: \"vamp_web\" }]\n}")?
         std.sys.write_text("/repo/package.lock", "Lock { deps: [] }")?
         let plan = setup_plan("/repo/server/src", true)?
         assert plan.root == "/repo" && plan.member == "server" && plan.package == "vamp_server"
-        assert plan.entry.is_empty() && plan.pin == "0.0.24"
+        assert plan.entry.is_empty() && plan.pin == "0.0.30"
         assert tool_project("/repo/server/src")?.plain
         std.sys.Fs.make_dir_all("/repo/server/config")?
         std.sys.write_text("/repo/server/config/routes.blood", "")?
@@ -79,8 +79,8 @@ test "plain libraries use the launcher when unpinned and refuse unsafe output or
         let path = "/lib/package.blood"
         std.sys.write_text(path, "Package { name: \"garden\" }")?
         assert tool_project("/lib")?.pin == "0.0.28"
-        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.24")
-        assert tool_project("/lib")?.pin == "0.0.24"
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.30")
+        assert tool_project("/lib")?.pin == "0.0.30"
         for line in ["name: \"..\"", "name: \"../unsafe\"", "name: \"garden\", entry: \"--help\""] {
             std.sys.write_text(path, "Package { $line }")?
             assert project_refusal("/lib")? == "VAMP_MANIFEST"

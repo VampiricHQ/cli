@@ -206,7 +206,7 @@ test "a scheduled __RECORD__ announcement is recorded once at its deadline" {
 }
 
 test "queued __RECORD__ delivery respects rollback and changes to consent and visibility at send time" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory } {
         let _ = sql.migrate([sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) }])?
         let _ = sql"CREATE TABLE __NAME___subscriptions(id INTEGER PRIMARY KEY, address TEXT, title TEXT, consent BOOLEAN, visible BOOLEAN)".exec()?
         let _ = sql"INSERT INTO __NAME___subscriptions VALUES (7, 'reader@example.invalid', 'News', true, true)".exec()?

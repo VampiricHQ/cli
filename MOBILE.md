@@ -9,8 +9,8 @@ not establish packaging, installation or launch.
 
 | Adapter | Compiler | App boundary | Host work remaining |
 | --- | --- | --- | --- |
-| [Blood UI for iOS](https://github.com/anomalyco/blood/tree/v0.0.24/pkg/ui/ios) | 0.0.24 | `ui.ios.Surface` and a Blood static library | macOS and Xcode, UIKit `BloodViewController`, app ABI and Metal renderer, unsigned simulator bundle |
-| [Blood UI for Android](https://github.com/anomalyco/blood/tree/v0.0.24/pkg/ui/android) | 0.0.24 | `ui.android.Surface` and a Blood shared library | NDK API 28+, NativeActivity, C23 host and Vulkan renderer, development APK |
+| [Blood UI for iOS](https://github.com/anomalyco/blood/tree/v0.0.30/pkg/ui/ios) | 0.0.30 | `ui.ios.Surface` and a Blood static library | macOS and Xcode, UIKit `BloodViewController`, app ABI and Metal renderer, unsigned simulator bundle |
+| [Blood UI for Android](https://github.com/anomalyco/blood/tree/v0.0.30/pkg/ui/android) | 0.0.30 | `ui.android.Surface` and a Blood shared library | NDK API 28+, NativeActivity, C23 host and Vulkan renderer, development APK |
 | [Blood Native](https://github.com/erkamyaman/blood-native/tree/3d4161fb8c57440c78d059bcf9ceeff4de3ec2f1) | Defaults to 0.0.23 | Expo and Fabric with Node 22.13+ and a Wasm-capable toolchain | Incompatible with the pinned, Blood-only project workflow. No generated files or external package manager |
 
 The official platform adapters require external SDK and host code. Keep
@@ -110,7 +110,7 @@ muted record on the server also makes the public HTML and JSON endpoints
 return 500 without its title or body. That is a display validation failure.
 The ordinary withdrawal still returns 404.
 
-On December 27, 2026 with Blood 0.0.24 on Linux x64, the generated
+On December 27, 2026 with Blood 0.0.30 on Linux x64, the generated
 `vamp context Post --json` response took 1,236 bytes including the newline.
 The original rule file took 649 bytes. Those two inputs total **1,885 bytes**
 for locating and reading the rule. Token usage was unavailable. The one
@@ -126,7 +126,7 @@ with two compiler workers on a busy host. It produced no mobile binaries.
 ## Check the local Android toolchain
 
 Run `vamp doctor --target android-arm64 --json` from an app. The
-[Blood 0.0.24 lookup](https://github.com/anomalyco/blood/blob/v0.0.24/compiler/drive_core/toolchain/android_ndk.blood)
+[Blood 0.0.30 lookup](https://github.com/anomalyco/blood/blob/v0.0.30/compiler/drive_core/toolchain/android_ndk.blood)
 accepts `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` and `NDK_HOME` for an NDK
 root. It also considers versioned `ndk/` installations under `ANDROID_HOME`,
 `ANDROID_SDK_ROOT` and the platform defaults. The CLI looks for executable

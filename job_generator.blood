@@ -105,7 +105,7 @@ priv fn job_test_source(ctx: RenderContext, spec: ResourceSpec) -> str {
     let template = r#"namespace __APP__
 
 test "__RECORD__ enqueues one typed record per key and leaves dispatch until commit" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let changes = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
             let pending = vamp_web.PendingChanges {}

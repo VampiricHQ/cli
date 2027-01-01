@@ -1,7 +1,7 @@
 namespace __APP__
 
 test "readiness reflects pending migrations and liveness stays independent" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         assert http.call(.Get, "/up").status == 200
         if !migrations().is_empty() { assert http.call(.Get, "/ready").status == 503 }
         let _ = sql.migrate(migrations())?
@@ -11,7 +11,7 @@ test "readiness reflects pending migrations and liveness stays independent" {
 }
 
 test "readiness fails when a migrated table is missing from live storage" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         if migrations().is_empty() { return }
         let tables = migration_tables(migrations()[0].up)
         if tables.is_empty() { return }
@@ -42,7 +42,7 @@ test "the stylesheet and app declarations compile without connecting to storage"
 }
 
 test "registered migrations can run twice in a fresh in-memory database" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         assert sql.migrate(migrations())? == migrations().len()
         assert sql.migrate(migrations())? == 0
         assert schema_ready()?
@@ -53,7 +53,7 @@ test "request middleware and startup order are declared without opening persiste
     let info = app_metadata(.None)?
     assert info.middleware.len() == 4 && info.middleware[0].name == "request_id"
     assert info.initializers[0].name == "database"
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         let unknown = http.call(.Get, "/missing")
         assert unknown.status == 404
         assert unknown.headers.contains("X-Request-ID:") && unknown.headers.contains("X-Content-Type-Options: nosniff")
@@ -61,7 +61,7 @@ test "request middleware and startup order are declared without opening persiste
 }
 
 test "the fingerprinted stylesheet is served from a bounded startup snapshot" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.MemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
         std.sys.Fs.make_dir_all("/sample/public/assets")?
         let entry = vamp_web.fingerprint("vamp.css", "body{}")?
         let manifest = vamp_web.AssetManifest { entries: [entry.clone()] }

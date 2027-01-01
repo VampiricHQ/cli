@@ -234,7 +234,7 @@ priv fn association_examples(ctx: RenderContext, spec: ResourceSpec) -> str {
             if link.cascade {
                 let cascade = r#"
 test "deleting a __PARENT__ cascades to its __RECORD__" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
 __PARENT_SETUP__        let input = __RECORD__Input {
 __INPUT__        }
@@ -266,7 +266,7 @@ __INPUT__        }
     let source = r#"namespace __APP__
 
 test "__RECORD__ links only authorized parents and loads both sides within a query budget" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
 __PARENT_SETUP__        let input = __RECORD__Input {
 __INPUT__        }

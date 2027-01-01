@@ -247,10 +247,10 @@ test "animated WebP assets preserve every frame, respect EXIF and reject damaged
         }
         let invalid: Option<Vec<ImageSize>> = try convert_image("/stage", "moving.webp", bytes[0..bytes.len() - 1])
         assert invalid is .None
-        let file = std.bytes.Writer.new()
+        let file = Vec.new<u8>()
         file.push_bytes(bytes)
         file.push_bytes(b"EXIF\x1a\0\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0")
-        file.put_u8(20, 10)
+        file[20] = 10
         let length = file.len() - 8
         file.put_u32_le(4, length.to_u32())
         let portrait = convert_image("/stage", "moving.webp", file.view_of())?

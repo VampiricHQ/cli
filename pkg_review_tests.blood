@@ -3,7 +3,7 @@ namespace vamp
 priv const REVIEW_INFO: str = r#"{
   "ok":true,"command":"info","name":"sql.sqlite","version":"0.1.0-rc.1+ci",
   "source":{"kind":"git","url":"https://private-token@example.invalid/repo","path":"private-path",
-            "commit":"41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"},
+            "commit":"c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"},
   "test_only":false,"caps":["Clock","Fs"],"allow_ffi":true,"allow_callbacks":["sqlite_callback"],
   "cache_path":"/private-cache","cached":false,"deps":["bsqlite","sql"]
 }"#
@@ -12,10 +12,10 @@ priv layer ToolRunner.Packages: ToolRunner {
     fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
         let env = cmd.env ?? []
         let invalid = Diagnostic { code: "UNEXPECTED_PACKAGE_COMMAND", message: "Unexpected package operation." }
-        if cmd.program != "blood" || cmd.cwd != "/ws" || !env.contains("BLOOD_TOOLCHAIN=0.0.24") ||
+        if cmd.program != "blood" || cmd.cwd != "/ws" || !env.contains("BLOOD_TOOLCHAIN=0.0.30") ||
             env.contains("BLOOD_TOOLCHAIN=0.0.28") || !env.contains("BLOOD_TOOLCHAIN_AUTO=0") ||
             env.contains("PRIVATE_TOKEN=secret") { fail invalid }
-        if cmd.args == ["--json", "--version"] { return ChildReport { status: 0, stdout: "{\"version\":\"0.0.24\"}" } }
+        if cmd.args == ["--json", "--version"] { return ChildReport { status: 0, stdout: "{\"version\":\"0.0.30\"}" } }
         if !env.contains("BLOOD_OFFLINE=1") || cmd.args != ["--json", "pkg", "info", "sql.sqlite", "--frozen"] {
             fail invalid
         }
@@ -43,11 +43,11 @@ test "package inspection verifies the workspace pin, disables downloads and filt
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.28")
         std.sys.Env.Test.set("PRIVATE_TOKEN", "secret")
         std.sys.Fs.make_dir_all("/ws/app/src")?
-        std.sys.write_text("/ws/workspace.blood", "Workspace { members: [\"app\"], toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/ws/workspace.blood", "Workspace { members: [\"app\"], toolchain: \"0.0.30\" }")?
         std.sys.write_text("/ws/app/package.blood", "Package { name: \"garden\" }")?
         let info = execute_pkg_review("/ws/app/src", .{ path: "pkg info", name: "sql.sqlite" })
         let pkg = info.body.data.pkg_review ?? fail std.NotFound {}
-        assert info.body.ok && pkg.blood == "0.0.24" && pkg.source.kind == "git"
+        assert info.body.ok && pkg.blood == "0.0.30" && pkg.source.kind == "git"
         assert pkg.version == "0.1.0-rc.1+ci" && pkg.allow_ffi && pkg.cached == .Some(false)
         assert pkg.deps == ["bsqlite", "sql"] && pkg.caps == ["Clock", "Fs"]
         assert render(info).contains("sqlite_callback") && !render(info).contains("private")
@@ -62,7 +62,7 @@ test "why limits dependency paths and keeps test-only paths distinguishable" {
     let chains: Vec<str> = []
     for _ in 0..15 { chains.push(item.clone()) }
     let raw = REVIEW_INFO.replace("\"info\"", "\"why\"").replace("\"deps\":[\"bsqlite\",\"sql\"]", "\"chains\":[${std.text.join(chains, ",")}]")
-    let reply = pkg_report(ChildReport { status: 0, stdout: raw }, "pkg why", "sql.sqlite", "0.0.24")?
+    let reply = pkg_report(ChildReport { status: 0, stdout: raw }, "pkg why", "sql.sqlite", "0.0.30")?
     let pkg = reply.body.data.pkg_review ?? fail std.NotFound {}
     assert pkg.chains.len() == 12 && pkg.paths_omitted == 3
     assert render(reply).contains("3 more paths omitted") && !render(reply).contains("routes")
@@ -71,17 +71,17 @@ test "why limits dependency paths and keeps test-only paths distinguishable" {
 
 test "package review rejects malformed or mismatched reports without exposing child diagnostics" {
     let huge = ChildReport { status: 0, stdout: std.text.repeat("x", 1_048_577) }
-    let limit = try pkg_report(huge, "pkg info", "sql.sqlite", "0.0.24")
+    let limit = try pkg_report(huge, "pkg info", "sql.sqlite", "0.0.30")
     assert limit is .Err(issue) && issue.code == "VAMP_OUTPUT_LIMIT"
     for output in ["private", REVIEW_INFO.replace("sql.sqlite", "other"), REVIEW_INFO.replace("Clock", "../private"),
-        REVIEW_INFO.replace("41b020de", "private-"), REVIEW_INFO.replace("git", "local")] {
-        let result = try pkg_report(ChildReport { status: 0, stdout: output.clone() }, "pkg info", "sql.sqlite", "0.0.24")
+        REVIEW_INFO.replace("c28f0905", "private-"), REVIEW_INFO.replace("git", "local")] {
+        let result = try pkg_report(ChildReport { status: 0, stdout: output.clone() }, "pkg info", "sql.sqlite", "0.0.30")
         assert result is .Err(issue) && issue.code == "VAMP_PKG_REPORT" && !std.json.encode(issue).contains("private")
     }
     for (raw, code) in [(r#"{"ok":false,"error":"bad_operand","message":"private"}"#, "VAMP_PKG_UNSUPPORTED"),
         (r#"{"ok":false,"command":"info","error":"private not found"}"#, "VAMP_PKG_NOT_FOUND"),
         (r#"{"ok":false,"command":"info","error":"private manifest"}"#, "VAMP_PKG_REVIEW")] {
-        let result = try pkg_report(ChildReport { status: 1, stdout: raw.clone() }, "pkg info", "sql.sqlite", "0.0.24")
+        let result = try pkg_report(ChildReport { status: 1, stdout: raw.clone() }, "pkg info", "sql.sqlite", "0.0.30")
         assert result is .Err(issue) && issue.code == code && !std.json.encode(issue).contains("private")
     }
 }

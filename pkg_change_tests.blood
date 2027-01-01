@@ -57,7 +57,7 @@ test "offline package changes pass Blood the explicit switch for add and update 
                 let args: Vec<str> = ["pkg", verb.clone(), "html"]
                 if explicit { args.push("--offline") }
                 let .PkgChange(options) = dispatch(args).action else { fail std.NotFound {} }
-                let command = pkg_change_command("/garden", options, "0.0.24")
+                let command = pkg_change_command("/garden", options, "0.0.30")
                 assert (command.env ?? []).contains("BLOOD_OFFLINE=1")
                 assert command.args.contains("--offline") == (verb != "remove")
             }
@@ -68,7 +68,7 @@ test "offline package changes pass Blood the explicit switch for add and update 
 test "package lookup checks exact catalog entries and excludes guide examples and descriptions" {
     let guide = PkgGuide { topic: "packages", text: "- `other`: example\n# Blood packages\n- `sql`, `sql.sqlite`: private `other`\n" }
     let child = ChildReport { status: 0, stdout: std.json.encode(guide) }
-    let query = PkgChange { name: "sql.sqlite", operation: "find", blood: "0.0.24" }
+    let query = PkgChange { name: "sql.sqlite", operation: "find", blood: "0.0.30" }
     let found = pkg_find(child, query)?
     assert found.body.ok && !std.json.encode(found.body).contains("private")
     for name in ["other", "sqlite", "sq"] {

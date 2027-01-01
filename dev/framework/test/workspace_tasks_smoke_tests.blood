@@ -12,7 +12,7 @@ priv fn task_smoke_steps(home: str, cli: str, args: [str], status: str) -> Vec<s
     let reply = std.json.decode<CliResponse>(raw)?
     assert reply.ok && reply.errors.is_empty()
     let plan = std.json.decode<TaskSmokePlan>(std.json.encode(reply.data.get("task_plan")?))?
-    assert plan.toolchain == "0.0.24"
+    assert plan.toolchain == "0.0.30"
     let ids: Vec<str> = []
     for step in plan.steps {
         assert !ids.contains(step.id) && step.status == status
@@ -37,7 +37,7 @@ priv fn task_smoke_steps(home: str, cli: str, args: [str], status: str) -> Vec<s
 test "workspace tasks plan across packages and execute shared Blood prerequisites once" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
-        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.24") }
+        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.30") }
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let home = temp.path()
@@ -45,12 +45,12 @@ test "workspace tasks plan across packages and execute shared Blood prerequisite
         stage_cli(cli)?
         let tools = "$home/.blood/toolchains"
         std.sys.Fs.make_dir_all(tools)?
-        let compiler = std.sys.Fs.resolve("$store/v0.0.24")?
-        let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", compiler, "$tools/v0.0.24"])?
+        let compiler = std.sys.Fs.resolve("$store/v0.0.30")?
+        let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", compiler, "$tools/v0.0.30"])?
         let root = "$home/work"
         std.sys.Fs.make_dir_all("$root/common/tools")?
         std.sys.Fs.make_dir_all("$root/app/tools")?
-        std.sys.write_text("$root/workspace.blood", "Workspace { members: [\"common\", \"app\"], toolchain: \"0.0.24\" }\n")?
+        std.sys.write_text("$root/workspace.blood", "Workspace { members: [\"common\", \"app\"], toolchain: \"0.0.30\" }\n")?
         let lock = "Lock {\n  deps: []\n}\n"
         std.sys.write_text("$root/package.lock", lock)?
         for name in ["common", "app"] {

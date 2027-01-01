@@ -1,6 +1,6 @@
 # __APP__
 
-This application uses Vampiric Web and Blood 0.0.24. Run commands from this
+This application uses Vampiric Web and Blood 0.0.30. Run commands from this
 directory. Start with `vamp check`, `vamp db prepare`, then `vamp server`.
 Use `vamp routes` to see the registered endpoints.
 

@@ -12,7 +12,7 @@ test "seed and replay are explicit run options and do not mix with other selecti
     let .Tool(seeded) = dispatch(["test", "--seed", "0", "-k", "page size"]).action else { fail std.NotFound {} }
     let .Tool(replayed) = dispatch(["test", "--replay", token.clone(), "--json"]).action else { fail std.NotFound {} }
     provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.ReplayMember } {
-        let app = Project { root: "/app", workspace: "/app", member: ".", name: "seeded", entry: "", pin: "0.0.24", plain: true }
+        let app = Project { root: "/app", workspace: "/app", member: ".", name: "seeded", entry: "", pin: "0.0.30", plain: true }
         assert test_arguments(app, seeded.options)? == ["test", "-k", "page size", "--seed", "0"]
         assert test_arguments(app, replayed.options)? == ["test", "--replay", token.clone()]
         app.member = "other"

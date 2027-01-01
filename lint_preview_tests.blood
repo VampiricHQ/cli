@@ -24,7 +24,7 @@ priv layer ToolRunner.PreviewLint: ToolRunner {
 
 test "lint preview requests the pinned compiler, bounds proposed fixes and omits snippets" {
     provide { std.sys.Env.Test, ToolRunner.PreviewLint } {
-        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.24")
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.30")
         let app = context_app()
         app.workspace = "/project"
         app.member = "src"

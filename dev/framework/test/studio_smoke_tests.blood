@@ -73,7 +73,7 @@ priv fn studio_api(session: StudioSession, action: str, body: str, expected_stat
 test "db studio supervises isolated projects and can detach from a shared server" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+              tls.Disabled, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let binary = std.sys.Env.var("VAMP_TEST_HC_STUDIO")
         if binary is .None { std.r#test.skip("Set VAMP_TEST_HC_STUDIO to a locally built hc_studio") }
         let temp = std.r#test.TempDir.new()?
@@ -126,7 +126,7 @@ priv struct StudioUpload { id: str }
 test "the installed CLI publishes a static blog with just its public articles and covers" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+              tls.Disabled, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let bundle = std.sys.Env.var("VAMP_TEST_STUDIO_CONTENT")
         if bundle is .None { std.r#test.skip("Set VAMP_TEST_STUDIO_CONTENT to an extracted bundle with access to the pinned adapter") }
         let source = std.sys.Fs.resolve(bundle ?? fail std.NotFound {})?
@@ -245,7 +245,7 @@ priv fn nightwire_stories(session: StudioSession) -> Vec<Vec<Option<str>>>
 test "Nightwire creates a story and sees the Studio edit after a stale batch and a restart" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+              tls.Disabled, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let binary = std.sys.Env.var("VAMP_TEST_HC_STUDIO")
         let nightwire = std.sys.Env.var("VAMP_TEST_NIGHTWIRE")
         if binary is .None || nightwire is .None {
@@ -325,7 +325,7 @@ test "Nightwire creates a story and sees the Studio edit after a stale batch and
 test "an extracted bundle installs Vamp and Studio on the user's PATH from an unrelated directory" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+              tls.Disabled, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let bundle = std.sys.Env.var("VAMP_TEST_STUDIO_BUNDLE")
         if bundle is .None { std.r#test.skip("Set VAMP_TEST_STUDIO_BUNDLE to the extracted release directory") }
         let source = std.sys.Fs.resolve(bundle ?? fail std.NotFound {})?

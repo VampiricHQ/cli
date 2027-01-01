@@ -17,7 +17,7 @@ test "Lighthouse accepts only a ready event with a nonzero loopback port" {
 }
 
 test "Lighthouse runs from the app root with a private database and no editor or credentials" {
-    let app = Project { root: "/app", workspace: "/app", member: ".", name: "notes", entry: "notes.main", pin: "0.0.24" }
+    let app = Project { root: "/app", workspace: "/app", member: ".", name: "notes", entry: "notes.main", pin: "0.0.30" }
     let cmd = lighthouse_server_command(app, "/stage/bin", "/stage/capture.sqlite3")
     assert cmd.cwd == "/app" && cmd.program == "/stage/bin"
     assert cmd.args == ["server", "--port", "0", "--database", "/stage/capture.sqlite3"]

@@ -7,7 +7,7 @@ priv fn ci_review_site(root: str) needs { std.sys.Fs } fails { std.sys.IoError }
     std.sys.write_text("$root/package.blood", r#"Package {
     name: "garden"
     entry: "garden.main"
-    toolchain: "0.0.24"
+    toolchain: "0.0.30"
     caps: [.Fs, .Env]
 }
 "#)?

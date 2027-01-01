@@ -10,20 +10,20 @@ test "Blood management is available without a Web application or Cloud account" 
         assert immediate(["help", entry.path.split(" ")[0].clone(), entry.path.split(" ")[1].clone()]).body.ok
     }
     let invalid: Vec<Vec<str>> = [["blood", "list", "extra"], ["blood", "current", "--offline"], ["blood", "install"],
-                 ["blood", "pin", "0.0.24", "--offline"], ["blood", "remove", "0.0.24", "0.0.28"]]
+                 ["blood", "pin", "0.0.30", "--offline"], ["blood", "remove", "0.0.30", "0.0.28"]]
     for args in invalid {
         assert immediate(args).status is .Usage
     }
-    for version in ["", "v0.0.24", "0.0.024", "0.0", "0.1.2\n", "latest", "--help=bad", "../1.2.3", "1.2.3; echo bad"] {
+    for version in ["", "v0.0.30", "0.0.024", "0.0", "0.1.2\n", "latest", "--help=bad", "../1.2.3", "1.2.3; echo bad"] {
         for action in ["install", "default", "pin", "use", "remove"] {
             assert immediate(["blood", action.clone(), version.clone()]).status is .Usage
         }
     }
-    let parsed = dispatch(["blood", "install", "--offline", "0.0.24", "--json"])
-    assert parsed.json && parsed.action is .Blood(req) && req.offline && req.version == "0.0.24"
+    let parsed = dispatch(["blood", "install", "--offline", "0.0.30", "--json"])
+    assert parsed.json && parsed.action is .Blood(req) && req.offline && req.version == "0.0.30"
 }
 
-priv const BLOOD_TABLE: str = "  0.0.24\n* 0.0.28 (default)\n"
+priv const BLOOD_TABLE: str = "  0.0.30\n* 0.0.28 (default)\n"
 
 priv layer ToolRunner.BloodStore(table: str, broken: bool): ToolRunner {
     fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
@@ -35,7 +35,7 @@ priv layer ToolRunner.BloodStore(table: str, broken: bool): ToolRunner {
         }
         if cmd.args == ["--json", "check", "--help"] { return ChildReport { status: if broken { 1 } else { 0 }, stdout: "" } }
         if cmd.args == ["--json", "--version"] {
-            let version = if !broken && env.contains("BLOOD_TOOLCHAIN=0.0.24") { "0.0.24" } else { "0.0.28" }
+            let version = if !broken && env.contains("BLOOD_TOOLCHAIN=0.0.30") { "0.0.30" } else { "0.0.28" }
             return ChildReport { status: 0, stdout: std.json.encode(Version { version }) }
         }
         fail Diagnostic { code: "UNEXPECTED_TOOL", message: "Unexpected download or child command." }
@@ -51,16 +51,16 @@ test "Blood reports the launcher, project pin and explicit shell override indepe
         assert render(list).contains("0.0.28 (default) (PATH)")
         let current = BloodRequest { name: "blood current" }
         assert render(manage_blood(root, current)?).contains("PATH (default)")
-        std.sys.write_text("/project/package.blood", "Package { name: \"example\", toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/project/package.blood", "Package { name: \"example\", toolchain: \"0.0.30\" }")?
         let pinned = manage_blood(root, current)?.body.data.toolchain ?? fail std.NotFound {}
-        assert pinned.version == "0.0.24" && pinned.source == "/project/package.blood"
-        let use_request = BloodRequest { name: "blood use", version: "0.0.24" }
-        assert render(manage_blood(root, use_request)?) == "export BLOOD_TOOLCHAIN=0.0.24\n"
+        assert pinned.version == "0.0.30" && pinned.source == "/project/package.blood"
+        let use_request = BloodRequest { name: "blood use", version: "0.0.30" }
+        assert render(manage_blood(root, use_request)?) == "export BLOOD_TOOLCHAIN=0.0.30\n"
         assert manage_blood(root, BloodRequest { name: "blood use", version: "0.0.28" })?.status is .Conflict
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.28")
         let shell = manage_blood(root, current)?.body.data.toolchain ?? fail std.NotFound {}
-        assert shell.source == "BLOOD_TOOLCHAIN" && shell.version == "0.0.28" && shell.pin == "0.0.24"
-        assert manage_blood(root, BloodRequest { name: "blood pin", version: "0.0.24" })?.status is .Conflict
+        assert shell.source == "BLOOD_TOOLCHAIN" && shell.version == "0.0.28" && shell.pin == "0.0.30"
+        assert manage_blood(root, BloodRequest { name: "blood pin", version: "0.0.30" })?.status is .Conflict
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "local")
         assert render(manage_blood(root, current)?).contains("BLOOD_TOOLCHAIN=local")
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "/unsafe")
@@ -70,7 +70,7 @@ test "Blood reports the launcher, project pin and explicit shell override indepe
 
 test "Blood refuses malformed inventories, rejected pins and wrong compiler versions" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
-        for table in ["", "not a compiler", "  0.0.24\n  0.0.24", "* 0.0.24\n* 0.0.28", "0.0.24 (default)\n0.0.28 (default)"] {
+        for table in ["", "not a compiler", "  0.0.30\n  0.0.30", "* 0.0.30\n* 0.0.28", "0.0.30 (default)\n0.0.28 (default)"] {
             provide { ToolRunner.BloodStore(table, false) } { assert (try blood_inventory("/")) is .Err }
         }
         provide { ToolRunner.BloodStore("no toolchains installed\n", false) } {
@@ -78,11 +78,11 @@ test "Blood refuses malformed inventories, rejected pins and wrong compiler vers
         }
         provide { ToolRunner.BloodStore(BLOOD_TABLE, true) } {
             std.sys.Fs.make_dir_all("/lib")?
-            std.sys.write_text("/lib/package.blood", "Package { name: \"lib\", toolchain: \"0.0.24\" }")?
+            std.sys.write_text("/lib/package.blood", "Package { name: \"lib\", toolchain: \"0.0.30\" }")?
             let rejected: Option<Reply> = try manage_blood("/lib", BloodRequest { name: "blood current" })
             assert rejected is .None
-            assert !execute_blood(BloodRequest { name: "blood install", version: "0.0.24" }).body.ok
-            assert !execute_blood(BloodRequest { name: "blood use", version: "0.0.24" }).body.ok
+            assert !execute_blood(BloodRequest { name: "blood install", version: "0.0.30" }).body.ok
+            assert !execute_blood(BloodRequest { name: "blood use", version: "0.0.30" }).body.ok
         }
     }
 }
@@ -93,7 +93,7 @@ test "Blood defaults verify the installed compiler first, never install and skip
         assert execute_blood(request).body.ok
         request.version = "0.0.25"
         assert execute_blood(request).body.errors[0].code == "VAMP_BLOOD_MISSING"
-        request.version = "0.0.24"
+        request.version = "0.0.30"
         assert execute_blood(request).body.errors[0].code == "UNEXPECTED_TOOL"
     }
 }
@@ -102,7 +102,7 @@ test "Blood install reuses the exact local compiler and never downloads offline"
     provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.BloodStore(BLOOD_TABLE, false) } {
         std.sys.Env.Test.set("API_TOKEN", "private")
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN_REPO", "other/repo")
-        let req = BloodRequest { name: "blood install", version: "0.0.24", offline: true }
+        let req = BloodRequest { name: "blood install", version: "0.0.30", offline: true }
         assert render(manage_blood("/", req)?).contains("Already installed")
         req.version = "0.0.25"
         for flag in [true, false] {
@@ -120,24 +120,24 @@ test "Blood removal protects the default, shell, project and paths through links
         std.sys.Fs.make_dir_all("$base/v0.0.28")?
         std.sys.Fs.make_dir_all("/outside")?
         std.sys.write_text("/outside/blood", "keep")?
-        std.sys.Fs.symlink("/outside", "$base/v0.0.24")?
-        let req = BloodRequest { name: "blood remove", version: "0.0.24" }
+        std.sys.Fs.symlink("/outside", "$base/v0.0.30")?
+        let req = BloodRequest { name: "blood remove", version: "0.0.30" }
         assert !execute_blood(req).body.ok
         assert std.sys.Fs.read_text("/outside/blood")? == "keep"
-        std.sys.Fs.remove("$base/v0.0.24")?
-        std.sys.Fs.make_dir_all("$base/v0.0.24")?
-        std.sys.write_text("$base/v0.0.24/blood", "compiler")?
+        std.sys.Fs.remove("$base/v0.0.30")?
+        std.sys.Fs.make_dir_all("$base/v0.0.30")?
+        std.sys.write_text("$base/v0.0.30/blood", "compiler")?
         std.sys.Fs.make_dir_all("/lib")?
-        std.sys.write_text("/lib/package.blood", "Package { name: \"lib\", toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/lib/package.blood", "Package { name: \"lib\", toolchain: \"0.0.30\" }")?
         assert manage_blood("/lib", req)?.status is .Conflict
         std.sys.Fs.remove("/lib/package.blood")?
-        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.24")
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.30")
         assert manage_blood("/lib", req)?.status is .Conflict
         assert manage_blood("/", BloodRequest { name: "blood remove", version: "0.0.28" })?.status is .Conflict
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.28")
         let removed = manage_blood("/", req)?.body.data.toolchain ?? fail std.NotFound {}
         assert removed.installed == ["0.0.28"]
         assert std.sys.Fs.read_text("${removed.backup}/blood")? == "compiler"
-        assert !std.sys.Fs.exists("$base/v0.0.24")? && std.sys.Fs.exists("$base/v0.0.28")?
+        assert !std.sys.Fs.exists("$base/v0.0.30")? && std.sys.Fs.exists("$base/v0.0.28")?
     }
 }

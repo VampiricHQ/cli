@@ -24,7 +24,7 @@ test "the CLI checks formatting support and compares native benchmark and profil
         stage_cli(cli)?
         let root = temp.join("project with spaces")?
         std.sys.Fs.create_dir(root)?
-        let source = "Package { name: \"speed\", version: \"0.1.0\", entry: \"speed.main\", toolchain: \"0.0.24\" }\n"
+        let source = "Package { name: \"speed\", version: \"0.1.0\", entry: \"speed.main\", toolchain: \"0.0.30\" }\n"
         let lock = "Lock {\n  deps: []\n}\n"
         std.sys.write_text("$root/package.blood", source)?
         std.sys.write_text("$root/package.lock", lock)?
@@ -42,8 +42,8 @@ test "the CLI checks formatting support and compares native benchmark and profil
             std.r#test.assert_eq(saved.stdout, saved.status, .Code(0))
             assert saved.stderr.is_empty() && !saved.stdout.contains("private") && !saved.stdout.contains(temp.path())
             let report = std.json.decode<CliResponse>(saved.stdout)?.data.get("performance")?
-            assert report.get("blood")? == .Str("0.0.24") && report.get("mode")? == .Str("save")
-            let path = "$root/.vamp/performance/$verb-0.0.24-before.json"
+            assert report.get("blood")? == .Str("0.0.30") && report.get("mode")? == .Str("save")
+            let path = "$root/.vamp/performance/$verb-0.0.30-before.json"
             let bytes = std.sys.Fs.read_text(path)?
             let info = std.sys.Fs.stat(path)?
             assert !bytes.is_empty() && app_invoke(cli, root, save)?.status == .Code(3)

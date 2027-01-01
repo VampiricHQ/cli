@@ -8,7 +8,7 @@ priv fn offline_blood(home: str, program: str, cwd: str, args: [str], status: u8
     cmd.cwd = cwd.clone()
     cmd.args = args.to_vec()
     cmd.timeout_ns = 180_000_000_000
-    let env: Vec<str> = ["HOME=$home", "PATH=$home/.blood/toolchains/v0.0.24:/usr/bin:/bin",
+    let env: Vec<str> = ["HOME=$home", "PATH=$home/.blood/toolchains/v0.0.30:/usr/bin:/bin",
         "BLOOD_OFFLINE=1", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_JOBS=2"]
     if !shell.is_empty() { env.push("BLOOD_TOOLCHAIN=$shell") }
     cmd.env = .Some(env)
@@ -21,7 +21,7 @@ priv fn offline_blood(home: str, program: str, cwd: str, args: [str], status: u8
 test "Blood switches between two frozen offline libraries and retires only the unused compiler" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let store = std.sys.Env.var("VAMP_TEST_BLOOD_STORE") ?? ""
-        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.24 and v0.0.28") }
+        if store.is_empty() { std.r#test.skip("Set VAMP_TEST_BLOOD_STORE to a directory with v0.0.30 and v0.0.28") }
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let home = temp.path()
@@ -29,12 +29,12 @@ test "Blood switches between two frozen offline libraries and retires only the u
         stage_cli(cli)?
         let tools = "$home/.blood/toolchains"
         std.sys.Fs.make_dir_all(tools)?
-        for version in ["0.0.24", "0.0.28"] {
+        for version in ["0.0.30", "0.0.28"] {
             let source = std.sys.Fs.resolve("$store/v$version")?
             let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", source, "$tools/v$version"])?
         }
-        let blood = "$tools/v0.0.24/blood"
-        for (dir, version) in [("one", "0.0.24"), ("two", "0.0.28")] {
+        let blood = "$tools/v0.0.30/blood"
+        for (dir, version) in [("one", "0.0.30"), ("two", "0.0.28")] {
             let root = "$home/$dir"
             std.sys.Fs.make_dir_all(root)?
             std.sys.write_text("$root/package.blood", "Package {\n    name: \"garden\"\n    version: \"0.1.0\"\n}\n")?
@@ -47,7 +47,7 @@ test "Blood switches between two frozen offline libraries and retires only the u
             assert state.get("version")? == .Str(version.clone())
             assert state.get("source")? == .Str("$root/package.blood")
             assert offline_blood(home, cli, root, ["blood", "use", version.clone()])? == "export BLOOD_TOOLCHAIN=$version\n"
-            let other = if version == "0.0.24" { "0.0.28" } else { "0.0.24" }
+            let other = if version == "0.0.30" { "0.0.28" } else { "0.0.30" }
             let doctor = offline_blood(home, cli, root, ["doctor", "--json"], 0, other)?
             let compiler = std.json.decode<CliResponse>(doctor)?.data.get("doctor")?
             assert compiler.get("compiler")? == .Str(version.clone())
@@ -78,10 +78,10 @@ test "Blood switches between two frozen offline libraries and retires only the u
         assert offline_blood(home, "$home/.blood/bin/blood", home, ["--version"])?.contains("0.0.28")
         assert std.sys.Fs.read_text("$one/package.blood")? == original
         let _ = offline_blood(home, cli, one, ["blood", "remove", "0.0.28"], 3)?
-        let _ = offline_blood(home, cli, one, ["blood", "default", "0.0.24"])?
-        assert offline_blood(home, "$home/.blood/bin/blood", home, ["--version"])?.contains("0.0.24")
+        let _ = offline_blood(home, cli, one, ["blood", "default", "0.0.30"])?
+        assert offline_blood(home, "$home/.blood/bin/blood", home, ["--version"])?.contains("0.0.30")
         let _ = offline_blood(home, cli, one, ["blood", "remove", "0.0.28"], 3, "0.0.28")?
-        let _ = offline_blood(home, cli, "$home/two", ["blood", "pin", "0.0.24"])?
+        let _ = offline_blood(home, cli, "$home/two", ["blood", "pin", "0.0.30"])?
         let retired = offline_blood(home, cli, one, ["blood", "remove", "0.0.28", "--json"])?
         let data = std.json.decode<CliResponse>(retired)?.data.get("toolchain")?
         let .Str(backup) = data.get("backup")? else { fail std.NotFound {} }

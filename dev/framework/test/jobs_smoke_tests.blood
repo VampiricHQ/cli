@@ -29,7 +29,7 @@ test "jobs accepts matching worker versions, isolates settings and keeps failure
         let root = temp.join("project")?
         std.sys.Fs.make_dir_all("$root/framework/vamp_web")?
         std.sys.Fs.make_dir_all("$root/framework/vamp_server")?
-        std.sys.write_text("$root/package.blood", "Package {\n name: \"worker\"\n entry: \"worker.main\"\n toolchain: \"0.0.24\"\n caps: [.Env, .Stdio]\n}")?
+        std.sys.write_text("$root/package.blood", "Package {\n name: \"worker\"\n entry: \"worker.main\"\n toolchain: \"0.0.30\"\n caps: [.Env, .Stdio]\n}")?
         std.sys.write_text("$root/main.blood", JOBS_PROBE)?
         let cmd = std.sys.command(cli)
         cmd.cwd = root.clone()

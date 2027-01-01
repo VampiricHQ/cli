@@ -113,7 +113,7 @@ priv fn private_download(req: http.Request) -> http.Response
 priv const ATTACHMENT_TESTS: str = r#"namespace __APP__
 
 test "private storage initially denies downloads and the last detach queues cleanup" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Live, vamp_server.BlobStorage.Memory,
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_server.BlobStorage.Memory,
               vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled, vamp_web.AccessPolicy.Deny } {
         let _ = sql.migrate(migrations())?
         let file = vamp_web.Upload { filename: "note.txt", content_type: "text/plain", bytes: [65,66] }

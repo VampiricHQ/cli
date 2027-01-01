@@ -1,6 +1,6 @@
 # Working on __APP__
 
-Use Blood 0.0.24 for code and tests. Discover commands with `vamp commands --json`.
+Use Blood 0.0.30 for code and tests. Discover commands with `vamp commands --json`.
 Start with `vamp context NAME --json` or find the resource with `vamp routes`.
 Use `vamp docs scaffold` for generation and `vamp docs reader` for visibility.
 Read the [app skill](.agents/skills/vamp-app/SKILL.md) before changing a resource.

@@ -93,12 +93,12 @@ priv fn database_reply(name: str, environment: str, path: str, child: ChildRepor
     })
 }
 
-priv fn execute_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ToolRunner } {
+priv fn execute_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, ToolRunner } {
     if request.name == "db fixtures load" { return run_database(request) }
     database_result(request.options.db ?? "primary", run_database(request))
 }
 
-priv fn run_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ToolRunner } {
+priv fn run_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, ToolRunner } {
     let name = request.name
     try {
         let app = compatible_project(std.sys.Fs.resolve(".")?)?

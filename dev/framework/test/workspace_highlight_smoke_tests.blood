@@ -36,7 +36,7 @@ priv fn highlight_build(home: str, linker_dir: str, preview: bool = false) -> Hi
     if preview { cmd.args.push("--dry-run") }
     cmd.timeout_ns = 1_200_000_000_000
     cmd.env = .Some(["HOME=$home", "XDG_CACHE_HOME=$home/cache", "BLOOD_OFFLINE=1",
-        "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_JOBS=2", "PATH=$home/.blood/toolchains/v0.0.24:/usr/bin:/bin:$linker_dir"])
+        "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_JOBS=2", "PATH=$home/.blood/toolchains/v0.0.30:/usr/bin:/bin:$linker_dir"])
     let output = std.sys.Process.run_status(cmd)?
     std.r#test.assert_eq("${output.stdout}\n${output.stderr}", output.status, .Code(0))
     let reply = std.json.decode<CliResponse>(output.stdout)?
@@ -79,7 +79,7 @@ test "Blood Highlight rebuilds both renderer consumers, skips unrelated Wasm and
         stage_cli("$home/vamp")?
         std.sys.Fs.make_dir_all(tools)?
         std.sys.Fs.make_dir_all("$home/cache")?
-        for version in ["0.0.24", "0.0.28"] {
+        for version in ["0.0.30", "0.0.28"] {
             let compiler = std.sys.Fs.resolve("$store/v$version")?
             let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", compiler, "$tools/v$version"])?
         }
@@ -90,7 +90,7 @@ test "Blood Highlight rebuilds both renderer consumers, skips unrelated Wasm and
         let all: Vec<str> = ["blood_highlight", "blood_highlight_cli", "blood_obsidian"]
         let full_count = highlight_tests(home, all)?
         let both = highlight_build(home, linker_dir)?
-        assert both.workspace.toolchain == "0.0.24" && both.workspace.selected == all && both.workspace.fallback.is_empty()
+        assert both.workspace.toolchain == "0.0.30" && both.workspace.selected == all && both.workspace.fallback.is_empty()
         assert both.workspace.members[1].reason == "depends on blood_highlight"
         assert both.workspace.members[2].reason == "depends on blood_highlight"
         let native = "cli/tmp/bin/blood_highlight_cli"

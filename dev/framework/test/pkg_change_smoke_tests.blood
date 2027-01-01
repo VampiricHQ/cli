@@ -25,7 +25,7 @@ test "package preview binds the workspace, revisions and grants before add, remo
         let git = "$home/.cache/blood/v1/pkgs/git"
         std.sys.Fs.make_dir_all(tools)?
         std.sys.Fs.make_dir_all(git)?
-        for version in ["0.0.24", "0.0.28"] {
+        for version in ["0.0.30", "0.0.28"] {
             let source = std.sys.Fs.resolve("$store/v$version")?
             let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", source, "$tools/v$version"])?
         }
@@ -38,7 +38,7 @@ test "package preview binds the workspace, revisions and grants before add, remo
         let start = "$root/app/src"
         let manifest = "$root/app/package.blood"
         let lock = "$root/package.lock"
-        let workspace = "Workspace { members: [\"app\"], toolchain: \"0.0.24\" }\n"
+        let workspace = "Workspace { members: [\"app\"], toolchain: \"0.0.30\" }\n"
         let original = "Package {\n    name: \"garden\"\n    version: \"0.1.0\" // private-note\n}\n"
         std.sys.Fs.make_dir_all(start)?
         std.sys.write_text("$start/main.blood", "invalid project source")?
@@ -46,7 +46,7 @@ test "package preview binds the workspace, revisions and grants before add, remo
         std.sys.write_text(manifest, original)?
         std.sys.write_text(lock, "Lock { deps: [] }\n")?
         let found = pkg_change_call(home, start, ["pkg", "find", "html", "--json"])?
-        assert found.get("blood")? == .Str("0.0.24")
+        assert found.get("blood")? == .Str("0.0.30")
         assert pkg_change_call(home, start, ["pkg", "find", "ht", "--json"], 1)?.get("code")? == .Str("VAMP_PKG_NOT_FOUND")
         assert pkg_change_call(home, start, ["pkg", "add", "sql", "--offline", "--json"], 3)?.get("code")? == .Str("VAMP_PKG_GRANTS")
         let edge = pkg_change_call(home, start, ["pkg", "add", "html", "--caps", "Fs", "--allow-ffi", "--test-only", "--offline", "--json"])?
@@ -70,7 +70,7 @@ test "package preview binds the workspace, revisions and grants before add, remo
         std.sys.write_text(manifest, original)?
         assert pkg_change_call(home, start, add)?.get("applied")? == .Bool(true)
         assert std.sys.Fs.read_text(manifest)?.contains("private-note") && std.sys.Fs.read_text(lock)?.contains(commit)
-        let _ = offline_blood(home, "$tools/v0.0.24/blood", start, ["pkg", "fetch", "--frozen", "--offline"])?
+        let _ = offline_blood(home, "$tools/v0.0.30/blood", start, ["pkg", "fetch", "--frozen", "--offline"])?
         let no_change = pkg_change_call(home, start, ["pkg", "update", "vamp_image", "--offline", "--json"])?
         assert no_change.get("approval")? == .Str("") && no_change.get("applied")? == .Bool(false)
         let removal = pkg_change_call(home, start, ["pkg", "remove", "vamp_image", "--offline", "--json"])?
@@ -80,12 +80,12 @@ test "package preview binds the workspace, revisions and grants before add, remo
         assert removed.get("applied")? == .Bool(true) && !std.sys.Fs.read_text(lock)?.contains(commit)
         // A compiler upgrade changes the pinned first-party revision without
         // changing the package version or its manifest.
-        std.sys.write_text("$root/workspace.blood", workspace.replace("0.0.24", "0.0.28"))?
+        std.sys.write_text("$root/workspace.blood", workspace.replace("0.0.30", "0.0.28"))?
         let app = "Package { name: \"garden\", deps: [Dep { name: \"html\", source: .Blood }] }\n"
         std.sys.write_text(manifest, app)?
         std.sys.write_text(lock, SETUP_HTML_LOCK)?
         let update = pkg_change_call(home, start, ["pkg", "update", "html", "--offline", "--json"])?
-        assert std.json.encode(update.get("before")?).contains("41b020de0f8213cccfbd1d538d937ca0eb4b9c1a")
+        assert std.json.encode(update.get("before")?).contains("c28f09053cb2fdabfd3bd6ee6aa8222ad3614309")
         assert std.json.encode(update.get("after")?).contains("c3b7430d145ebedb7248e0b92a86780d14c8c211")
         let .Str(confirm) = update.get("approval")? else { fail std.NotFound {} }
         assert std.sys.Fs.read_text(lock)? == SETUP_HTML_LOCK
@@ -95,7 +95,7 @@ test "package preview binds the workspace, revisions and grants before add, remo
         assert std.sys.Fs.read_text("$start/main.blood")? == "invalid project source" && std.sys.Fs.list(root)?.len() == 3
         let library = "$home/library"
         std.sys.Fs.make_dir_all(library)?
-        std.sys.write_text("$library/package.blood", "Package {\n    name: \"words\"\n    toolchain: \"0.0.24\"\n}\n")?
+        std.sys.write_text("$library/package.blood", "Package {\n    name: \"words\"\n    toolchain: \"0.0.30\"\n}\n")?
         assert pkg_change_call(home, library, ["pkg", "add", "html", "--offline", "--json"], 1)?.get("code")? == .Str("VAMP_PKG_PROJECT")
         assert !std.sys.Fs.exists("$library/package.lock")?
         std.sys.write_text("$library/package.lock", "Lock { deps: [] }\n")?

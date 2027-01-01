@@ -16,7 +16,7 @@
             try {
                 if !database_present(path)? { return task_error(1, "prepare")? }
                 if database_provider(path)? == .Sqlite {
-                    provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+                    provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } {
                         if jobs { return dispatch_jobs(args)? }
                         return dispatch_task(args)?
                     }
@@ -42,6 +42,6 @@
         }
     }
     if args[0] == "tasks" || args[0] == "runner" {
-        provide { std.sys.SystemFs, std.sys.Clock.Live } { return dispatch_task(args)? }
+        provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { return dispatch_task(args)? }
     }
     // vamp:end-provider

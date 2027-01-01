@@ -1,7 +1,7 @@
 namespace vamp
 
 test "app workflows reject unsupported project pins and runtimes before edits, prompts or compilation" {
-    provide { std.sys.MemFs, EngineProject, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, OfflineAdd } {
+    provide { std.sys.MemFs, EngineProject, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Stdio.Capture, OfflineAdd } {
         component_root()?
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("yes\n")

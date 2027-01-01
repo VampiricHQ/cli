@@ -27,7 +27,7 @@ priv fn bat_frame(tick: u64) -> str {
     "${LILAC}$left${PINK}♦$LILAC$right$RESET"
 }
 
-priv fn terminal_columns() -> u64 needs { std.sys.Tty } {
+priv fn terminal_columns() -> u64 needs { std.sys.Tty, std.os.Libc } {
     // Borrow stderr for the size query. The process keeps the descriptor.
     let stderr = std.os.from_raw(2i32)
     defer { let _ = std.os.into_raw(move stderr) }

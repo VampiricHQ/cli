@@ -34,7 +34,7 @@ priv layer ToolRunner.RunVersion: ToolRunner {
         if cmd.program != "blood" || cmd.args != ["--json", "--version"] {
             fail blood_issue("Unexpected compiler call.")
         }
-        let version = if (cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.24") { "0.0.24" } else { "0.0.28" }
+        let version = if (cmd.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.30") { "0.0.30" } else { "0.0.28" }
         ChildReport { status: 0, stdout: std.json.encode(Version { version }) }
     }
 }
@@ -56,18 +56,18 @@ test "run uses the selected package or script pin and rejects a conflicting work
         std.sys.Env.Test.set("BLOOD_OFFLINE", "1")
         std.sys.Fs.make_dir_all("/repo/app/src")?
         std.sys.Fs.make_dir_all("/repo/lib")?
-        std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"lib\", \"app\"], toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"lib\", \"app\"], toolchain: \"0.0.30\" }")?
         std.sys.write_text("/repo/app/package.blood", "Package { name: \"sample\", entry: \"sample.main\" }")?
         std.sys.write_text("/repo/lib/package.blood", "Package { name: \"support\" }")?
         std.sys.write_text("/repo/lib/sample.blood", "namespace sample")?
         let cmd = program_command("/repo/app/src", RunRequest { args: ["--json"] })?
         let env = cmd.env ?? []
         assert cmd.cwd == "/repo/app" && cmd.args == ["run", "--frozen", "sample.main", "--", "--json"]
-        assert cmd.timeout_ns == 0 && env.contains("BLOOD_TOOLCHAIN=0.0.24") && env.contains("BLOOD_OFFLINE=1")
+        assert cmd.timeout_ns == 0 && env.contains("BLOOD_TOOLCHAIN=0.0.30") && env.contains("BLOOD_OFFLINE=1")
         let script = RunRequest { script: .Some("repo/lib/sample.blood") }
         let file = program_command("/", script)?
         assert file.cwd == "/" && file.args == ["run", "--frozen", "/repo/lib/sample.blood"]
-        assert (file.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.24")
+        assert (file.env ?? []).contains("BLOOD_TOOLCHAIN=0.0.30")
         assert refused_run("/repo/lib", RunRequest {})? == "VAMP_BLOOD_LIBRARY"
         assert refused_run("/", RunRequest { script: .Some("missing.blood") })? == "VAMP_RUN_FILE"
         std.sys.write_text("/repo/lib/package.blood", "Package { name: \"support\", toolchain: \"0.0.28\" }")?

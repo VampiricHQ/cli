@@ -1,6 +1,6 @@
 # Build a static site with Vampiric
 
-Use Blood 0.0.24. With [Vamp CLI 0.0.19](README.md#install-for-your-user),
+Use Blood 0.0.30. With [Vamp CLI 0.0.19](README.md#install-for-your-user),
 run `vamp new journal` and press Enter four times for the
 [static blog starter](#build-from-hemocortex) with Hemocortex, automatic
 enhancement and daisyUI. Use `vamp new journal --yes` for the same result in

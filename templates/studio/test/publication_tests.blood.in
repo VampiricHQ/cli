@@ -100,7 +100,7 @@ priv fn fixture_asset(marker: u8) -> str needs { sql.Db } fails { sql.Error } {
 }
 
 test "galleries order ties by ID, deduplicate across pages and leave draft media private" {
-    provide { std.sys.Clock.Live, std.sys.MemFs, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         for statement in seed_app() { let _ = statement.exec()? }
         let cover = fixture_asset(1)?
@@ -139,7 +139,7 @@ test "galleries order ties by ID, deduplicate across pages and leave draft media
 }
 
 test "article windows cross metadata pages without reading draft bodies or gallery links" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         for id in 1i64..135i64 {
             let slug = "article-$id"
@@ -175,7 +175,7 @@ test "article windows cross metadata pages without reading draft bodies or galle
 }
 
 test "the publication exports visible posts only and escapes article content" {
-    provide { std.sys.Clock.Live, std.sys.MemFs, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         for _ in 0..2 {
             for statement in seed_app() { let _ = statement.exec()? }

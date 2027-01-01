@@ -1,6 +1,6 @@
 # __APP__ API
 
-This application uses Vampiric Web and Blood 0.0.24. Run commands here.
+This application uses Vampiric Web and Blood 0.0.30. Run commands here.
 Start with `vamp check`, `vamp db prepare`, then `vamp server`.
 
 // vamp:hemocortex

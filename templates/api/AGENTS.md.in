@@ -1,6 +1,6 @@
 # __APP__ API
 
-Use Blood 0.0.24 and `vamp` from this app root. Keep all source and tests in Blood.
+Use Blood 0.0.30 and `vamp` from this app root. Keep all source and tests in Blood.
 Run `vamp api schema` to see the public wire contract and `vamp routes --json`
 to match a handler. Start with the data, action and request test.
 

@@ -1,7 +1,7 @@
 namespace vamp
 
 // wasm-validate checks the complete module first. Here we read only the
-// metadata needed to link a Blood 0.0.24 client, never execute its code.
+// metadata needed to link a Blood 0.0.30 client, never execute its code.
 @derive(Copy)
 priv struct WasmCursor {
     at: u64 = 8

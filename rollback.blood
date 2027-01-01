@@ -37,7 +37,7 @@ priv fn live_index(spec: IndexInverse) -> bool needs { sql.Db } fails { sql.Erro
 
 /// Only the development writer's conventional registry is supported for now.
 priv fn execute_rollback(app: Project, path: str, version: u64, preview: bool) -> Reply
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let task = prepare_compensation(app.root, app.name, version)?
     if preview { return compensation_reply(task, false) }
     if !std.sys.Fs.exists(path)? || std.sys.Fs.lstat(path)?.kind != .File {
@@ -63,7 +63,7 @@ priv fn execute_rollback(app: Project, path: str, version: u64, preview: bool) -
         if !task.work.state.migrations.contains("${migration_digits(number)}_${row.name}.blood") { fail invalid }
     }
     try {
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             if !live_index(task.spec)? { fail sql.Error.Usage }
         }
     } catch {

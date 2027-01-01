@@ -47,7 +47,7 @@ test "dev with a database refuses a busy port and stops only listeners it starte
         let cli = stage_studio(temp.path(), studio ?? fail std.NotFound {})?
         let root = temp.join("shop")?
         std.sys.Fs.make_dir_all("$root/config")?
-        std.sys.write_text("$root/package.blood", "Package {\n name: \"shop\"\n entry: \"shop.main\"\n toolchain: \"0.0.24\"\n caps: [.Env, .Fs, .Net, .Process, .Stdio]\n}")?
+        std.sys.write_text("$root/package.blood", "Package {\n name: \"shop\"\n entry: \"shop.main\"\n toolchain: \"0.0.30\"\n caps: [.Env, .Fs, .Net, .Process, .Stdio]\n}")?
         std.sys.write_text("$root/main.blood", DEV_DATABASE_PROBE)?
         defer { let _ = try app_invoke(cli, root, ["db", "stop"]) }
         let file = "$root/storage/databases/development.hcx"

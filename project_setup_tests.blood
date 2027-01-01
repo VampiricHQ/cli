@@ -5,14 +5,14 @@ test "setup plans read workspace pins and locked package counts without launchin
         std.sys.Env.Test.set("PATH", "/absent")
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.28")
         std.sys.Fs.make_dir_all("/work/packages/app/src")?
-        std.sys.write_text("/work/workspace.blood", "Workspace { members: [\"packages/*\"], toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/work/workspace.blood", "Workspace { members: [\"packages/*\"], toolchain: \"0.0.30\" }")?
         std.sys.write_text("/work/packages/app/package.blood", "Package { name: \"hello\", entry: \"hello.main\" }")?
         std.sys.write_text("/work/packages/app/src/probe.blood", "invalid source cannot be compiled")?
         let lock = "Lock { deps: [\n LockedDep { name: \"private-value\", url: \"https://fixture.invalid/repo\" }\n LockedDep { name: \"two\" }\n] }\n"
         std.sys.write_text("/work/package.lock", lock)?
         let plan = setup_plan("/work/packages/app/src", true)?
         assert plan.root == "/work" && plan.member == "packages/app" && plan.package == "hello"
-        assert plan.entry == "hello.main" && plan.pin == "0.0.24" && plan.compiler.is_empty()
+        assert plan.entry == "hello.main" && plan.pin == "0.0.30" && plan.compiler.is_empty()
         assert plan.dry_run && plan.offline && !plan.launcher && !plan.restored && plan.actions.is_empty()
         assert plan.lockfile == "/work/package.lock" && plan.lock_sha256.len() == 64 && plan.dependencies == 2
         assert plan.downloads.len() == 2 && plan.missing_tools.contains("blood") && plan.missing_tools.contains("clang")

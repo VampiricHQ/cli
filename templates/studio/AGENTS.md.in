@@ -1,6 +1,6 @@
 # Working on __APP__
 
-Use Blood 0.0.24. Read README.md for the content workflow. The directory
+Use Blood 0.0.30. Read README.md for the content workflow. The directory
 exporter lives in `config/static.blood`. Query public fields in
 `app/data/publication.blood` and render typed HTML in
 `app/pages/publication.blood`. Keep draft text and unreferenced images out

@@ -115,7 +115,7 @@ test "__RECORD__ routes require the whole identity and refuse changed key fields
     let host = "Host: 127.0.0.1:3000\r\n"
     let headers = "${host}Origin: http://127.0.0.1:3000\r\nContent-Type: application/x-www-form-urlencoded\r\n"
     let config = AppConfig { editor: .Some(LocalEditor { host: "127.0.0.1:3000", token: "local-test" }) }
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let key = __ONE__
         let path = "/editor/__PLURAL__/${__NAME___path(key)}"

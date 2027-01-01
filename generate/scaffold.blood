@@ -38,7 +38,7 @@ test "__RECORD__ editor saves locally and both reader routes remain private" {
     let host = "Host: 127.0.0.1:3000\r\n"
     let headers = "${host}Origin: http://127.0.0.1:3000\r\nContent-Type: application/x-www-form-urlencoded\r\n"
     let config = AppConfig { editor: .Some(LocalEditor { host: "127.0.0.1:3000", token: "local-test" }) }
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         provide { Application(.{}, app_routes(false)) } {
             assert http.call(.Get, "/editor/__PLURAL__/new", host).status == 404

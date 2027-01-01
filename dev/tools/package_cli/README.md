@@ -2,7 +2,7 @@
 
 Follow [Build from source](../../../README.md#build-from-source) first. In the temporary workspace, change from `framework/` to `../tools/package_cli/`.
 
-Use Linux x64, Blood 0.0.24, a compatible Clang toolchain, the checked-in lock
+Use Linux x64, Blood 0.0.30, a compatible Clang toolchain, the checked-in lock
 and the local Blood package store. Build the matching Hemocortex Studio
 release from the [Hemocortex](https://github.com/VampiricHQ/hemocortex) checkout
 with `blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_studio"`.
@@ -43,7 +43,7 @@ The CLI workspace pins the same Hemocortex adapter, engine and SEO
 extension as the generated static blog starter. From the prepared workspace root (the
 parent of `framework/`), check that the CLI and the generated app use the
 same views, database migrations, feed reader and portable browser module.
-Rebuilding the module requires Blood 0.0.24, Clang with wasm32 support,
+Rebuilding the module requires Blood 0.0.30, Clang with wasm32 support,
 `wasm-ld` and `wasm-validate`.
 
 ```sh

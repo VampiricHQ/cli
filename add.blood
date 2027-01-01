@@ -35,9 +35,9 @@ priv fn install_label(item: Extension) -> str {
     if item.name == "postgres" { "sql.pg (Blood $VAMP_BLOOD)" } else { "vamp_${item.name} ${extension_pin(item)}" }
 }
 
-priv const POSTGRES_GRANT: str = r#"Grant { via: ["sql.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }"#
-priv const HC_CLIENT_GRANT: str = r#"Grant { via: ["vamp_hemocortex", "hc_client"], caps: [.Clock, .Net] }"#
-priv const HC_ENGINE_GRANT: str = r#"Grant { via: ["vamp_hemocortex", "hemocortex"], caps: [.Clock, .Fs] }"#
+priv const POSTGRES_GRANT: str = r#"Grant { via: ["sql.pg", "pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }"#
+priv const HC_CLIENT_GRANT: str = r#"Grant { via: ["vamp_hemocortex", "hc_client"], source: .Git { url: "https://github.com/maplepreneur/hemocortex.git", path: "client" }, caps: [.Clock, .Net] }"#
+priv const HC_ENGINE_GRANT: str = r#"Grant { via: ["vamp_hemocortex", "hemocortex"], source: .Git { url: "https://github.com/maplepreneur/hemocortex.git", path: "engine" }, caps: [.Clock, .Fs] }"#
 
 // Accept either or both reviewed grants. Never broaden or replace an app-owned grant.
 priv fn hemocortex_workspace(before: str) -> str fails { Diagnostic } {

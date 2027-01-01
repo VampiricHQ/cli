@@ -95,7 +95,7 @@ priv fn notification_post(origin: str, cookie: str, proof: str, status: u16)
 test "Nightwire denies a stale comment, records one offline notification and replays a parked job" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+              tls.Disabled, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let source = std.sys.Env.var("VAMP_TEST_NIGHTWIRE_SOURCE")
         if source is .None { std.r#test.skip("Set VAMP_TEST_NIGHTWIRE_SOURCE to a local Nightwire checkout") }
         let temp = std.r#test.TempDir.new()?

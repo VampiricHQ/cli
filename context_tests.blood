@@ -15,7 +15,7 @@ test "command context resolves the shipped planner and stays outside any app" {
 }
 
 priv fn context_app() -> Project {
-    Project { name: "garden", member: ".", entry: "garden.main", root: "/app", workspace: "/app", pin: "0.0.24" }
+    Project { name: "garden", member: ".", entry: "garden.main", root: "/app", workspace: "/app", pin: "0.0.30" }
 }
 
 priv fn context_example() needs { std.sys.Fs } fails { std.sys.IoError } {

@@ -40,7 +40,7 @@ test "a plain watch follows sibling packages, wildcard additions and the workspa
         std.sys.Fs.make_dir_all("/repo/app/src")?
         std.sys.Fs.make_dir_all("/repo/libs/core/tmp")?
         std.sys.Fs.make_dir_all("/repo/other")?
-        std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"app\", \"libs/*\"], toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"app\", \"libs/*\"], toolchain: \"0.0.30\" }")?
         std.sys.write_text("/repo/app/package.blood", "Package { name: \"sample\" }")?
         std.sys.write_text("/repo/libs/core/package.blood", "Package { name: \"core\" }")?
         let scope = test_watch_project("/repo/app/src")?
@@ -81,7 +81,7 @@ test "a quiet edit refreshes the same package and compiler and refuses a malform
         std.sys.Fs.make_dir_all("/repo/lib")?
         let file = "/repo/workspace.blood"
         let start = "/repo/app/sub"
-        std.sys.write_text(file, "Workspace { members: [\"app\"], toolchain: \"0.0.24\" }")?
+        std.sys.write_text(file, "Workspace { members: [\"app\"], toolchain: \"0.0.30\" }")?
         std.sys.write_text("/repo/app/package.blood", "Package { name: \"sample\" }")?
         std.sys.write_text("/repo/lib/package.blood", "Package { name: \"support\" }")?
         let first = test_watch_project(start)?
@@ -108,7 +108,7 @@ test "a quiet edit refreshes the same package and compiler and refuses a malform
 test "standalone Blood watches include the package lock and Web watches retain the dev inputs" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, ToolRunner.Local } {
         std.sys.Fs.make_dir_all("/repo")?
-        std.sys.write_text("/repo/package.blood", "Package { name: \"probe\", toolchain: \"0.0.24\" }")?
+        std.sys.write_text("/repo/package.blood", "Package { name: \"probe\", toolchain: \"0.0.30\" }")?
         let plain = test_watch_project("/repo")?
         let before = test_watch_snapshot(plain)?
         std.sys.write_text("/repo/package.lock", "Lock { deps: [] }")?

@@ -1,6 +1,6 @@
 namespace vamp
 
-// Keep discovery and the child environment in sync with Blood 0.0.24.
+// Keep discovery and the child environment in sync with Blood 0.0.30.
 priv const NDK_ROOTS: Vec<str> = ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "NDK_HOME"]
 priv const SDK_ROOTS: Vec<str> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
 

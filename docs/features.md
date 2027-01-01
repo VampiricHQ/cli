@@ -99,7 +99,7 @@ executes the suggested retirement or drops a table on undo.
 
 ## Run the Nightwire exercise
 
-From a staged CLI development workspace with Blood 0.0.24 and the local
+From a staged CLI development workspace with Blood 0.0.30 and the local
 Nightwire repository available, point the test at a built CLI and a trusted
 source checkout.
 

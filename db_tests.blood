@@ -21,7 +21,7 @@ test "database commands advertise writes, accept typed options and reject unsafe
 
 test "database targets normalize app relative paths and reserve each profiles default" {
     provide { std.sys.MemFs } {
-        let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
+        let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.30" }
         let dev = DatabaseOptions { environment: "development", database: .None }
         let test_db = DatabaseOptions { environment: "test", database: .None }
         assert database_target(app, dev)? == "/repo/news/storage/databases/development.sqlite3"

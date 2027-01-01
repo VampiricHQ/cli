@@ -13,7 +13,7 @@ test "CI review accepts explicit budgets and browser runs without permitting par
         ["ci", "--review", "--parallel", "9"], ["ci", "--review", "--base", "main;echo"],
     ]
     for args in invalid { assert immediate(args).status is .Usage }
-    let plain = CiReport { blood: "0.0.24", framework: "0.0.19", workers: 2 }
+    let plain = CiReport { blood: "0.0.30", framework: "0.0.19", workers: 2 }
     assert !std.json.encode(plain).contains("review")
 }
 

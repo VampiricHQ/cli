@@ -125,7 +125,7 @@ test "the target ELF inspector rejects mismatched CPU ABI and undeclared native 
 test "sibling manifests must agree on app revision lock and asset set while retaining distinct targets" {
     let runtime = BundleRuntime { cpu: "x86_64", abi: "gnu", loader: "/lib64/ld-linux-x86-64.so.2",
         libraries: ["libc.so.6"], glibc: "2.34" }
-    let first = Release { app: "garden", version: "1", framework: "0.0.1", blood: "0.0.24", target: "linux-x64",
+    let first = Release { app: "garden", version: "1", framework: "0.0.1", blood: "0.0.30", target: "linux-x64",
         revision: "src", assets: .Some("styles"), schema: 3, lock: "lock", files: [], runtime: .Some(runtime), image: .None }
     let other = first.clone()
     other.target = "linux-arm64"

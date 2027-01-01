@@ -108,7 +108,7 @@ priv fn parse_pkg_change(path: str, args: [str]) -> Action {
 @derive(std.Json)
 priv struct PkgGuide { topic: str, text: str }
 
-// Blood 0.0.24 has no registry search. Inspect only the names in the
+// Blood 0.0.30 has no registry search. Inspect only the names in the
 // compiler's offline catalog, excluding examples and prose in the guide.
 priv fn pkg_find(child: ChildReport, report: PkgChange) -> Reply fails { Diagnostic } {
     let unsupported = Diagnostic { code: "VAMP_PKG_UNSUPPORTED", message: "Blood did not provide a package catalog." }
@@ -145,7 +145,7 @@ priv fn pkg_resolve_args(options: PkgChangeOptions) -> Vec<str> {
 
 priv fn pkg_change_command(dir: str, options: PkgChangeOptions, pin: str) -> std.sys.Command needs { std.sys.Env } {
     let cmd = blood_command(dir, pkg_resolve_args(options), pin)
-    // Blood 0.0.24 can refresh Git tags with BLOOD_OFFLINE alone. Pass the
+    // Blood 0.0.30 can refresh Git tags with BLOOD_OFFLINE alone. Pass the
     // explicit switch for both resolution stages. Remove rejects the switch.
     let env = cmd.env.clone() ?? []
     if options.args.offline || env.contains("BLOOD_OFFLINE=1") {

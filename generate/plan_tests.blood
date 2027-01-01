@@ -100,7 +100,7 @@ test "refuse divergent creates, owned-looking files and missing or ambiguous ins
 test "dry run dispatch returns identical redacted JSON without starting an apply" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/project")?
-        std.sys.write_text("/project/package.blood", "Package {\n name: \"demo\"\n entry: \"demo.main\"\n toolchain: \"0.0.24\"\n}")?
+        std.sys.write_text("/project/package.blood", "Package {\n name: \"demo\"\n entry: \"demo.main\"\n toolchain: \"0.0.30\"\n}")?
         let entries = registry_with(sample_generators())
         let action = dispatch_with(entries, ["generate", "sample", "Post", "--dry-run", "--json"])
         assert action.json

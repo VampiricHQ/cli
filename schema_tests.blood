@@ -20,7 +20,7 @@ priv fn example_schema() -> sql.Migration {
 }
 
 test "catalog captures constraints and index key order without including rows or unstable paths" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory } {
         let _ = sql.migrate([example_schema()])?
         let before = sqlite_catalog(true)?
         assert before.tables.len() == 2 && before.migrations.len() == 1
@@ -43,7 +43,7 @@ test "catalog captures constraints and index key order without including rows or
 }
 
 test "unsupported views, triggers and partial indexes never receive a verified snapshot" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory } {
         let _ = sql.migrate([example_schema()])?
         let _ = sql"CREATE VIEW drafts AS SELECT id FROM posts".exec()?
         let viewed: Option<vamp_web.SchemaSnapshot> = try sqlite_catalog(false)
@@ -56,7 +56,7 @@ test "unsupported views, triggers and partial indexes never receive a verified s
 }
 
 test "catalog rejects triggers and tracks a missing migration before a table difference" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory } {
         let _ = sql.migrate([example_schema()])?
         let expected = sqlite_catalog(false)?
         let _ = sql"DELETE FROM schema_migrations".exec()?
@@ -69,13 +69,13 @@ test "catalog rejects triggers and tracks a missing migration before a table dif
 }
 
 test "load compares trusted bytes first and refuses to replace an existing target" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let scratch = dir.join("clean.sqlite3")?
         let target = dir.join("copied.sqlite3")?
         let path = dir.join("schema.json")?
-        provide { sql.sqlite.Open(scratch, .{}) } { let _ = sql.migrate([example_schema()])? }
+        provide { std.sys.Random.Live, sql.sqlite.Open(scratch, .{}) } { let _ = sql.migrate([example_schema()])? }
         let schema = schema_storage(scratch, true)?
         let data = vamp_web.schema_text(schema)
         std.sys.write_text(path, data.replace("INTEGER", "edited"))?
@@ -91,7 +91,7 @@ test "load compares trusted bytes first and refuses to replace an existing targe
 }
 
 test "changes to the migration ledger structure are never skipped" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory } {
         let _ = sql.migrate([example_schema()])?
         let expected = sqlite_catalog(false)?
         let _ = sql"ALTER TABLE schema_migrations ADD COLUMN stray INTEGER".exec()?

@@ -94,7 +94,7 @@ priv fn render_variant(move answer: vamp_server.VariantResponse) -> http.Respons
 priv const VARIANT_TESTS: str = r#"namespace __APP__
 
 test "variant delivery exposes no public storage key and keeps the original fallback" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         assert sql"SELECT COUNT(*) FROM vamp_blob_variants".scalar<i64>()? == 0
         assert render_variant(.Hidden).status == 404

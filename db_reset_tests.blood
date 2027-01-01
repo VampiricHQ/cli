@@ -13,7 +13,7 @@ test "reset requires an explicit test environment and never takes a writer name,
 }
 
 test "reset preview resolves a single disposable target and never builds or creates it" {
-    provide { std.sys.MemFs, EngineProject, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, ToolRunner.NoImages } {
+    provide { std.sys.MemFs, EngineProject, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Stdio.Capture, ToolRunner.NoImages } {
         component_root()?
         let .Database(request) = dispatch(["db", "reset", "--environment", "test", "--json"]).action else { fail std.NotFound {} }
         let preview = execute_database(request)

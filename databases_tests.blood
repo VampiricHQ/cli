@@ -2,7 +2,7 @@ namespace vamp
 
 test "database names are distinct from path overrides and the default primary file stays compatible" {
     provide { std.sys.MemFs } {
-        let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
+        let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.30" }
         let primary = DatabaseOptions { environment: "development", database: .None, db: .Some("primary") }
         let archive = DatabaseOptions { environment: "test", database: .None, db: .Some("archive") }
         assert database_target(app, primary)? == "/repo/news/storage/databases/development.sqlite3"
@@ -37,7 +37,7 @@ priv layer ToolRunner.Databases: ToolRunner {
 
 test "database operations reject replica and unknown names before dispatch and use a single writer registry for every replay" {
     provide { std.sys.Env.Test, std.sys.MemFs, ToolRunner.Databases } {
-        let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
+        let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.30" }
         let group = database_group_for(app, "/repo/news/bin", "archive")?
         assert group.name == "archive" && group.snapshot == "database/archive_schema.json"
         let replica: Option<vamp_web.DatabaseGroup> = try database_group_for(app, "/repo/news/bin", "reader")

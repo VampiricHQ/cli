@@ -95,7 +95,7 @@ test "TLS-aware runtimes replace just the transitive grant and pin on generation
         std.sys.Fs.make_dir_all("/tmp")?
         std.sys.Env.Test.set("TMPDIR", "/tmp")
         let app = runtime_fixture(true)?
-        let grant = "        Grant { via: [\"http\", \"tls\"], caps: [.Fs] },\n"
+        let grant = "        Grant { via: [\"http\", \"tls\"], source: .Blood, caps: [.Fs] },\n"
         let original_space = postgres_workspace(std.sys.Fs.read_text("/garden/workspace.blood")?)?
         assert original_space.contains(grant)
         std.sys.write_text("/garden/workspace.blood", original_space)?
@@ -131,7 +131,7 @@ test "TLS-aware runtimes replace just the transitive grant and pin on generation
         assert std.sys.Fs.read_text("/garden/workspace.blood")? == original_space
         assert std.sys.Fs.read_text("/garden/package.lock")? == lock
         verify_upgrade(app, work)?
-        let next = lock.replace("commit: \"same-commit\"", "ref: \"refs/tags/v0.0.24\"\n      commit: \"same-commit\"")
+        let next = lock.replace("commit: \"same-commit\"", "ref: \"refs/tags/v0.0.30\"\n      commit: \"same-commit\"")
         assert std.sys.Fs.read_text("/garden/workspace.blood")? == original_space.replace(grant, "")
         assert std.sys.Fs.read_text("/garden/package.lock")? == next
         assert refresh_preview(app)?.plan.edits.is_empty()

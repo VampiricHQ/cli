@@ -10,8 +10,8 @@ priv fn pkg_tag_home(home: str, store: str, mirrors: str)
     let git = "$home/.cache/blood/v1/pkgs/git"
     std.sys.Fs.make_dir_all(tools)?
     std.sys.Fs.make_dir_all(git)?
-    let compiler = std.sys.Fs.resolve("$store/v0.0.24")?
-    let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", compiler, "$tools/v0.0.24"])?
+    let compiler = std.sys.Fs.resolve("$store/v0.0.30")?
+    let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", compiler, "$tools/v0.0.30"])?
     let blood_mirror = "a948e0a4bcb56f2d5d34c30dcbf9486f04fd9b066d1fc6bfe72ab50f6a1551a6.git"
     let _ = offline_blood(home, "/usr/bin/cp", home, ["-R", "--", "$mirrors/$blood_mirror", "$git/$blood_mirror"])?
     // A partial mirror may omit unrelated objects. Copy the directory
@@ -55,7 +55,7 @@ test "a reviewed Git tag becomes an immutable dependency usable by a clean offli
         stage_cli("$home/vamp")?
         let root = "$home/project"
         std.sys.Fs.make_dir_all(root)?
-        let original = "Package {\n    name: \"garden\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.24\"\n}\n"
+        let original = "Package {\n    name: \"garden\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.30\"\n}\n"
         let empty = "Lock { deps: [] }\n"
         std.sys.write_text("$root/package.blood", original)?
         std.sys.write_text("$root/package.lock", empty)?
@@ -63,7 +63,7 @@ test "a reviewed Git tag becomes an immutable dependency usable by a clean offli
         let add: Vec<str> = ["pkg", "add", "vamp_image", "--github", "VampiricHQ/vamp_image",
             "--tag", "v0.0.7", "--caps", "Fs,Process", "--offline", "--json"]
         let preview = pkg_change_call(home, root, add)?
-        assert preview.get("blood")? == .Str("0.0.24") && preview.get("applied")? == .Bool(false)
+        assert preview.get("blood")? == .Str("0.0.30") && preview.get("applied")? == .Bool(false)
         assert preview.get("tag")? == .Str("v0.0.7") && preview.get("commit")? == .Str(commit.clone())
         assert std.json.encode(preview.get("after")?).contains(commit)
         assert std.sys.Fs.read_text("$root/package.blood")? == original && std.sys.Fs.read_text("$root/package.lock")? == empty
@@ -103,8 +103,8 @@ test "a reviewed Git tag becomes an immutable dependency usable by a clean offli
         std.sys.write_text("$project/package.blood", manifest)?
         std.sys.write_text("$project/package.lock", lock)?
         std.sys.write_text("$project/consumer_tests.blood", PKG_TAG_CONSUMER)?
-        let blood = "$clean/.blood/toolchains/v0.0.24/blood"
-        // Blood 0.0.24 needs local receipts before a frozen fetch can verify them.
+        let blood = "$clean/.blood/toolchains/v0.0.30/blood"
+        // Blood 0.0.30 needs local receipts before a frozen fetch can verify them.
         let _ = offline_blood(clean, blood, project, ["pkg", "fetch", "--offline"])?
         assert std.sys.Fs.read_text("$project/package.blood")? == manifest && std.sys.Fs.read_text("$project/package.lock")? == lock
         let _ = offline_blood(clean, blood, project, ["pkg", "fetch", "--frozen", "--offline"])?

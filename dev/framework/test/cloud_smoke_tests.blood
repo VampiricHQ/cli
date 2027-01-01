@@ -85,7 +85,7 @@ priv fn cloud_test_call(ctx: CloudTestApp, verb: str, status: u8, project: str =
 test "Cloud login, project linking and revocation survive separate CLI processes" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+              tls.Disabled, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let configured = std.sys.Env.var("VAMP_TEST_CLOUD_ORIGIN")
         if configured is .None { std.r#test.skip("Set VAMP_TEST_CLOUD_ORIGIN to a fresh disposable loopback Cloud server") }
         let origin = configured ?? fail std.NotFound {}

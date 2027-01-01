@@ -63,7 +63,7 @@ test "only the latest applied migration can be compensated" {
 }
 
 test "an index compensation rechecks its exact precondition and preserves the underlying data" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory } {
         let spec = std.json.decode<IndexInverse>(INDEX_INVERSE)?
         let script = compensation_sql(spec)
         sql.exec_script("CREATE TABLE posts(id INTEGER PRIMARY KEY, title TEXT, body TEXT);

@@ -63,12 +63,12 @@ priv fn reset_step(app: Project, exe: str, group: vamp_web.DatabaseGroup, path: 
 
 // Only checkpoint the isolated replacement. Never open the original through
 // SQLite, which could recover a journal or create sidecars on a refused reset.
-priv fn checkpoint_reset(path: str) needs { std.sys.Fs, std.sys.Clock } fails { Diagnostic, std.sys.IoError } {
+priv fn checkpoint_reset(path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Diagnostic, std.sys.IoError } {
     let bad = Diagnostic { code: "VAMP_RESET_FAILED", message: "The staged SQLite database could not be verified." }
     let info = std.sys.Fs.lstat(path) ?? fail bad
     if info.kind != .File || info.nlink != 1 || info.len < 100 || std.sys.Fs.resolve(path)? != path { fail bad }
     try {
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             let _ = sql"SELECT COUNT(*) FROM sqlite_master".scalar<i64>()?
             if sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?.busy != 0 { fail sql.Error.Busy }
         }
@@ -77,7 +77,7 @@ priv fn checkpoint_reset(path: str) needs { std.sys.Fs, std.sys.Clock } fails { 
 }
 
 priv fn rebuild_test_database(app: Project, path: str, original: Option<std.sys.Stat>) -> Reply
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let build = build_app(app)?
     if !build.body.ok {
         build.body.command = "db reset"
@@ -112,7 +112,7 @@ priv fn rebuild_test_database(app: Project, path: str, original: Option<std.sys.
 }
 
 priv fn reset_database(app: Project, request: DatabaseRequest) -> Reply
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let path = database_target(app, request.options)?
     let original = reset_target(app, path)?
     if request.confirm is .None {

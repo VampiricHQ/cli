@@ -36,7 +36,7 @@ priv fn target_tools(app: Project) -> TargetTools needs { ToolRunner, std.sys.En
     }
     let wasm_ld = std.sys.Env.var("BLOOD_WASM_LD") ?? "wasm-ld"
     TargetTools {
-        host, blood: local is .Some(info) && info.compiler == app.pin && app.pin == "0.0.24",
+        host, blood: local is .Some(info) && info.compiler == app.pin && app.pin == "0.0.30",
         clang: local is .Some(installed) && installed.clang,
         inspect: available_tool(app.workspace, "llvm-readobj", ["--version"]),
         linker: std.sys.which("ld", .BinaryOnly) is .Some,
@@ -70,7 +70,7 @@ priv const PROBE_MANIFEST: str = """
         name: "vamp_probe"
         version: "0.0.1"
         entry: "vamp_probe.main"
-        toolchain: "0.0.24"
+        toolchain: "0.0.30"
         caps: []
         ffi: Ffi { symbols: ["vamp_probe_id"] }
     }

@@ -12,7 +12,7 @@ permissions:
 jobs:
   # Keep this host in sync with the CLI archive in dev/framework/distribution.
   toolchains:
-    name: Linux x64 · Blood 0.0.24 and 0.0.28
+    name: Linux x64 · Blood 0.0.30 and 0.0.28
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -40,12 +40,12 @@ jobs:
       - name: Stage a private home and source workspace
         working-directory: cli
         run: |
-          mkdir -p "$RUNNER_TEMP/home/.blood/toolchains/v0.0.24" "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/work"
+          mkdir -p "$RUNNER_TEMP/home/.blood/toolchains/v0.0.30" "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/work"
           echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
           echo "TMPDIR=$RUNNER_TEMP/tmp" >> "$GITHUB_ENV"
           echo "VAMP_TEST_BLOOD_STORE=$RUNNER_TEMP/home/.blood/toolchains" >> "$GITHUB_ENV"
           echo "VAMP_CLI=$RUNNER_TEMP/work/framework/tmp/bin/vamp" >> "$GITHUB_ENV"
-          echo "$RUNNER_TEMP/home/.blood/toolchains/v0.0.24" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/home/.blood/toolchains/v0.0.30" >> "$GITHUB_PATH"
           cp -R dev/tools LICENSE "$RUNNER_TEMP/work/"
           mkdir -p "$RUNNER_TEMP/work/framework"
           cp -R dev/framework/{hc_schema,distribution,publication} "$RUNNER_TEMP/work/framework/"
@@ -61,9 +61,9 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 480 \
-            -o blood-0.0.24-linux-x86_64.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz
-          echo "e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94  blood-0.0.24-linux-x86_64.tar.gz" | sha256sum --check
-          tar -xzf blood-0.0.24-linux-x86_64.tar.gz -C "$VAMP_TEST_BLOOD_STORE/v0.0.24"
+            -o blood-0.0.30-linux-x86_64.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz
+          echo "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  blood-0.0.30-linux-x86_64.tar.gz" | sha256sum --check
+          tar -xzf blood-0.0.30-linux-x86_64.tar.gz -C "$VAMP_TEST_BLOOD_STORE/v0.0.30"
           blood --version
           blood toolchain install 0.0.28
           grep -Fx 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b "$VAMP_TEST_BLOOD_STORE/v0.0.28/.archive-sha256"

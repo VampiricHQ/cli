@@ -177,7 +177,7 @@ test "__RECORD__ reader scope denies an existing record on both paths" {
     let input = __RECORD__Input {
 __INPUT__    }
     assert (try validate___NAME__(.Some(0), input)) is .Err(.InvalidId)
-__BLANK__    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+__BLANK__    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let row = save___NAME__(.None, input)?
         assert count_visible___PLURAL__()? == 0
@@ -199,7 +199,7 @@ priv layer Failed__RECORD__Commit: sql.Db needs { sql.Db } {
 }
 
 test "__RECORD__ commit failure rolls back its insert" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let input = __RECORD__Input {
 __NESTED__        }

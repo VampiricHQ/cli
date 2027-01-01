@@ -99,7 +99,7 @@ priv fn runtime_inputs(app: Project, base: Snapshot, receipt: SourceVersion, sou
     state
 }
 
-// Blood 0.0.24 moves TLS authority from the transitive http grant to the
+// Blood 0.0.30 moves TLS authority from the transitive http grant to the
 // direct Dep edge. Older runtimes still require the generated grant.
 priv fn direct_server_tls(sources: [Proposal]) -> bool fails { Diagnostic } {
     let server = upgrade_file(sources, "framework/vamp_server/package.blood")?
@@ -113,7 +113,7 @@ priv fn direct_server_tls(sources: [Proposal]) -> bool fails { Diagnostic } {
 
 priv fn server_workspace(before: str) -> str fails { Diagnostic } {
     if !before.contains("\"tls\"") { return before.clone() }
-    let grant = "        Grant { via: [\"http\", \"tls\"], caps: [.Fs] },\n"
+    let grant = "        Grant { via: [\"http\", \"tls\"], source: .Blood, caps: [.Fs] },\n"
     if before.count("\"tls\"") != 1 || !before.contains("\n$grant") {
         fail plan_problem("workspace.blood", "Review the http to tls grant. Blood requires tls authority on the direct server dependency")
     }

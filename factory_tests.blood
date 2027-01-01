@@ -2,7 +2,7 @@ namespace vamp
 
 // Keep this offline. Exercise the real generator and the vendored runtime,
 // using the digest of the pinned lock from a clean vamp new --yes.
-priv const FACTORY_TEST_LOCK: str = "ad6490e3579cdd18cffedb22df98cc350b87de08fd8ad971ab190ea115147c5e"
+priv const FACTORY_TEST_LOCK: str = "ca63c6f5f26bb3af285ce5a1c94d95d1a7956d579e21b9ee88e8a340f782c58e"
 
 priv fn factory_test_inputs(parent: str, request: NewRequest) -> Vec<str>
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {

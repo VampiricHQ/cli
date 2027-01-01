@@ -11,7 +11,7 @@ test "cache clear requires a known environment and refuses database and applicat
 }
 
 test "cache clear advances just one namespace including its first use" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory } {
         let _ = sql"CREATE TABLE fragment_generations (
             app TEXT NOT NULL, environment TEXT NOT NULL, generation BIGINT NOT NULL,
             PRIMARY KEY(app, environment))".exec()?
@@ -25,17 +25,17 @@ test "cache clear advances just one namespace including its first use" {
 }
 
 test "cache clear reports an app without a cache migration and leaves absent data absent" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let file = temp.join("development.sqlite3")?
         assert !cache_clear("journal", "development", file)?.body.ok && !std.sys.Fs.exists(file)?
-        provide { sql.sqlite.Open(file, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(file, .{}) } {
             let _ = sql"CREATE TABLE posts (id INTEGER)".exec()?
         }
         let missing = cache_clear("journal", "development", file)?
         assert !missing.body.ok && missing.body.errors[0].code == "VAMP_CACHE_MIGRATION"
-        provide { sql.sqlite.Open(file, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(file, .{}) } {
             let _ = sql"CREATE TABLE fragment_generations (
                 app TEXT NOT NULL, environment TEXT NOT NULL, generation BIGINT NOT NULL,
                 PRIMARY KEY(app, environment))".exec()?
