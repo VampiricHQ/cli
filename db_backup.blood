@@ -4,11 +4,11 @@ priv fn db_backup_commands() -> Vec<Command> {
     let commands: Vec<Command> = []
     let examples: Vec<str> = []
     for (verb, fields, description, sample) in [
-        ("plan", "POLICY SOURCE STATE [PAGE_ID]", "Preview offline capture, scope, downtime and retention. Close the database first.", "daily.json live.hcx state"),
+        ("plan", "POLICY SOURCE STATE [PAGE_ID]", "Review offline capture, scope, downtime and retention by count and optional retainDays. Close the database first.", "daily.json live.hcx state"),
         ("apply", "POLICY SOURCE STATE APPROVAL [PAGE_ID]", "Apply the reviewed backup policy with its exact approval.", "daily.json live.hcx state APPROVAL"),
         ("run", "STATE", "Capture an offline backup now.", "state"),
         ("tick", "STATE", "Check the schedule once and perform any due work.", "state"),
-        ("status", "STATE", "Show the policy status and backup receipts.", "state"),
+        ("status", "STATE", "Show the policy, backup receipts and estimated expirations at the next scheduled capture.", "state"),
         ("cancel", "STATE", "Cancel the backup schedule.", "state"),
         ("cleanup", "STATE ID", "Finish interrupted expiry using the latest retained ID from status. Keep the schedule unchanged.", "state ID"),
         ("drill", "STATE ID", "Test a retained backup in isolation.", "state ID"),

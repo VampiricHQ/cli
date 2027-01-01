@@ -49,6 +49,28 @@ test "setup preview and repair leave unrelated files and exact matches alone" {
     }
 }
 
+test "JavaScript Next routes require an ES module compatible manifest but Node helpers support CommonJS" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/app")?
+        let data = Data { summary: "schema" }
+        for text in ["[1]", "{", r#"{"type":"commonjs","name":"fixture-private"}"#] {
+            std.sys.write_text("/app/package.json", text)?
+            let result = setup_backend("/app", "nextjs", .Some("settings"), data, false)
+            assert !result.body.ok && !render(result).contains("fixture-private")
+            assert !std.sys.Fs.exists("/app/.env.local")? && !std.sys.Fs.exists("/app/lib")?
+        }
+        assert setup_backend("/app", "javascript", .None, data, true).body.ok
+        std.sys.write_text("/app/tsconfig.json", "{}")?
+        assert setup_backend("/app", "nextjs", .None, data, true).body.ok
+        std.sys.Fs.remove("/app/tsconfig.json")?
+        std.sys.write_text("/app/package.json", r#"{"type":"module"}"#)?
+        let draft = prepare_setup("/app", setup_files("/app", "nextjs", .None, "schema")?)?
+        std.sys.write_text("/app/package.json", r#"{"type":"commonjs"}"#)?
+        assert (try apply_plan("/app", draft)) is .Err(_)
+        assert !std.sys.Fs.exists("/app/app/api")?
+    }
+}
+
 test "setup refuses linked destinations, rolls back new files and detects a newly conflicting route" {
     provide { std.sys.SystemFs } {
         let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "setup-test")?

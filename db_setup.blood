@@ -13,6 +13,7 @@ priv fn setup_helper(typed: bool, js_schema: str) -> str {
 priv struct AppSetup {
     files: Vec<Proposal> = []
     alternatives: Vec<str> = []
+    next_typescript: Option<bool> = .None
     guide: str
 }
 
@@ -54,6 +55,7 @@ end
         }
         let prefix = if top { "" } else { "src/" }
         let typed = inspect_path(root, "tsconfig.json", false)?
+        setup.next_typescript = .Some(typed)
         let ext = if typed { "ts" } else { "js" }
         let route = "${prefix}app/api/session"
         let helper = "${prefix}lib/hemocortex"
@@ -80,7 +82,25 @@ end
 priv fn prepare_setup(root: str, setup: AppSetup) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
     let paths = proposal_paths(setup.files)
     for path in setup.alternatives { paths.push(path.clone()) }
+    if setup.next_typescript is .Some {
+        paths.push("package.json")
+        paths.push("tsconfig.json")
+    }
     let state = snapshot(root, paths)?
+    if setup.next_typescript is .Some(typed) {
+        // Recheck both inputs under the apply lock. Next compiles .js routes
+        // as ES modules, even in a package explicitly marked CommonJS.
+        if (original(state, "tsconfig.json")? is .Some) != typed {
+            fail plan_problem("tsconfig.json", "Project layout changed. Preview setup again")
+        }
+        let invalid = plan_problem("package.json", "Expected a JSON object in the Next.js package manifest")
+        let manifest = std.json.decode<std.json.Value>(original(state, "package.json")? ?? "") ?? fail invalid
+        if !(manifest is .Object { .. }) { fail invalid }
+        let module_type = manifest.get("type") ?? std.json.Value.Null
+        if !typed && module_type == .Str("commonjs") {
+            fail plan_problem("package.json", "Next.js JavaScript routes use ES modules. Review the explicit CommonJS setting or use a TypeScript app")
+        }
+    }
     for path in setup.alternatives {
         if original(state, path)? is .Some {
             fail plan_problem(path, "Another file already handles this route or module. Integrate the SDK manually")

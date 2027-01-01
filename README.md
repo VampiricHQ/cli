@@ -12,7 +12,7 @@ Our ambition is to make Vamp CLI **the [Vite+](https://viteplus.dev/guide/) of t
 
 Vamp CLI 0.0.22 also [manages Blood versions](#manage-blood-toolchains), [starts local database services](#open-hemocortex-studio), [reviews backend schemas](#check-a-hemocortex-backend-schema) and [previews deployments](#preview-a-deployment). Check `vamp commands --json` for the options in your build.
 
-**Development builds** also [set up Blood projects](#set-up-a-blood-project), [generate complete features](docs/features.md), [test account email](docs/offline-mail.md) and [rehearse Cloud releases](#connect-a-local-cloud-editor).
+**Development builds** also [connect existing apps to Hemocortex](#set-up-an-existing-app), [set up Blood projects](#set-up-a-blood-project), [generate complete features](docs/features.md), [test account email](docs/offline-mail.md) and [rehearse Cloud releases](#connect-a-local-cloud-editor).
 
 For distribution and maintenance, development builds can [publish a library](docs/pkg-publish.md), [ship a project tool](docs/tools.md), [rehearse a Web release](docs/release-rehearsal.md) and [review an app upgrade](docs/upgrade.md).
 
@@ -446,6 +446,8 @@ VAMP_TEST_HC_STUDIO="$PWD/tmp/bin/hc_studio" blood test --frozen --engine native
 blood test --frozen --engine native vamp/db_backup_tests.blood test/db_backup_smoke_tests.blood
 VAMP_TEST_HC_MAINTAIN=/path/to/hc_maintain VAMP_TEST_HC_FIXTURES=/path/to/hemocortex/test/fixtures \
   blood test --frozen --engine native test/db_backup_integration_tests.blood
+VAMP_TEST_HC_MAINTAIN=/path/to/hc_maintain VAMP_TEST_HC_HISTORY_EXAMPLE=/path/to/hc_example \
+  blood test --frozen --engine native vamp/db_recovery_graph_tests.blood test/db_recovery_graph_integration_tests.blood
 blood test --frozen --engine native test/command_contract_tests.blood test/jobs_smoke_tests.blood test/db_reset_smoke_tests.blood
 VAMP_TEST_SCHEMA_STUDIO=/path/to/development/hc_studio blood test --frozen --engine native hc_schema/ vamp/backend_schema_tests.blood test/schema_deployment_smoke_tests.blood
 ```
@@ -1274,8 +1276,16 @@ the environment. Use uppercase letters and replace each hyphen with an
 underscore in the environment variable names.
 
 ```json
-{"version":1,"destination":"offsite","keyRef":"backup-key","dailyUTC":"02:00","retainDaily":2,"drill":"weekly"}
+{"version":1,"destination":"offsite","keyRef":"backup-key","dailyUTC":"02:00","retainDaily":2,"drill":"weekly","retainDays":7}
 ```
+
+This example keeps the latest two verified backups plus every copy
+younger than seven 24-hour periods. If a week passes without a successful
+capture, the newest two copies stay protected. Set `retainDaily` to a
+count from 1 to 366. The optional `retainDays` takes a whole number from
+1 to 365. Omit it for count-only retention. A value of zero or `null`
+is invalid. Use an operator that accepts the field and confirm
+`data.backup.policy.retainDays` in the plan before applying it.
 
 ```sh
 export VAMP_HC_MAINTAIN=/opt/hemocortex/hc_maintain
@@ -1288,6 +1298,12 @@ Review the scope, downtime, estimated space, next UTC run and expiring IDs
 in `data.backup`. Replace `APPROVAL` with the exact `data.backup.approval`
 from this review. For a page store, append its numeric identity to both
 `plan` and `apply`. A stale approval requires a fresh review.
+
+In both `plan` and `status`, `data.backup.expires` estimates which IDs
+could expire after the next scheduled capture. Hemocortex checks age
+again at the actual capture time and expires old copies only after
+verifying a fresh replacement. Changing either retention setting
+requires a new plan and approval.
 
 ```sh
 vamp db backup apply daily.json live.hcx state APPROVAL
@@ -2189,6 +2205,122 @@ shows numeric IDs, revisions, access counts and checks. It omits table
 names, owner identity, row contents, archive digests and approval.
 Compare its review ID with the trusted operator's output. Apply still
 requires the original private approval.
+
+#### Find incoming references before choosing rows
+
+Use `graph-incoming` to find which rows in an earlier backup referenced
+one parent. Select a trusted operator whose `recovery --incoming-version`
+prints `hemocortex 0.0.1 recovery_incoming=1`. Use the same two embedded
+journal backups and current access file as for related-row recovery.
+The operator needs a private, writable parent directory for `current`
+to rehearse access on disposable copies. The search leaves both backups
+unchanged.
+
+Save an owner-only `incoming.json` of at most 64 KiB outside the backups.
+Supply current grants for the parent and 1 to 15 distinct child tables.
+Each child table must be different from the parent and reference it
+directly. Read grants exposing `id`, `revision` and every foreign key ID
+are sufficient. This example looks for comments that referenced story 7.
+
+```json
+{
+  "version": 1, "project": 8, "owner": 12, "role": 1,
+  "parent": {"role": 1, "table": "stories", "visible": ["id", "revision", "section_id"]},
+  "row": 7,
+  "children": [
+    {"role": 1, "table": "comments", "visible": ["id", "revision", "story_id", "section_id"]}
+  ]
+}
+```
+
+```sh
+vamp db recovery graph-incoming before current access.json incoming.json --json
+```
+
+Read `data.recovery.matches` in child and row order. For example,
+`{"child":1,"row":41,"revision":4,"links":[1],"current_revision":0}`
+means comment 41 referenced the story through its first declared
+foreign key and is now absent. Child numbers follow the
+order of grants in `children`. The search stops with an error above
+64 matches. It never expands to other tables or issues an approval.
+
+For the parent and each match, `revision` comes from the earlier backup.
+A zero `current_revision` means the ID is absent in the current backup.
+A positive value means the ID exists. The row may have changed, lost
+the link or been replaced. Review these results before explicitly
+selecting rows for recovery.
+
+#### Recover several connected SQL rows
+
+Use a trusted `VAMP_HC_MAINTAIN` whose `recovery --graph-version` prints
+`hemocortex 0.0.1 recovery_graph=1`. The two embedded journal backups,
+new destination and current access authority follow the same rules as
+single-child recovery. Save the selection in a separate owner-only
+`graph.json` of at most 64 KiB, outside both backups.
+
+Select 2 to 16 rows for one project, owner and current role. In this
+example a deleted comment points to a deleted story. Both point to a
+section that an editor has since updated. The replacement IDs 73 and 18
+are reserved for the new rows. A zero replacement keeps section 5 at its
+current revision.
+
+```json
+{
+  "version": 1, "project": 8, "owner": 12, "role": 1,
+  "rows": [
+    {"row": 41, "replacement": 73, "grant": {
+      "role": 1, "table": "comments", "create": true,
+      "visible": ["id", "revision", "story_id", "section_id", "body"],
+      "editable": ["story_id", "section_id", "body"]
+    }},
+    {"row": 7, "replacement": 18, "grant": {
+      "role": 1, "table": "stories", "create": true,
+      "visible": ["id", "revision", "section_id", "title"],
+      "editable": ["section_id", "title"]
+    }},
+    {"row": 5, "replacement": 0, "grant": {
+      "role": 1, "table": "sections", "visible": ["id", "revision"]
+    }}
+  ]
+}
+```
+
+Use grants from trusted host configuration. Reuse the same grant for
+each appearance of a table. Include `id`, `revision` and every foreign key
+ID in its visible fields. For restored rows, require creation rights and
+make every payload field visible and editable. Put a restored row first.
+Include every referenced parent explicitly. Select any incoming children
+you want to restore individually. All selected rows must connect without
+cycles. Retained rows may reference only other retained rows. The limit is
+16 references per row and 64 overall.
+
+```sh
+umask 077
+vamp db recovery graph-plan before current recovered access.json graph.json > private-graph.json
+vamp db recovery graph-preview private-graph.json > graph-preview.json
+```
+
+Review the table names, replacements, revisions, access changes and
+checks in the private plan. The operator restores parents first and
+rewrites references to their new IDs. Each restored row starts at
+revision 1. The plan lists rows in selection order. Each `parents` entry
+is a one-based row number in that list. Repeated numbers mean multiple
+foreign keys point to the same row.
+
+Paste only `graph-preview.json` into standalone Studio at
+`/local/backup/access`. The version 4 preview numbers tables in order of
+first appearance. Compare its review ID with a fresh preview generated
+on the trusted host. With `--json`, extract only `data.recovery` before
+saving either document, preserving exact integers and field order.
+
+```sh
+vamp db recovery graph-apply before current recovered access.json graph.json APPROVAL
+```
+
+Use the private plan's exact `approval`. The public review ID cannot
+authorize recovery. Keep all input files and paths unchanged. A successful
+apply leaves the new directory offline. An exact retry verifies the same
+output and reports `replayed`. Keep incomplete copies isolated.
 
 #### Find deleted Studio rows
 
@@ -3219,7 +3351,7 @@ Explicit registration flags create `.env.local` for Next.js or `.env.hemocortex`
 
 | Target | Existing app | Generated integration |
 | --- | --- | --- |
-| `nextjs` | `package.json` and exactly one of `app/` or `src/app/` | App Router handler for `POST /api/session`, `lib/hemocortex` server helper and `lib/hemocortex-schema.d.ts` under the same root as the app directory. A root `tsconfig.json` selects TypeScript. |
+| `nextjs` | `package.json` and exactly one of `app/` or `src/app/` | App Router handler for `POST /api/session`, `lib/hemocortex` server helper and `lib/hemocortex-schema.d.ts` under the same root as the app directory. A root `tsconfig.json` selects TypeScript. JavaScript routes require ES module support, so an explicit `"type": "commonjs"` stops JavaScript setup. |
 | `javascript` | `package.json` | `hemocortex.mjs` and `hemocortex-schema.d.ts`. Import `{hemocortex}` in your server and run `await hemocortex().verify()`. |
 | `rails` | `config/routes.rb` | Session controller, route fragment and `app/models/hemocortex_schema.rb`. Add `draw :hemocortex` inside the routes block. |
 

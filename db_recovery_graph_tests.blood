@@ -1,0 +1,349 @@
+namespace vamp
+
+test "graph incoming looks up one row with two private input files and an independent operator capability" {
+    let args: Vec<str> = ["recovery", "graph-incoming", "before", "current", "private access.json", "fixture-private search.json"]
+    let words: Vec<str> = ["db", "--json"]
+    for arg in args { words.push(arg.clone()) }
+    let request = dispatch(words)
+    let .DbRecovery(name, actual) = request.action else { fail std.NotFound {} }
+    assert request.json && name == "db recovery graph-incoming" && actual == args
+    let (probe, capability) = recovery_probe(args)
+    assert probe == "--incoming-version" && capability == "recovery_incoming=1"
+    assert maintenance_invocation("/operator", ["recovery", probe]).env == .Some([])
+    assert maintenance_invocation("/operator", actual).env == .Some([]) && recovery_limit(args) == 16_384
+    let help = immediate(["help", "db", "recovery", "graph-incoming"])
+    let info = help.body.data.commands[0]
+    assert help.body.ok && !info.requires_app && !info.mutating && info.description.contains(capability)
+    assert info.usage == "vamp db recovery graph-incoming EARLIER CURRENT ACCESS_FILE SEARCH_FILE"
+    let invalid: Vec<Vec<str>> = [
+        ["a", "b", "access"], ["a", "b", "studio", "fixture-private"], ["a", "b", "", "fixture-private"],
+        ["a", "b", "access", "-fixture-private"], ["a", "b", "access", "fixture-private", "approval"]
+    ]
+    for tail in invalid {
+        let bad: Vec<str> = ["db", "recovery", "graph-incoming"]
+        for word in tail { bad.push(word.clone()) }
+        let denied = immediate(bad)
+        assert denied.status is .Usage && !render(denied).contains("fixture-private")
+    }
+}
+
+test "graph incoming accepts ordered matches, reused current IDs and up to sixteen distinct links" {
+    let args: Vec<str> = ["recovery", "graph-incoming", "a", "b", "access", "fixture-private"]
+    let name = "db recovery graph-incoming"
+    let report = RecoveryIncoming { version: 1, project: 8, row: 7, revision: 3, current_revision: 1,
+        child_tables: 15, matches: [] }
+    assert recovery_incoming_result(std.json.encode(report))
+    for i in 0i64..64 {
+        let child = if i < 32 { 1u64 } else { 15u64 }
+        report.matches.push(RecoveryIncomingMatch { child, row: i % 32 + 9_007_199_254_740_993,
+            revision: 4, links: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16], current_revision: i })
+    }
+    let raw = std.json.encode(report)
+    let reply = recovery_output(name, args, recovery_stdout(raw))
+    assert reply.body.ok && render(reply) == "$raw\n" && raw.contains("9007199254740993")
+    reply.json = true
+    assert render(reply).contains("\"recovery\":$raw") && !render(reply).contains("fixture-private")
+    report.matches.push(RecoveryIncomingMatch { child: 15, row: 9_007_199_254_741_100, revision: 1,
+        links: [1], current_revision: 0 })
+    assert !recovery_incoming_result(std.json.encode(report))
+}
+
+test "graph incoming rejects ambiguous order, invalid slots, private fields and partial operator output" {
+    let name = "db recovery graph-incoming"
+    let args: Vec<str> = ["recovery", "graph-incoming", "a", "b", "access", "fixture-private"]
+    let raw = r#"{"version":1,"project":8,"row":7,"revision":3,"current_revision":0,"child_tables":2,"matches":[{"child":1,"row":41,"revision":4,"links":[1,16],"current_revision":5},{"child":1,"row":42,"revision":4,"links":[1],"current_revision":0},{"child":2,"row":1,"revision":1,"links":[2],"current_revision":0}]}"#
+    assert recovery_incoming_result(raw)
+    for bad in [raw.replace("\"version\":1", "\"version\":2"), raw.replace("\"project\":8", "\"project\":0"),
+        raw.replace("\"row\":7", "\"row\":0"), raw.replace("\"revision\":3", "\"revision\":0"),
+        raw.replace("\"current_revision\":0", "\"current_revision\":-1"), raw.replace("\"child_tables\":2", "\"child_tables\":0"),
+        raw.replace("\"child_tables\":2", "\"child_tables\":16"), raw.replace("\"child\":2", "\"child\":3"),
+        raw.replace("\"child\":1", "\"child\":0"), raw.replace("\"child\":1,\"row\":41", "\"child\":2,\"row\":41"),
+        raw.replace("\"row\":41", "\"row\":0"), raw.replace("\"row\":42", "\"row\":41"),
+        raw.replace("\"row\":42", "\"row\":40"), raw.replace("\"revision\":4", "\"revision\":0"),
+        raw.replace("\"current_revision\":5", "\"current_revision\":-1"), raw.replace("[1,16]", "[]"),
+        raw.replace("[1,16]", "[0]"), raw.replace("[1,16]", "[1,17]"), raw.replace("[1,16]", "[1,1]"),
+        raw.replace("[1,16]", "[16,1]"), raw.replace(",\"current_revision\":5", ""),
+        raw.replace("\"links\":[1,16],", ""), raw.replace("\"matches\":", "\"owner\":12,\"matches\":"),
+        raw.replace("\"links\":", "\"table\":\"fixture-private\",\"links\":"),
+        raw.replace("\"version\":1", "\"version\":1,\"version\":1"), " $raw", "$raw\n$raw", std.text.repeat("x", 16_384)] {
+        let reply = recovery_output(name, args, recovery_stdout(bad))
+        assert !reply.body.ok && !render(reply).contains("fixture-private") && !render(reply).contains("approval")
+    }
+    let partial = recovery_stdout(raw)
+    partial.truncated = true
+    assert !recovery_output(name, args, partial).body.ok
+    for code in [1u8, 2] {
+        let failed = recovery_stdout("fixture-private")
+        failed.status = .Code(code)
+        let reply = recovery_output(name, args, failed)
+        assert exit_code(reply.status) == code && !render(reply).contains("fixture-private") && !render(reply).contains("approval")
+    }
+}
+
+test "graph recovery selects a compatible operator in isolation and keeps private arguments distinct" {
+    let approval = std.text.repeat("a", 64)
+    for verb in ["graph-plan", "graph-apply", "graph-preview"] {
+        let apply = verb == "graph-apply"
+        let preview = verb == "graph-preview"
+        let words: Vec<str> = ["db", "recovery", verb.clone()]
+        if preview { words.push("fixture-private plan.json") }
+        else {
+            for arg in ["before", "current", "private output", "fixture-private access", "fixture-private graph"] {
+                words.push(arg.clone())
+            }
+            if apply { words.push(approval.clone()) }
+        }
+        let expected = words[1..words.len()].to_vec()
+        words.push("--json")
+        let request = dispatch(words)
+        let .DbRecovery(name, args) = request.action else { fail std.NotFound {} }
+        assert request.json && name == "db recovery $verb" && args == expected
+        let (probe, capability) = recovery_probe(args)
+        assert probe == "--graph-version" && capability == "recovery_graph=1"
+        assert maintenance_invocation("/operator", ["recovery", probe]).env == .Some([])
+        assert maintenance_invocation("/operator", args).env == .Some([])
+        let limit = if preview { 8193u64 } else { 16_384u64 }
+        assert recovery_limit(args) == limit
+        words.push("--help")
+        let help = immediate(words)
+        let info = help.body.data.commands[0]
+        assert help.body.ok && info.mutating == apply && !info.requires_app && info.description.contains(capability)
+        assert info.usage.contains("PRIVATE_PLAN_FILE") == preview && info.usage.contains("APPROVAL") == apply
+        assert !render(help).contains("fixture-private") && !render(help).contains(approval)
+        for code in [1u8, 2] {
+            let failed = recovery_stdout("fixture-private")
+            failed.status = .Code(code)
+            let reply = recovery_output(name, args, failed)
+            assert exit_code(reply.status) == code && !render(reply).contains("fixture-private")
+            if code == 2 && preview { assert render(reply).contains("graph-plan") }
+        }
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["graph-plan", "a", "b", "new", "access"],
+        ["graph-plan", "a", "b", "new", "studio", "fixture-private"],
+        ["graph-plan", "a", "b", "new", "access", "fixture-private", "originals"],
+        ["graph-preview"], ["graph-preview", "fixture-private", "extra"], ["graph-preview", "-fixture-private"],
+        ["graph-apply", "a", "b", "new", "access", "fixture-private"],
+        ["graph-apply", "a", "b", "new", "access", "selection", approval.upper()],
+        ["graph-apply", "a", "b", "new", "access", "selection", approval.clone(), "extra"]
+    ]
+    for tail in invalid {
+        let words: Vec<str> = ["db", "recovery"]
+        for word in tail { words.push(word.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !render(reply).contains("fixture-private") && !render(reply).contains(approval)
+    }
+}
+
+priv fn recovery_graph_fixture(created: bool) -> RecoveryGraphReceipt fails { std.NotFound } {
+    let base = related_fixture(created)?
+    base.checks[base.checks.len() - 2] = "related_graph"
+    base.output.records += 2
+    let rows: Vec<RecoveryGraphRow> = [
+        RecoveryGraphRow { table: "draft_notes", row: 9_007_199_254_740_993, source_revision: 3, replacement: 12,
+            revision: 1, fields: 2, parents: [2, 2] },
+        RecoveryGraphRow { table: "stories", row: 11, source_revision: 2, replacement: 0,
+            revision: 7, fields: 0, parents: [] },
+        RecoveryGraphRow { table: "draft_notes", row: 24, source_revision: 1, replacement: 25,
+            revision: 1, fields: 2, parents: [2, 2] }
+    ]
+    let change = RecoveryGraphChange { project: 8, rows, receipt_table_created: created }
+    RecoveryGraphReceipt { version: 1, status: "review", earlier: base.earlier, current: base.current,
+        output: base.output, binding: base.binding, access: base.access, change, checks: base.checks }
+}
+
+priv fn graph_signed(r: RecoveryGraphReceipt) -> RecoveryGraphReceipt {
+    let result = r.clone()
+    let raw = std.json.encode(r)
+    result.approval = std.enc.hex_32(std.crypto.sha256("hc-graph-recovery-1/$raw"))
+    move result
+}
+
+priv fn graph_public(r: RecoveryGraphReceipt) -> RecoveryGraphPreview fails { std.NotFound } {
+    let token = r.approval
+    RecoveryGraphPreview { version: 4, review_id: std.enc.hex_32(std.crypto.sha256("hc-graph-preview-1/$token")),
+        sequence: r.current.sequence, prepared_sequence: r.output.sequence, records: r.current.records,
+        access: recovery_access_counts(r.access) ?? fail std.NotFound {}, cancelled_uploads: 0,
+        checks: r.checks.clone(), earlier_sequence: r.earlier.sequence,
+        graph: recovery_graph_selection(r.change) ?? fail std.NotFound {} }
+}
+
+test "graph approvals cover both restored siblings, retained parent, archive and authority through replay" {
+    let plan: Vec<str> = ["recovery", "graph-plan", "before", "current", "new", "access", "selection"]
+    for created in [true, false] {
+        let draft = recovery_graph_fixture(created)?
+        let review = graph_signed(draft)
+        let raw = std.json.encode(review)
+        let result = recovery_output("db recovery graph-plan", plan, recovery_stdout(raw))
+        assert result.body.ok && render(result) == "$raw\n" && raw.contains("9007199254740993")
+        let apply = plan.clone()
+        apply[1] = "graph-apply"
+        apply.push(review.approval.clone())
+        let name = "db recovery graph-apply"
+        assert !recovery_output(name, apply, recovery_stdout(raw)).body.ok
+        for status in ["prepared", "replayed"] {
+            let receipt = draft.clone()
+            receipt.status = status.clone()
+            let reply = recovery_output(name, apply, recovery_stdout(std.json.encode(receipt)))
+            assert reply.body.ok && render(reply).contains(status)
+            reply.json = true
+            assert render(reply).contains("\"recovery\":") && !render(reply).contains(review.approval)
+            for i in 0u64..5 {
+                let changed = receipt.clone()
+                match i {
+                    0 => changed.change.rows[1].revision += 1,
+                    1 => changed.change.rows[2].replacement += 1,
+                    2 => changed.change.rows[0].source_revision += 1,
+                    3 => changed.output.checkpoint_sha256 = std.text.repeat("d", 64),
+                    _ => changed.access.authority_digest = std.text.repeat("f", 64),
+                }
+                assert !recovery_output(name, apply, recovery_stdout(std.json.encode(changed))).body.ok
+            }
+        }
+    }
+}
+
+test "even a signed graph review must have a connected acyclic selection and correct output totals" {
+    let args = ["recovery", "graph-plan", "a", "b", "out", "access", "selection"]
+    let report = recovery_graph_fixture(true)?
+    for i in 0u64..32 {
+        let bad = report.clone()
+        match i {
+            0 => bad.change.project = 0,
+            1 => bad.change.rows[0].table = "hc_hidden",
+            2 => bad.change.rows[0].table = "Fixture-Private",
+            3 => bad.change.rows[0].row = 0,
+            4 => bad.change.rows[0].replacement = 0,
+            5 => bad.change.rows[0].source_revision = 0,
+            6 => bad.change.rows[0].revision = 2,
+            7 => bad.change.rows[0].fields = 63,
+            8 => bad.change.rows[1].fields = 1,
+            9 => bad.change.rows[1].revision = 1,
+            10 => bad.change.rows[1].parents = [3],
+            11 => { bad.change.rows[2].table = "labels"; bad.change.rows[2].parents = [] },
+            12 => bad.change.rows[2].parents = [3],
+            13 => bad.change.rows[2].parents = [0],
+            14 => bad.change.rows[2].parents = [4],
+            15 => bad.change.rows[2].parents = Vec.filled<u64>(17, 2),
+            16 => bad.change.rows[2].row = 12,
+            17 => bad.change.rows[2].row = 9_007_199_254_740_993,
+            18 => bad.change.rows[2].replacement = 12,
+            19 => bad.change.rows[2].replacement = 9_007_199_254_740_993,
+            20 => bad.change.rows[2].replacement = 24,
+            21 => { bad.change.rows[0].parents = [2, 3]; bad.change.rows[2].parents = [2, 1] },
+            22 => bad.output.tables -= 1,
+            23 => bad.output.records -= 2,
+            24 => bad.output.sequence -= 1,
+            25 => bad.earlier.sequence = bad.current.sequence,
+            26 => bad.current.records = std.u64.MAX,
+            27 => bad.access.epoch = bad.access.current_epoch,
+            28 => bad.access.authority_digest = "fixture-private",
+            29 => bad.checks[5] = "related_row",
+            30 => bad.checks[2] = "external_originals",
+            _ => { bad.current.records = 4; bad.output.records = 7 },
+        }
+        let signed = graph_signed(bad)
+        let reply = recovery_output("db recovery graph-plan", args, recovery_stdout(std.json.encode(signed)))
+        assert !reply.body.ok && !render(reply).contains(signed.approval) && !render(reply).contains("fixture-private")
+    }
+    // A wholly deleted selection needs no retained rows in the current database.
+    report.change.rows[1].replacement = 12
+    report.change.rows[1].revision = 1
+    report.current.records = 4
+    report.output.records = 9
+    let raw = std.json.encode(graph_signed(report))
+    assert recovery_output("db recovery graph-plan", args, recovery_stdout(raw)).body.ok
+}
+
+test "graph reports enforce a consistent table layout while allowing different target rows" {
+    let args = ["recovery", "graph-plan", "a", "b", "out", "access", "selection"]
+    let report = recovery_graph_fixture(true)?
+    report.change.rows.push(RecoveryGraphRow { table: "stories", row: 17, source_revision: 3,
+        replacement: 0, revision: 3, fields: 0, parents: [] })
+    report.change.rows.push(RecoveryGraphRow { table: "sections", row: 9, source_revision: 2,
+        replacement: 0, revision: 4, fields: 0, parents: [] })
+    report.change.rows[0].parents = [2, 5]
+    report.change.rows[2].parents = [4, 5]
+    for i in 0u64..8 {
+        let candidate = report.clone()
+        match i {
+            0 => {},
+            1 => {
+                candidate.change.rows[2].replacement = 0
+                candidate.change.rows[2].fields = 0
+                candidate.output.records -= 2
+            },
+            2 => { candidate.change.rows[0].fields = 1; candidate.change.rows[2].fields = 1 },
+            3 => candidate.change.rows[2].fields = 3,
+            4 => candidate.change.rows[2].parents = [4],
+            5 => candidate.change.rows[2].parents = [5, 4],
+            6 => candidate.change.rows[2].parents = [2, 4],
+            _ => {
+                candidate.change.rows[2].replacement = 0
+                candidate.change.rows[2].fields = 0
+                candidate.change.rows[2].parents = [5, 4]
+                candidate.output.records -= 2
+            },
+        }
+        let signed = graph_signed(candidate)
+        let public = graph_public(signed)?
+        let expected = i < 2
+        assert recovery_graph_preview(std.json.encode(public)) == expected
+        let reply = recovery_output("db recovery graph-plan", args, recovery_stdout(std.json.encode(signed)))
+        assert reply.body.ok == expected
+    }
+}
+
+test "graph preview numbers tables by first appearance and cannot carry private report fields" {
+    let name = "db recovery graph-preview"
+    let args = ["recovery", "graph-preview", "fixture-private"]
+    let r = graph_signed(recovery_graph_fixture(true)?)
+    let preview = graph_public(r)?
+    let raw = std.json.encode(preview)
+    let reply = recovery_output(name, args, recovery_stdout(raw))
+    assert reply.body.ok && render(reply) == "$raw\n"
+    assert preview.graph.rows[0].table == 1 && preview.graph.rows[1].table == 2 && preview.graph.rows[2].table == 1
+    reply.json = true
+    assert render(reply).contains("\"recovery\":$raw") && raw.contains("9007199254740993")
+    for secret in ["draft_notes", "stories", "authority_digest", "binding", "approval", r.approval.clone()] {
+        assert !render(reply).contains(secret)
+    }
+    assert !recovery_output("db recovery related-preview", ["recovery", "related-preview", "p"], recovery_stdout(raw)).body.ok
+    for bad in [std.json.encode(r), raw.replace("\"version\":4", "\"version\":3"), raw.replace(preview.review_id, preview.review_id.upper()),
+        raw.replace("\"table\":1", "\"table\":0"), raw.replace("\"table\":2", "\"table\":3"),
+        raw.replace("\"table\":1", "\"table\":\"draft_notes\""), raw.replace("\"row\":24", "\"row\":12"),
+        raw.replace("\"graph\":", "\"owner\":12,\"graph\":"), raw.replace("\"project\":", "\"grant\":{},\"project\":"),
+        raw.replace("\"checks\":", "\"approval\":\"fixture-private\",\"checks\":"),
+        raw.replace("\"earlier_sequence\":16", "\"earlier_sequence\":18"),
+        raw.replace("\"prepared_sequence\":20", "\"prepared_sequence\":19"),
+        raw.replace("\"current_epoch\":1", "\"current_epoch\":0"),
+        raw.replace("\"cancelled_uploads\":0", "\"cancelled_uploads\":1"),
+        raw.replace("\"records\":132", "\"records\":4"), raw.replace("related_graph", "related_row"),
+        raw.replace("\"project\":8", "\"project\":8,\"project\":8"), "$raw\n$raw", std.text.repeat("!", 8193)] {
+        let rejected = recovery_output(name, args, recovery_stdout(bad))
+        assert !rejected.body.ok && !render(rejected).contains("fixture-private") && !render(rejected).contains(r.approval)
+    }
+}
+
+test "graph preview accepts sixteen connected rows and sixty-four repeated links at the boundary" {
+    let p = graph_public(graph_signed(recovery_graph_fixture(false)?))?
+    p.graph.rows = []
+    for i in 0u64..16 {
+        let links = if i == 15 { 0u64 } else if i < 4 { 5u64 } else { 4u64 }
+        p.graph.rows.push(RecoveryGraphSlot { table: i + 1, row: 1, source_revision: 2, replacement: 3,
+            revision: 1, fields: 62, parents: Vec.filled<u64>(links, 16) })
+    }
+    p.records = 4
+    assert recovery_graph_preview(std.json.encode(p))
+    let excess = p.clone()
+    excess.graph.rows[0].parents.push(16)
+    assert !recovery_graph_preview(std.json.encode(excess))
+    let extra = RecoveryGraphSlot { table: 17, row: 1, source_revision: 2, replacement: 3,
+        revision: 1, fields: 1, parents: [16] }
+    p.graph.rows[0].parents.truncate(4)
+    p.graph.rows.push(move extra)
+    assert !recovery_graph_preview(std.json.encode(p))
+    p.graph.rows.truncate(1)
+    p.graph.rows[0].parents = []
+    assert !recovery_graph_preview(std.json.encode(p))
+}
