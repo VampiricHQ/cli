@@ -2,14 +2,14 @@
 
 We want Vamp CLI to be **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. The CLI has its own releases and brings Blood toolchains, project creation, tests, builds and deployment together under `vamp`. [Vampiric Web](https://github.com/VampiricHQ/web) is the framework for web apps. A Blood library should be able to use the toolchain manager without installing Web or signing into Cloud.
 
-## Development build 0.0.18
+## Released in [0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18)
 
 - [x] Generate opt-in Wasm islands with `--static --islands` or `--full-stack --islands`. The starter requires the pinned Blood Web DOM host. Plain HTML stays independent.
 - [x] Check publication links, page budgets and mount paths. Verify explicitly declared page reuse and package a paired public tree and native server with the mixed application entry point.
 - [x] Package negotiated gzip representations for native apps that opt in. Keep existing asset fingerprints and ordinary HTML form submissions.
 - [x] Keep a compatible public search field during a local Chromium restart with the opt-in development adapter.
 
-The [Web checklist](https://github.com/VampiricHQ/web/blob/main/ROADMAP.md#work-remaining) tracks browser persistence and installed mobile support separately. The stable installer remains on the published release until the development archive is released.
+The [Web checklist](https://github.com/VampiricHQ/web/blob/main/ROADMAP.md#work-remaining) tracks browser persistence and installed mobile support separately. The Linux x64 installer includes the matching Web and Server sources.
 
 ## Available in 0.0.5
 

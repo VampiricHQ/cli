@@ -31,16 +31,16 @@ The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.s
 
 ### Manual installation
 
-Download [Vamp CLI 0.0.17 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.17/vamp-0.0.17-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.17/SHA256SUMS)
+Download [Vamp CLI 0.0.18 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.18/vamp-0.0.18-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.18/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.17 &&
-  tar -xf vamp-0.0.17-linux-x64.tar -C vamp-0.0.17 &&
-  ./vamp-0.0.17/bin/vamp install
+  mkdir vamp-0.0.18 &&
+  tar -xf vamp-0.0.18-linux-x64.tar -C vamp-0.0.18 &&
+  ./vamp-0.0.18/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Hemocortex Studio and the matching
@@ -103,7 +103,7 @@ Explore the plans with `vamp blood` and `vamp cloud`. Blood version management, 
 
 ## Build from source
 
-Use Blood 0.0.24 and the matching 0.0.18 development checkouts of [VampiricHQ/cli](https://github.com/VampiricHQ/cli) and [VampiricHQ/web](https://github.com/VampiricHQ/web). Start in the CLI checkout with the Web checkout next to it as `../vampiric-web`, or set `WEB_ROOT` to its path. The CLI supplies its own workspace manifest, lockfile, [release tools](dev/tools/package_cli/README.md) and source.
+Use Blood 0.0.24 and the matching 0.0.18 tags of [VampiricHQ/cli](https://github.com/VampiricHQ/cli/tree/v0.0.18) and [VampiricHQ/web](https://github.com/VampiricHQ/web/tree/v0.0.18). Start in the CLI checkout with the Web checkout next to it as `../vampiric-web`, or set `WEB_ROOT` to its path. The CLI supplies its own workspace manifest, lockfile, [release tools](dev/tools/package_cli/README.md) and source.
 
 ```sh
 work=$(mktemp -d)
@@ -127,7 +127,7 @@ export VAMP_CLI="$PWD/tmp/bin/vamp"
 Repeat the copy step after editing CLI or Web sources. Run the tests below in the same temporary workspace. The integration tests use `VAMP_CLI` to select your build.
 
 To install the source build permanently, first build Studio in a
-matching [Hemocortex](https://github.com/VampiricHQ/hemocortex/tree/8bfe930621975baa1c2a93278653dba3f0d6ded5) checkout.
+matching [Hemocortex](https://github.com/VampiricHQ/hemocortex/tree/208215adce4bcfd723ba7fc504f4b29d1c88c4d9) checkout.
 Keep the `work` variable from the commands above. Return to the prepared
 workspace to package and install the complete distribution.
 
@@ -138,6 +138,8 @@ cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
 tar -xf tmp/releases/vamp-0.0.18-linux-x64.tar -C tmp/extracted
+VAMP_TEST_STUDIO_BUNDLE="$PWD/tmp/extracted" blood test --frozen --engine native \
+  -k "an extracted bundle installs Vamp" test/studio_smoke_tests.blood
 tmp/extracted/bin/vamp install
 ```
 
@@ -447,7 +449,7 @@ it opens or creates `storage/databases/development.hcx`. This leaves SQLite and 
 default provider unchanged. Relative paths start at the nearest directory
 with `package.blood`, or at the current directory outside a Blood project.
 
-With matching development builds of Vamp and `hc_studio`, run
+With Vamp CLI 0.0.18 and its bundled `hc_studio`, run
 `vamp db studio --backend` to manage tables, permissions, API clients and
 app users in a separate local database. The data API uses
 `tmp/backend.hcx` by default, including in generated examples. This keeps
@@ -529,8 +531,8 @@ both processes. All data lives in disposable directories.
 
 #### Generate one of the three database examples
 
-The 0.0.18 development CLI installs the Web 0.0.18 examples with gzip
-stylesheets. The published 0.0.17 CLI still selects the earlier revisions.
+Vamp CLI 0.0.18 installs the Web 0.0.18 examples with fingerprinted
+stylesheets and optional gzip delivery.
 Use Blood 0.0.24, GitHub access, `curl` and `tar`.
 Previewing the files works offline. Installing downloads
 the specified app’s pinned source archive and checks its digest before extracting
@@ -573,7 +575,7 @@ and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
 #### Install a starter into an existing app
 
 The experimental [Hemocortex adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
-uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.17.
+uses Blood’s `sql.Db` interface. Install it from an app root with Vamp CLI 0.0.18.
 
 ```sh
 vamp docs hemocortex
