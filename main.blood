@@ -24,6 +24,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .ProjectSetup(options) => provide { ToolRunner.Local } { execute_project_setup(options) },
         .Trial(options) => provide { ToolRunner.Local } { execute_trial(options) },
         .Canvas(options) => execute_canvas(options),
+        .CanvasRelease(request) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_canvas_release(request) },
         .Workspace(options) => provide { ToolRunner.Local } {
             if (try std.sys.Fs.resolve(".")) is .Ok(start) { execute_workspace(start, options) }
             else { failure("workspace", Diagnostic { code: "VAMP_IO", message: "Could not resolve the current directory." }) }

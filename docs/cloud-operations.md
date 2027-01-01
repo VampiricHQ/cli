@@ -70,6 +70,77 @@ The total budget includes HTML and assets. The maximum is 200 MiB across
 bundles, symlinks and hidden files out of this profile. A failed review
 exits 1. Invalid command options exit 2. Neither command uploads the site.
 
+## Publish a Canvas revision locally
+
+Use a development build of Vamp and a **trusted loopback Cloud editor**
+with site MCP support. This changes the site's local release. It doesn't
+upload a directory, write a CMS draft or switch a public domain.
+
+1. In the editor, open the site's **Settings → MCP agents**. Create an
+   **Edit and publish** grant for that site. Supply the key privately as
+   `VAMP_CANVAS_KEY` in the command environment. Keep it out of arguments,
+   project files and logs. The hosting login and a linked CMS key cannot
+   authorize a site release.
+2. Check the site ID and editor port. Review the current design and its
+   public content in Canvas. Ask the same editor for the candidate.
+
+   ```sh
+   vamp cloud canvas review --origin http://127.0.0.1:4181 --project 1 --json
+   ```
+
+3. Inspect `data.canvas_release`. Check `origin`, `project`, design
+   `revision`, snapshot `digest` and destination `generation`. Cloud builds
+   the snapshot from the design and the CMS content visible for release.
+   Its digest differs from the offline file inventory. The review records
+   an audit entry and leaves the destination unchanged.
+4. Save `data.canvas_release.approval` from that review as `APPROVAL`. Only
+   after approving the candidate, run the following with the same site key.
+
+   ```sh
+   vamp cloud canvas publish --origin http://127.0.0.1:4181 --project 1 --apply "$APPROVAL" --json
+   ```
+
+On success, `published` is true and `release` identifies the confirmed
+local snapshot. Check it under **Releases**. The reported `generation`
+is the one reviewed before publication. Revoke the grant when finished.
+
+### Handle a changed candidate or a lost response
+
+Vamp checks the candidate again. Cloud checks the grant, revision,
+rendered content and destination during publication. A change to a
+published article can invalidate the approval even when the design
+revision stays the same. Review the new content before approving it.
+
+| Diagnostic | What to do |
+| --- | --- |
+| `VAMP_CANVAS_DENIED` | Check the site ID, publisher permission and whether the key was revoked. |
+| `VAMP_CANVAS_STALE` | Review again after a change to the site, publisher, snapshot or destination. |
+| `VAMP_CANVAS_UNCONFIRMED` | Check Releases first. A missing acknowledgement can follow a successful publication. Retry the exact command with the original approval only if needed. |
+
+Vamp never automatically repeats a write. On an explicit retry it sends
+the original generation. Cloud can confirm an identical active release
+without switching twice. A different release requires fresh approval.
+
+### Repeat the editor test
+
+Start a fresh disposable loopback editor with the sample site, its
+linked CMS and no owner account. The test creates a fictional owner
+and site grants, edits content and publishes two **local** releases.
+Use a new journal for every run. Never point this test at a real project.
+
+From the paired CLI test workspace, create a temporary directory on
+the build filesystem and substitute the editor's actual port.
+
+```sh
+mkdir -p tmp/canvas-test
+VAMP_CLI="$PWD/tmp/bin/vamp" TMPDIR="$PWD/tmp/canvas-test" \
+  VAMP_TEST_CANVAS_ORIGIN=http://127.0.0.1:4181 \
+  blood test --frozen --engine native test/canvas_release_smoke_tests.blood
+```
+
+Require one execution with no skips. Stop the editor and discard the
+test journal and its sidecar directory together.
+
 ## Stateless HTTP services
 
 For an HTTP package named `weather`, choose an unused port from 1024 through

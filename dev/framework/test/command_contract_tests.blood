@@ -61,6 +61,9 @@ test "the installed executable documents every command and fails safely without 
             ["routes", "--offset", "-1", "--json"],
             ["cloud", "login", "fixture-payload", "--json"], ["cloud", "whoami", "--token", "fixture-payload", "--json"],
             ["cloud", "link", "--project", "0", "--json"], ["cloud", "logs", "fixture-payload", "--json"],
+            ["cloud", "canvas", "review", "--key", "fixture-payload", "--json"],
+            ["cloud", "canvas", "publish", "--project", "1", "--origin", "http://127.0.0.1:4181", "--json"],
+            ["cloud", "canvas", "publish", "--origin", "http://127.0.0.1:4181", "--project", "1", "--apply", "fixture-payload", "--json"],
             ["deploy", "--dry-run", "--json"], ["--json", "test", "--parallel", "0"],
         ]
         for args in invalid { let _ = machine_call(cli, root, args, 2)? }

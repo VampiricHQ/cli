@@ -1,0 +1,171 @@
+namespace vamp_test
+
+priv struct CanvasFixture { cli: str, root: str, origin: str, cookie: str, proof: str }
+
+priv fn canvas_dashboard(origin: str, cookie: str, path: str) -> str
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.get("$origin$path").with_header("Cookie", cookie)?.with_timeout(.{ total_ms: 5_000 })
+    let res = http.Client.execute(req)?
+    std.r#test.assert_eq(path, res.status, 200)
+    res.text()?
+}
+
+priv fn canvas_grant(ctx: CanvasFixture, name: str, role: str, project: u64 = 1) -> str
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader, std.NotFound } {
+    let result = cloud_test_form(ctx.origin, "/projects/$project/agents", ctx.cookie, ctx.proof,
+        "&name=$name&role=$role", 200)?
+    let key = result.text()?.split_once("<code class=\"vc-key\">")?.after.split_once("</code>")?.before.clone()
+    assert key.len() == 64
+    key
+}
+
+// Set up edits through the same project tools an author uses. Never write
+// fixture databases or let the owner cookie reach the CLI.
+priv fn canvas_edit(ctx: CanvasFixture, project: u64, key: str, tool: str, args: str)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"
+    let req = http.ClientRequest.post("${ctx.origin}/mcp/$project").with_json_body(body)
+        .with_header("Authorization", "Bearer $key")?.with_header("Accept", "application/json, text/event-stream")?
+        .with_timeout(.{ total_ms: 5_000 })
+    let res = http.Client.execute(req)?
+    std.r#test.assert_eq(tool, res.status, 200)
+    assert res.text()?.contains(r#""isError":false"#)
+}
+
+priv fn canvas_call(ctx: CanvasFixture, key: str, apply: str = "", error: str = "", project: str = "1") -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let publishing = !apply.is_empty()
+    let verb = if publishing { "publish" } else { "review" }
+    let cmd = std.sys.command(ctx.cli)
+    cmd.cwd = ctx.root.clone()
+    cmd.args = ["cloud", "canvas", verb.clone(), "--origin", ctx.origin.clone(), "--project", project.clone(), "--json"]
+    if publishing { cmd.args.push("--apply"); cmd.args.push(apply.clone()) }
+    cmd.env = .Some(["HOME=${ctx.root}", "XDG_CONFIG_HOME=${ctx.root}/config", "PATH=/absent", "VAMP_CANVAS_KEY=$key"])
+    cmd.timeout_ns = 20_000_000_000
+    let output = std.sys.Process.run_status(cmd)?
+    let status: u8 = if error.is_empty() { 0 } else { 1 }
+    std.r#test.assert_eq("canvas $verb", output.status, .Code(status))
+    if !output.stderr.is_empty() || output.stdout.lines().len() != 1 || !output.stdout.ends_with("\n") {
+        std.r#test.fail_msg("canvas $verb did not return one JSON line")
+    }
+    for private in [key.clone(), ctx.cookie.clone(), apply.clone(), "Silver orchard", "listening-walk", "footbridge"] {
+        if !private.is_empty() && output.stdout.contains(private) {
+            std.r#test.fail_msg("canvas $verb exposed credentials, an applied approval or site content")
+        }
+    }
+    let reply = std.json.decode<CliResponse>(output.stdout)?
+    assert reply.v == 1 && reply.command == "cloud canvas $verb" && reply.ok == error.is_empty()
+    assert reply.errors.is_empty() == reply.ok
+    if !reply.ok {
+        assert reply.errors[0].get("code")? == .Str(error.clone())
+        return .Null
+    }
+    let record = reply.data.get("canvas_release")?
+    assert record.get("origin")? == .Str(ctx.origin.clone()) && record.get("project")?.as_u64() == .Some(1)
+    assert record.get("published")? == .Bool(publishing) && (record.get("revision")?.as_u64() ?? 0) > 0
+    let digest = record.get("digest")?.as_str() ?? fail std.NotFound {}
+    assert digest.len() == 64 && std.enc.is_lower_hex(digest)
+    if publishing {
+        assert (try record.get("approval")) is .Err && (record.get("release")?.as_u64() ?? 0) > 0
+    } else {
+        let approval = record.get("approval")?.as_str() ?? fail std.NotFound {}
+        assert approval.len() == 64 && std.enc.is_lower_hex(approval) && approval != digest
+    }
+    record
+}
+
+@timeout(ms: 180_000)
+test "Canvas promotes only approved local snapshots and retries without a second release" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let configured = std.sys.Env.var("VAMP_TEST_CANVAS_ORIGIN")
+        if configured is .None { std.r#test.skip("Set VAMP_TEST_CANVAS_ORIGIN to a fresh disposable loopback Cloud editor") }
+        let origin = configured ?? fail std.NotFound {}
+        let port = cloud_test_port(origin) ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let account = fetch(port, "/account", 200)?
+        assert account.contains("/account/setup")
+        let _ = fetch(port, "/live/1", 404)?
+        let setup = cloud_test_form(origin, "/account/setup", "", token(account)?, "&email=owner@field.test", 200)?
+        let cookie = (setup.headers.get("Set-Cookie") ?? fail std.NotFound {}).split(";")[0].clone()
+        let proof = token(canvas_dashboard(origin, cookie, "/projects/1/settings")?)?
+        let ctx = CanvasFixture { cli, root: temp.path(), origin: origin.clone(), cookie: cookie.clone(), proof }
+        let publisher = canvas_grant(ctx, "CanvasOne", "publisher")?
+        let second = canvas_grant(ctx, "CanvasTwo", "publisher")?
+        let reader = canvas_grant(ctx, "CanvasReader", "reader")?
+        let cms = canvas_grant(ctx, "ArticlePublisher", "publisher", 2)?
+        let _ = canvas_call(ctx, publisher, "", "VAMP_CANVAS_DENIED", "2")?
+        let _ = canvas_call(ctx, reader, "", "VAMP_CANVAS_DENIED")?
+
+        let before = canvas_call(ctx, publisher)?
+        assert before.get("revision")?.as_u64() == .Some(1) && before.get("generation")?.as_u64() == .Some(0)
+        canvas_edit(ctx, 1, publisher, "draft_copy",
+            r#"{"revision":1,"page":"home","layer":1,"title":"Silver orchard","body":"An offline story"}"#)?
+        let review = canvas_call(ctx, publisher)?
+        assert review.get("revision")?.as_u64() == .Some(2) && review.get("generation")?.as_u64() == .Some(0)
+        assert review.get("digest")? != before.get("digest")?
+        let old = before.get("approval")?.as_str() ?? fail std.NotFound {}
+        let approval = review.get("approval")?.as_str() ?? fail std.NotFound {}
+        let alternate = canvas_call(ctx, second)?
+        let alternate_approval = alternate.get("approval")?.as_str() ?? fail std.NotFound {}
+        assert alternate.get("digest")? == review.get("digest")? && alternate_approval != approval
+        let _ = canvas_call(ctx, publisher, old, "VAMP_CANVAS_STALE")?
+        let _ = canvas_call(ctx, second, approval, "VAMP_CANVAS_STALE")?
+        let _ = fetch(port, "/live/1", 404)?
+
+        let published = canvas_call(ctx, publisher, approval)?
+        let replay = canvas_call(ctx, publisher, approval)?
+        assert published == replay
+        for field in ["revision", "digest", "generation"] { assert published.get(field)? == review.get(field)? }
+        let release = published.get("release")?.as_u64() ?? fail std.NotFound {}
+        let snapshot = canvas_dashboard(origin, cookie, "/sites/1/snapshot/$release")?
+        assert std.json.Value.parse(snapshot)?.get("digest")? == review.get("digest")?
+        assert snapshot.contains("Silver orchard") && !snapshot.contains("listening-walk") && !snapshot.contains("footbridge")
+        let live = fetch(port, "/live/1", 200)?
+        assert live.contains("Silver orchard") && !live.contains("listening-walk")
+        assert fetch(port, "/live/1/stories/after-dark", 200)?.contains("The city after dark")
+        let _ = fetch(port, "/live/1/stories/listening-walk", 404)?
+        let _ = fetch(port, "/read/1/stories/listening-walk", 404)?
+
+        // A CMS approval alone changes the candidate, never the live files.
+        let current = canvas_call(ctx, publisher)?
+        assert current.get("generation")?.as_u64() == .Some(1) && current.get("digest")? == review.get("digest")?
+        canvas_edit(ctx, 2, cms, "publish_story", r#"{"id":3,"revision":1}"#)?
+        assert fetch(port, "/read/1/stories/listening-walk", 200)?.contains("Close your eyes on the footbridge")
+        let stale = current.get("approval")?.as_str() ?? fail std.NotFound {}
+        let _ = canvas_call(ctx, publisher, stale, "VAMP_CANVAS_STALE")?
+        let changed = canvas_call(ctx, publisher)?
+        assert changed.get("revision")? == current.get("revision")? && changed.get("digest")? != current.get("digest")?
+        let pending = changed.get("approval")?.as_str() ?? fail std.NotFound {}
+
+        let team = canvas_dashboard(origin, cookie, "/projects/1/settings")?
+        let grant = team.split_once(" · CanvasOne · ")?.after.split_once("name=\"agent\" value=\"")?.after.split_once("\"")?.before
+        let id = grant.parse_u64() ?? fail std.NotFound {}
+        let _ = cloud_test_form(origin, "/projects/1/revoke-agent", cookie, ctx.proof, "&agent=$id", 303)?
+        let _ = canvas_call(ctx, publisher, pending, "VAMP_CANVAS_DENIED")?
+        let _ = canvas_call(ctx, publisher, "", "VAMP_CANVAS_DENIED")?
+        let remaining = canvas_call(ctx, second)?
+        assert remaining.get("generation")?.as_u64() == .Some(1) && remaining.get("digest")? == changed.get("digest")?
+        assert fetch(port, "/live/1", 200)? == live
+        let _ = fetch(port, "/live/1/stories/listening-walk", 404)?
+
+        // The remaining publisher must approve the new CMS content with
+        // its own key. The previous local release stays immutable.
+        let fresh = remaining.get("approval")?.as_str() ?? fail std.NotFound {}
+        let promoted = canvas_call(ctx, second, fresh)?
+        let next = promoted.get("release")?.as_u64() ?? fail std.NotFound {}
+        assert next != release && promoted.get("generation")?.as_u64() == .Some(1)
+        assert promoted.get("digest")? == changed.get("digest")? && promoted.get("revision")? == changed.get("revision")?
+        let _ = canvas_call(ctx, second, alternate_approval, "VAMP_CANVAS_STALE")?
+        let _ = canvas_call(ctx, publisher, approval, "VAMP_CANVAS_DENIED")?
+        let final = canvas_call(ctx, second)?
+        assert final.get("generation")?.as_u64() == .Some(2) && final.get("digest")? == promoted.get("digest")?
+        let story = fetch(port, "/live/1/stories/listening-walk", 200)?
+        assert story.contains("A listening walk") && story.contains("Close your eyes on the footbridge")
+        assert canvas_dashboard(origin, cookie, "/sites/1/snapshot/$release")? == snapshot
+    }
+}

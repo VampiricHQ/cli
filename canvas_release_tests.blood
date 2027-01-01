@@ -1,0 +1,103 @@
+namespace vamp
+
+test "Canvas site commands are explicit, local and independent of offline export inspection" {
+    let apply = std.text.repeat("b", 64)
+    let preview = dispatch(["cloud", "canvas", "review", "--project", "1", "--origin", CLI_ORIGIN.clone(), "--json"])
+    assert preview.json && preview.action is .CanvasRelease(read) && read.project == 1 && read.apply.is_empty()
+    let publish = dispatch(["cloud", "canvas", "publish", "--apply", apply.clone(), "--origin", CLI_ORIGIN.clone(), "--project", "1"])
+    assert publish.action is .CanvasRelease(write) && write.name == "cloud canvas publish" && write.apply == apply
+    assert dispatch(["cloud", "canvas", "--assets", "dist"]).action is .Canvas
+    for verb in ["review", "publish"] {
+        let help = immediate(["cloud", "canvas", verb.clone(), "--help", "--json"])
+        let info = help.body.data.commands[0]
+        assert info.path == "cloud canvas $verb" && !info.requires_app && info.mutating == (verb == "publish")
+        assert info.description.contains("VAMP_CANVAS_KEY")
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["publish", "--project", "1", "--origin", CLI_ORIGIN.clone()],
+        ["publish", "--project", "1", "--origin", CLI_ORIGIN.clone(), "--apply", "secret"],
+        ["publish", "--project", "1", "--origin", CLI_ORIGIN.clone(), "--apply", apply.clone(), "--apply", apply.clone()],
+        ["review", "--origin", CLI_ORIGIN.clone(), "--project", "1", "--apply", apply.clone()],
+        ["review", "--project", "2"], ["review", "--origin", CLI_ORIGIN.clone()],
+        ["review", "--origin", CLI_ORIGIN.clone(), "--project", "1", "--project", "2"],
+        ["review", "--project", "1", "--origin", CLI_ORIGIN.clone(), "--origin", CLI_ORIGIN.clone()],
+        ["review", "--origin", CLI_ORIGIN.clone(), "--project", "1", "--token", "secret"],
+        ["review", "--origin", CLI_ORIGIN.clone(), "--project", "1", "--assets", "secret"],
+        ["review", "--origin", CLI_ORIGIN.clone(), "--project", "0"],
+        ["review", "--origin", CLI_ORIGIN.clone(), "--project", "01"],
+        ["review", "--origin", CLI_ORIGIN.clone(), "--project", "9223372036854775808"],
+        ["review", "--project", "1", "--origin", "https://secret.test"],
+        ["review", "--project", "1", "--origin", "http://127.0.0.1:4171/secret"],
+        ["review", "--project", "1", "--origin", "http://127.0.0.1:4171@secret.test"],
+    ]
+    for args in invalid {
+        let command: Vec<str> = ["cloud", "canvas"]
+        for arg in args { command.push(arg.clone()) }
+        command.push("--json")
+        let reply = immediate(command)
+        assert reply.status is .Usage && reply.body.errors[0].code == "VAMP_CANVAS_OPTIONS"
+        assert reply.json && !render(reply).contains("secret") && !render(reply).contains(apply)
+    }
+}
+
+test "a Canvas approval binds the site, publisher, design, public data and reviewed destination" {
+    let key = std.text.repeat("a", 64)
+    let candidate = CanvasCandidate { revision: 3, digest: std.text.repeat("e", 64), generation: 0 }
+    let request = CanvasReleaseRequest { name: "cloud canvas review", origin: CLI_ORIGIN.clone(), project: 1 }
+    request.apply = canvas_approval(request, key, candidate)
+    request.name = "cloud canvas publish"
+    assert schema_hex(request.apply) && request.apply != key && request.apply != candidate.digest
+    assert canvas_approved(request, key, candidate)? == candidate
+    assert (try canvas_approved(request, std.text.repeat("b", 64), candidate)) is .Err
+    request.project = 2
+    assert (try canvas_approved(request, key, candidate)) is .Err
+    request.project = 1
+    request.origin = "http://127.0.0.1:4182"
+    assert (try canvas_approved(request, key, candidate)) is .Err
+    request.origin = CLI_ORIGIN.clone()
+    let later = candidate.clone()
+    later.generation = 1
+    // Only the original generation may go to the editor for a retry.
+    assert canvas_approved(request, key, later)? == candidate
+    later.generation = 2
+    assert (try canvas_approved(request, key, later)) is .Err
+    later.generation = 0
+    later.revision = 4
+    assert (try canvas_approved(request, key, later)) is .Err
+    later.revision = 3
+    later.digest = std.text.repeat("f", 64)
+    assert (try canvas_approved(request, key, later)) is .Err(Diagnostic { code: "VAMP_CANVAS_STALE", .. })
+}
+
+test "malformed candidates and unconfirmed Canvas receipts fail without returning server content" {
+    let key = std.text.repeat("a", 64)
+    let digest = std.text.repeat("c", 64)
+    let raw = "{\"revision\":7,\"digest\":\"$digest\",\"generation\":0}"
+    let candidate = canvas_candidate(raw, key)?
+    assert candidate.revision == 7 && candidate.generation == 0 && candidate.digest == digest
+    for bad in [raw.replace(digest, key), raw.replace(digest, "secret"), raw.replace(":7", ":0"),
+                raw.replace(":0", ":-1"), raw.replace(":7", ":9223372036854775808"),
+                raw.replace("}", ",\"secret\":\"payload\"}"), "{}"] {
+        assert (try canvas_candidate(bad, key)) is .Err(Diagnostic { code: "VAMP_CANVAS_RESPONSE", .. })
+    }
+    let ack = r#"{"release":12,"revision":7}"#
+    assert canvas_receipt(ack, candidate)? == 12
+    for bad in [ack.replace(":7", ":8"), ack.replace(":12", ":0"), ack.replace("}", ",\"secret\":1}"), "{}"] {
+        assert (try canvas_receipt(bad, candidate)) is .Err(Diagnostic { code: "VAMP_CANVAS_UNCONFIRMED", .. })
+    }
+}
+
+test "Canvas publication never uses hosting credentials, a CMS key or a compiler" {
+    provide { std.sys.Env.Test, http.Client.Stub(.{}) } {
+        let secret = std.text.repeat("a", 64)
+        std.sys.Env.Test.set("VAMP_CLOUD_CODE", secret)
+        std.sys.Env.Test.set("VAMP_SCHEMA_KEY", secret)
+        for value in ["", "bad-key"] {
+            std.sys.Env.Test.set("VAMP_CANVAS_KEY", value)
+            let response = run_canvas_release(CanvasReleaseRequest { name: "cloud canvas review", origin: CLI_ORIGIN.clone(), project: 1 })
+            assert response.status is .Failed && response.body.errors[0].code == "VAMP_CANVAS_KEY"
+            assert !std.json.encode(response.body).contains(secret) && !render(response).contains("bad-key")
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

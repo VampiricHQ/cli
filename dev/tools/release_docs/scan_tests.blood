@@ -85,6 +85,19 @@ vamp deploy --dry-run</code></pre>"#)
     assert !hosted("rollback", "rollback --rehearse --release 7", true)
 }
 
+test "Canvas site commands need their own registry entry and a local editor" {
+    let offline = [fixture("cloud"), fixture("cloud canvas")]
+    assert command(offline, "cloud canvas --assets dist") == .Some(1)
+    for verb in ["review", "publish"] {
+        let name = "cloud canvas $verb"
+        assert command(offline, name) is .None
+        assert !hosted(name, "$name --origin http://127.0.0.1:4181 --project 1", true)
+        assert hosted(name, "$name --project 1", false)
+        assert hosted(name, "$name --origin https://site.example", false)
+        assert hosted(name, "$name --origin http://127.0.0.1:4181@site.example", true)
+    }
+}
+
 test "real site inputs are mandatory and a missing or empty guide cannot pass" {
     provide { std.sys.MemFs } {
         let guide = Guide { site: "vampiric.dev", folder: "pages", required: "cli.html", suffix: ".html" }

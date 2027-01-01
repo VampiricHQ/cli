@@ -13,7 +13,7 @@ priv fn command(entries: [Entry], text: str) -> Option<u64> {
         best = .Some(i)
     }
     // A group in the registry is not a fallback for a misspelled subcommand.
-    if best is .Some(j) && (entries[j].path == "cloud" || entries[j].path == "blood") &&
+    if best is .Some(j) && (entries[j].path == "cloud" || entries[j].path == "blood" || entries[j].path == "cloud canvas") &&
         text != entries[j].path && !text.starts_with("${entries[j].path} --") { return .None }
     best
 }
@@ -53,9 +53,24 @@ priv fn requires_development(data: Catalog, text: str) -> Option<str> {
     if option.is_empty() { .None } else { .Some(option) }
 }
 
+priv fn canvas_editor_example(text: str) -> bool {
+    let found = false
+    let words = text.split(" ")
+    for i in 0..words.len() {
+        let word = words[i]
+        let value = if word == "--origin" && i + 1 < words.len() { words[i+1] } else { continue }
+        let suffix = value.strip_prefix("http://127.0.0.1:") ?? return false
+        let port = std.num.parse_u16(suffix) ?? return false
+        if found || port == 0 || "$port" != suffix { return false }
+        found = true
+    }
+    found
+}
+
 // Public Cloud instructions must not turn a local fixture or offline plan
 // into a claim that the CLI can authenticate against a hosted account.
 priv fn hosted(path: str, text: str, public_instructions: bool) -> bool {
+    if path == "cloud canvas review" || path == "cloud canvas publish" { return !canvas_editor_example(text) }
     if path == "cloud login" || path == "login" {
         return !text.contains("--origin http://127.0.0.1:") && !text.contains("--origin=http://127.0.0.1:")
     }

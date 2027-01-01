@@ -307,6 +307,9 @@ and verify the result locally](docs/cloud-operations.md) with `vamp cloud verify
 You can also follow a specific local Cloud editor check with `--release ID`.
 For a rendered Canvas site, [check the export offline](docs/cloud-operations.md#review-a-canvas-export)
 with `vamp cloud canvas --assets dist`.
+To [review and publish a site revision in the local editor](docs/cloud-operations.md#publish-a-canvas-revision-locally),
+use `vamp cloud canvas review` and `vamp cloud canvas publish` with the
+site's publisher key. Cloud selects the approved public CMS content.
 
 Development builds can check an app's private `config/deployment.json`
 before packaging. Serialize the current Web route plan with
