@@ -10,7 +10,7 @@ Start with a library, command-line tool, database, static site or server. Add Va
 
 **Start here** — Run [`vamp setup --dry-run`](README.md#set-up-a-blood-project) in an unfamiliar checkout. After restoring the project, [test affected packages](docs/workspace.md) or [build a Web feature](docs/features.md).
 
-Checked items are available in the development build. Unchecked commands are proposals. See the [release notes](#released-in-0019) and run `vamp commands --json` to check what's installed. All four milestones have passed their Linux x64 acceptance tests. See the [verification log](#verification-log--linux-x64-development-build) for coverage and tested versions.
+Checked items are available in the development build. Unchecked items are proposals or still need verification. Run `vamp commands --json` to check what's installed. Milestones 1–4 passed their Linux x64 acceptance tests. [Milestones 5–10](#support-the-vampirichq-ecosystem) cover the wider ecosystem. See the [verification log](#verification-log--linux-x64-development-build) for coverage and tested versions.
 
 ### 1. Create, clone and run
 
@@ -71,14 +71,53 @@ Follow the [Rails CLI](https://guides.rubyonrails.org/command_line.html) pattern
 
 **Vamp CLI owns the workflow. Each product owns its behavior.** Put commands, generators and extension setup in this repository. Blood owns compilation and package resolution, Web owns app conventions, [Hemocortex](https://github.com/VampiricHQ/hemocortex) owns the database and shared Studio, and Cloud owns hosted authorization, deployment and recovery.
 
-- [ ] **Extension authors and users.** Scaffold a Blood package, offline example, guide and tests with `vamp extension new`. Have `vamp extension check` compare its tag, grants, native requirements and setup summary with the [extension catalog](https://github.com/VampiricHQ/vampiric.dev/tree/main/site/ecosystem). Show compatible options from the terminal. Keep community discovery separate from [reviewed setup](README.md#maintain-extension-setup). Test install, repair and removal with user edits.
-- [ ] **Contributors working across repositories.** Let maintainers try a local Web, extension or Studio change in a disposable copy of a real app. Show which checkouts supplied each component, refuse incompatible versions and rerun against release pins before packaging. Keep local paths out of the committed lockfile.
-- [ ] **Editors and coding agents.** Give [JB Blood](https://github.com/VampiricHQ/jb-blood), shell completions and the offline docs server the same command metadata. Include the selected package, pin, source span, test ID and rerun command in failure reports. Reproduce one CI failure from the editor and terminal without parsing human output.
-- [ ] **Blood library users.** Let `vamp docs` search the pinned compiler's guides and installed dependency APIs offline. Show an example that runs outside Web. When a compiler issue blocks a project, help extract a minimal reproducer with its toolchain version and exact command for an upstream report.
-- [ ] **Hemocortex clients.** Offer a connection check for existing apps using Blood, `@vampiric/hemocortex` or `hemocortex-rails`. Verify the origin, project, client registration and generated types without exposing session keys. Run the [same private notes example](https://github.com/VampiricHQ/hemocortex/blob/main/docs/app-clients.md) against local Studio and a disposable Cloud backend. Verify isolation between users and loss of access after logout.
-- [ ] **Canvas and CMS users.** When Cloud exposes a versioned export, preview a selected Vampiric Web site revision locally. Check broken links, asset budgets and draft visibility with the existing [static site tools](STATIC.md). Send the reviewed revision back for Cloud to authorize and publish. Keep visual editing in Canvas.
-- [ ] **Example apps.** Turn the [fresh app checks](generate/examples_live_tests.blood) into repeatable tutorials and release tests. Retry a Nightwire vote, check Coven visibility and recover exactly one Fangmates match after a restart. Run each scenario with embedded and standalone Hemocortex and record the versions that passed.
-- [ ] **Release maintainers.** Test candidate combinations of Vamp, Blood, Web, Server, Studio, extensions and clients in clean consumers. Publish the tested combinations and known conflicts. Compare the extracted CLI's command list and examples with `vampiric.dev`, Studio walkthroughs with `hemocortex.com` and hosted instructions with `vampiric.cloud`. Flag docs that require an unreleased build.
+### 5. Author, discover and maintain extensions
+
+- [ ] **Create an extension.** Use `vamp extension new NAME` to generate a pinned Blood library, guide, offline example and tests.
+- [ ] **Validate and test.** Check the version, grants, native prerequisites and setup against the catalog with `vamp extension check`. Run `vamp extension test` in isolation and against a disposable copy of a Web app.
+- [ ] **Publish and discover.** Review and approve a Git tag with `vamp extension publish`. Use `vamp extension search` and `vamp extension info` to inspect compatible packages. Keep community sources separate from [reviewed setup](README.md#maintain-extension-setup).
+- [ ] **Maintain an installation.** Install and repair with `vamp add`, then upgrade and remove with `vamp extension upgrade` and `vamp extension remove`. Preserve application edits and refuse conflicting pins.
+
+**Acceptance test** — Create a new extension, run it against a Web app, publish two tagged versions to a disposable remote and take a clean consumer through installation, repair, upgrade and removal with an edited starter.
+
+### 6. Develop across repositories
+
+- [ ] **Try local components.** Run a real app against local Web and Server sources, an extension checkout or a Studio build in a disposable workspace. Report exact inputs and refuse incompatible versions.
+- [ ] **Return to release pins.** Run the same check on a fresh copy using committed dependencies before packaging. Keep checkout paths and experimental builds out of the source app and its lockfile.
+
+**Acceptance test** — Exercise a local change, detect an incompatible checkout and prove the original sources, database and lockfile are unchanged after the pinned run.
+
+### 7. Developer tooling for people, editors and agents
+
+- [ ] **Share command metadata.** Generate shell completions from the same command registry used by [JB Blood](https://github.com/VampiricHQ/jb-blood), JSON help and the offline docs server.
+- [ ] **Reproduce failures.** Return the package, compiler pin, source position, test identity and rerun arguments in machine-readable failures. Reproduce a failed CI test from the editor and terminal.
+- [ ] **Explore Blood offline.** Search pinned compiler guides and installed dependency APIs from `vamp docs`. Provide a runnable plain Blood example and help extract a minimal compiler reproducer.
+
+**Acceptance test** — Reproduce a failing test using its JSON report, find its dependency documentation offline and run the example without Web.
+
+### 8. Integrate Hemocortex clients and databases
+
+- [ ] **Verify clients.** Check origin, project, registration and generated types for Blood, `@vampiric/hemocortex` and `hemocortex-rails` without exposing session keys.
+- [ ] **Compare local and hosted clients.** Run the [private notes exercise](https://github.com/VampiricHQ/hemocortex/blob/main/docs/app-clients.md) in Studio and a disposable Cloud backend. Verify isolation and loss of access after logout.
+- [ ] **Review migrations and recovery.** Connect schema comparison to approved changes, recheck drift before apply and test recovery separately from code rollback. Track supported schema operations in [Studio](#from-local-development-to-production).
+
+**Acceptance test** — Detect stale generated types and a mismatched project, verify two isolated users and exercise a reviewed schema change and recovery against disposable data.
+
+### 9. Plan and operate Vampiric Cloud deployments
+
+- [ ] **Plan a deployment.** Extend offline planning to Blood Web and plain Blood services. Identify the selected package, assets or start command, port, readiness and persistent storage.
+- [ ] **Operate a hosted project.** Verify account access and project binding, inspect health and logs, deploy a preview and test promotion, rollback and cleanup. Keep the [service prerequisites and individual checks](#in-development--vampiric-cloud) visible.
+- [ ] **Preview Canvas and CMS revisions.** When Cloud exposes a versioned export, validate links, asset budgets and draft visibility with the [static site tools](STATIC.md). Submit the reviewed revision for Cloud to authorize and publish. Keep visual editing in Canvas.
+
+**Acceptance test** — Disconnect after submission. Verify the service completes independently and the dashboard, API and a fresh CLI session agree. A failed health check must leave the previous release reachable.
+
+### 10. Verify ecosystem releases
+
+- [ ] **Test component combinations.** Exercise Vamp, Blood, Web, Server, Studio, extension and client candidates in clean consumers. Publish tested versions and known conflicts.
+- [ ] **Exercise the example apps.** Turn the [fresh app checks](generate/examples_live_tests.blood) into repeatable tutorials and release tests. Retry a Nightwire vote, check Coven visibility and recover exactly one Fangmates match after restart with embedded and standalone Hemocortex.
+- [ ] **Catch documentation drift.** Compare extracted CLI commands and examples against `vampiric.dev`, Studio walkthroughs against `hemocortex.com` and hosted instructions against `vampiric.cloud`. Flag instructions that require an unreleased build.
+
+**Acceptance test** — Record a passing candidate, reject a conflicting combination and catch an example that references an unavailable command before release.
 
 ## Architecture checks for existing and new features
 
