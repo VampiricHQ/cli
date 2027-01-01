@@ -8,13 +8,19 @@ priv struct ExtensionOptions {
     name: str
     dry_run: bool = false
     offline: bool = false
+    from: Option<str> = .None
+    tag: Option<str> = .None
+    apply: Option<str> = .None
 }
 
 priv fn extension_command(verb: str) -> Command {
     let path = "extension $verb"
-    Command { handler: .ExtensionChange, info: .{ path: path.clone(), usage: "vamp $path image [--dry-run] [--offline]",
-        description: "Maintain the reviewed Image starter. Preview file changes before applying them. Preserve app edits, database changes and storage.",
-        arguments: ["image", "[--dry-run]", "[--offline]"], requires_app: true, mutating: true,
+    let source = if verb == "upgrade" { "[--from GIT --tag TAG] " } else { "" }
+    let args: Vec<str> = ["NAME", "[--dry-run]", "[--offline]", "[--apply DIGEST]"]
+    if verb == "upgrade" { args.push("[--from GIT --tag TAG]") }
+    Command { handler: .ExtensionChange, info: .{ path: path.clone(), usage: "vamp $path NAME ${source}[--apply DIGEST] [--dry-run] [--offline]",
+        description: "Maintain the reviewed Image starter or preview a community extension change. Preserve app edits and storage.",
+        arguments: args, requires_app: true, mutating: true,
         examples: ["vamp $path image --dry-run --json", "vamp $path image --offline"] } }
 }
 
@@ -144,11 +150,15 @@ priv fn image_change(app: Project, item: Extension, removing: bool) -> Prepared 
 }
 
 priv fn change_extension(command: str, options: ExtensionOptions) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
-    if options.name != "image" {
-        return plan_reply(command, Plan { errors: [plan_problem("package.blood", "Only Image has a reviewed upgrade and removal plan")] })
+    let name = options.name.strip_prefix("vamp_") ?? options.name.clone()
+    if name == "image" {
+        if options.from is .Some || options.tag is .Some || options.apply is .Some { return community_usage(command) }
+    } else if !valid_community_options(name, options.from, options.tag, options.apply, options.dry_run, options.offline, command == "extension remove") {
+        return community_usage(command)
     }
     try {
         let app = compatible_project(std.sys.Fs.resolve(".")?)?
+        if name != "image" { return community_install(command, app, name, options.from, options.tag, options.apply) }
         let item = find_extension("image") ?? fail plan_problem("package.blood", "Missing Image entry")
         let removing = command == "extension remove"
         let work = image_change(app, item, removing)?

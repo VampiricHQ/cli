@@ -15,8 +15,10 @@ priv struct CommandInfo {
 priv enum Handler {
     Trial,
     NativeBlood, Workspace, PkgReview, PkgChange, PkgRehearse, PkgPublish, StandaloneTool, Performance, ProjectSetup, Cloud, DbService, Blood, Run, Preview, Explain,
+    DbVerify,
     Add, ExtensionChange, Settings, Install, Update, Upgrade, ReleaseRehearsal, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview,
-    Server, Database, DbBackup, DbRecovery, DbPg, DbHistory, DbProtection, DbContent, DbWorker, DbExplain, SchemaPush, SchemaPull, SchemaDiff, DbConnect, DbQuery, BackendSchema, Studio, Inspect, SeoAudit,
+    Server, Database, DbBackup, DbRecovery, DbPg, DbHistory, DbProtection, DbContent, DbWorker, DbExplain, SchemaPush, SchemaPull, SchemaDiff, AccessPush, AccessPull, DbConnect, DbQuery, BackendSchema, Studio, Inspect, SeoAudit,
+    ExtensionFlow,
     Lighthouse, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials
 }
 
@@ -64,6 +66,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     for command in move asset_commands() { entries.push(command) }
     for command in move credential_commands() { entries.push(command) }
     for command in move database_commands() { entries.push(command) }
+    entries.push(db_verify_command())
     for command in move runner_commands() { entries.push(command) }
     for command in move job_commands() { entries.push(command) }
     for command in move mail_commands() { entries.push(command) }
@@ -76,6 +79,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     entries.push(lighthouse_command())
     entries.push(new_command())
     entries.push(add_command())
+    for command in move extension_flow_commands() { entries.push(command) }
     entries.push(extension_command("upgrade"))
     entries.push(extension_command("remove"))
     entries.push(settings_command())
@@ -152,7 +156,9 @@ priv enum Action {
     Run(RunRequest), Add(AddOptions), ExtensionChange(str, ExtensionOptions), Settings(Option<bool>), Install, Update(UpdateRequest), Plugin(PluginRequest),
     DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), StaticPreview(PreviewOptions),
     Server(ServerRequest), Database(DatabaseRequest), SchemaPush(SchemaPushOptions), SchemaPull(SchemaPullOptions),
+    AccessPush(AccessPushOptions), AccessPull(SchemaPullOptions),
     SchemaDiff(SchemaDiffOptions), DbConnect(DbConnectOptions), DbQuery(DbQueryOptions), BackendSchema(str, BackendSchemaOptions), DbBackup(str, Vec<str>),
+    DbVerify(DbVerifyOptions),
     DbRecovery(str, Vec<str>),
     DbPg(str, Vec<str>),
     DbHistory(str, Vec<str>),
@@ -162,6 +168,7 @@ priv enum Action {
     DbExplain(str, Vec<str>),
     Studio(StudioOptions), Inspect(InspectRequest), SeoAudit(SeoOptions), Lighthouse(LighthouseOptions), New(NewRequest),
     Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest),
+    ExtensionFlow(ExtensionRequest),
     Assets(AssetRequest), Credentials(str)
 }
 priv struct Invocation { json: bool, action: Action }
@@ -250,7 +257,10 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .Server => parse_server(name, args, cli.parse<ServerOptions>(args)?),
             .SchemaPush => .SchemaPush(cli.parse<SchemaPushOptions>(args)?),
             .SchemaPull => .SchemaPull(cli.parse<SchemaPullOptions>(args)?),
+            .AccessPush => .AccessPush(cli.parse<AccessPushOptions>(args)?),
+            .AccessPull => .AccessPull(cli.parse<SchemaPullOptions>(args)?),
             .DbConnect => .DbConnect(cli.parse<DbConnectOptions>(args)?),
+            .DbVerify => .DbVerify(cli.parse<DbVerifyOptions>(args)?),
             .DbQuery => .DbQuery(cli.parse<DbQueryOptions>(args)?),
             .SchemaDiff => .SchemaDiff(cli.parse<SchemaDiffOptions>(args)?),
             .BackendSchema => .BackendSchema(name.clone(), cli.parse<BackendSchemaOptions>(args)?),
@@ -276,6 +286,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .Mail => mail_action(name, args),
             .Expand => expand_action(cli.parse<ExpandRequest>(args)?),
             .Add => parse_add(cli.parse<AddOptions>(args)?),
+            .ExtensionFlow => parse_extension_flow(name, args),
             .ExtensionChange => .ExtensionChange(name.clone(), cli.parse<ExtensionOptions>(args)?),
             .Settings => parse_settings(args),
             .SeoAudit => parse_seo(cli.parse<SeoOptions>(args)?),

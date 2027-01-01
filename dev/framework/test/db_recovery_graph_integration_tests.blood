@@ -47,6 +47,22 @@ test "graph recovery remaps a comment and story, retains the section and keeps f
         assert found.ok && original == "${std.json.encode(matches)}\n" && !std.sys.Fs.exists(target)?
         assert matches == std.json.Value.parse(r#"{"version":1,"project":8,"row":7,"revision":3,"current_revision":0,
             "child_tables":1,"matches":[{"child":1,"row":41,"revision":4,"links":[1],"current_revision":0}]}"#)?
+        let parents = "$source/outgoing.json"
+        let expected = recovery_process(direct, ["recovery", "graph-outgoing", before.clone(), current.clone(),
+            access.clone(), parents.clone()])?
+        let outgoing: Vec<str> = ["db", "recovery", "graph-outgoing", before.clone(), current.clone(),
+            access.clone(), parents]
+        assert recovery_process(cmd, outgoing)? == expected
+        outgoing.push("--json")
+        let report = std.json.decode<CliResponse>(recovery_process(cmd, outgoing)?)?
+        let references = report.data.get("recovery")?
+        assert report.ok && expected == "${std.json.encode(references)}\n" && !std.sys.Fs.exists(target)?
+        assert references == std.json.Value.parse(r#"{"version":1,"project":8,"row":41,"revision":4,"current_revision":0,
+            "parent_tables":2,"links":[{"parent":1,"row":7,"revision":3,"current_revision":0},
+            {"parent":2,"row":5,"revision":2,"current_revision":6}]}"#)?
+        outgoing[6] = "$source/incoming.json"
+        let wrong = std.json.decode<CliResponse>(recovery_process(cmd, outgoing, 2)?)?
+        assert !wrong.ok && wrong.errors[0].get("code")? == .Str("VAMP_RECOVERY_USAGE")
         let raw = recovery_process(cmd, ["db", "recovery", "graph-plan", before.clone(), current.clone(),
             target.clone(), access.clone(), selection.clone(), "--json"])?
         let envelope = std.json.decode<CliResponse>(raw)?

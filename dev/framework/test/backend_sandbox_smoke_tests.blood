@@ -1,0 +1,93 @@
+namespace vamp_test
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SandboxNotice {
+    event: str
+    mode: str
+    url: str
+    client: i64
+    origin: str
+    approve_test_users: bool
+}
+
+// Read the public ready event from stderr. Never echo an unexpected launch
+// notice, since a mismatched companion might print a private Studio key.
+priv fn sandbox_ready(mut child: std.sys.IoChild, automatic: bool) -> str
+    needs { std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 512 {
+        if child.read_stderr_within(mut bytes, 10_000_000_000)? == 0 { break }
+        if bytes.view_of()[bytes.len() - 1] == 10 { break }
+    }
+    assert bytes.len() > 0 && bytes.len() < 512
+    let ready = std.json.decode_bytes<SandboxNotice>(bytes.view_of())?
+    assert ready.event == "ready" && ready.mode == "sandbox" && ready.approve_test_users == automatic
+    assert ready.client == 1 && ready.origin == "http://localhost:3000"
+    let base = ready.url.strip_suffix("/api/v1/2")?
+    let port = base.strip_prefix("http://127.0.0.1:")?.parse_u64() ?? fail std.NotFound {}
+    assert port > 0 && port <= 65535
+    base.clone()
+}
+
+@timeout(ms: 120_000)
+test "db studio sandbox stages a disposable registered backend and cleans up success and failure" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_SCHEMA_STUDIO to a Studio build supporting --sandbox") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cli = stage_studio(root, binary ?? fail std.NotFound {})?
+        std.sys.Fs.create_dir_mode("$root/app", 448)?
+        std.sys.Fs.create_dir_mode("$root/private", 448)?
+        std.sys.write_text("$root/package.blood", "Package {}")?
+        std.sys.write_text("$root/app/package.json", "{\"private\":true}")?
+        let command = std.sys.command(cli)
+        command.cwd = "$root/app"
+        command.env = .Some(["TMPDIR=$root/private"])
+        command.timeout_ns = 60_000_000_000
+        command.args = ["db", "studio", "--sandbox", "--app-origin", "http://localhost:3000", "--json"]
+        for custom in [false, true] {
+            let cmd = command.clone()
+            if custom {
+                let schema = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"readings","kind":"number","columns":[{"name":"staff","kind":"text"}]}]}"#
+                let access = r#"{"format":"hemocortex-access","version":1,"tables":[{"name":"readings","kind":"number","policy":"public","columns":[{"name":"staff","kind":"text","exposed":false}]}]}"#
+                std.sys.write_text("$root/app/schema.json", schema)?
+                std.sys.write_text("$root/app/access.json", access.replace("staff", "wrong"))?
+                for arg in ["--schema", "schema.json", "--access", "access.json"] { cmd.args.push(arg.clone()) }
+                let bad = std.sys.Process.run_status(cmd)?
+                assert bad.status == .Code(1) && !bad.stderr.contains("ready") && !bad.stderr.contains("Studio key")
+                assert !bad.stdout.contains("staff") && !bad.stderr.contains("staff")
+                assert std.sys.Fs.list("$root/private")?.is_empty()
+                std.sys.write_text("$root/app/access.json", access)?
+            } else { cmd.args.push("--approve-test-users") }
+            let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Capture,
+                own_group: true, reset_sigpipe: true })?
+            defer child.abort()
+            let origin = sandbox_ready(mut child, !custom)?
+            assert std.sys.Fs.list("$root/private")?.len() == 1
+            let common = ["--origin", origin.clone(), "--project", "2", "--client", "1", "--app-origin", "http://localhost:3000"]
+            let args: Vec<str> = ["db", "connect", "--types", "typescript", "--json"]
+            for arg in common { args.push(arg.clone()) }
+            let reply = machine_call(cli, root, args, 0)?
+            let .Str(types) = reply.data.get("summary")? else { fail std.NotFound {} }
+            if custom {
+                assert types.contains("readings") && !types.contains("staff") && !types.contains("notes")
+            } else {
+                assert types.contains("notes") && types.contains("done") && types.contains("posts")
+            }
+            let table = if custom { "readings" } else { "posts" }
+            let query: Vec<str> = ["db", "query", "--table", table, "--json"]
+            for arg in common { query.push(arg.clone()) }
+            assert machine_call(cli, root, query, 0)?.data.get("query")?.len() == 0
+            stop(mut child)?
+            let result = std.bytes.Bytes.new()
+            assert child.read_stdout_within(mut result, 1_000_000_000)? > 0
+            let report = std.json.decode_bytes<CliResponse>(result.view_of())?
+            assert report.ok && report.command == "db studio"
+            assert std.sys.Fs.list("$root/private")?.is_empty()
+            assert !std.sys.Fs.exists("$root/tmp")? && !std.sys.Fs.exists("$root/app/tmp")?
+        }
+    }
+}

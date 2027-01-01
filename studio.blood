@@ -8,28 +8,61 @@ priv struct StudioOptions {
     no_open: bool = false
     backend: bool = false
     mcp: bool = false
+    sandbox: bool = false
+    app_origin: Option<str>
+    schema: Option<str>
+    access: Option<str>
+    approve_test_users: bool = false
 }
 
 priv fn studio_command() -> Command {
     Command { handler: .Studio, info: CommandInfo {
-        path: "db studio", usage: "vamp db studio [--backend | --mcp] [--database PATH|URL] [--port N] [--no-open]",
-        description: "Open Hemocortex Studio for the example's development database or storage/databases/development.hcx. Use --backend for a separate database and data API in tmp/backend.hcx.",
-        arguments: ["[--backend | --mcp]", "[--database FILE.hcx|hc://127.0.0.1:PORT]", "[--port N]", "[--no-open]"],
+        path: "db studio",
+        usage: "vamp db studio [[--backend | --mcp] [--database PATH|URL] | --sandbox --app-origin URL [--schema PATH --access PATH] [--approve-test-users]] [--port N] [--no-open]",
+        description: "Open Hemocortex Studio for the development database. Use --backend for the data API in tmp/backend.hcx or --sandbox with a loopback app origin for a disposable backend.",
+        arguments: ["[--backend | --mcp]", "[--database FILE.hcx|hc://127.0.0.1:PORT]", "[--sandbox --app-origin URL]",
+                    "[--schema PATH --access PATH]", "[--approve-test-users]", "[--port N]", "[--no-open]"],
         examples: ["vamp db studio", "vamp db studio --backend", "vamp db studio --database tmp/trial.hcx",
+                   "vamp db studio --sandbox --app-origin http://localhost:3000",
+                   "vamp db studio --sandbox --app-origin http://localhost:3000 --approve-test-users --json",
+                   "vamp db studio --sandbox --app-origin http://localhost:3000 --schema hemocortex.json --access hemocortex-access.json --no-open",
                    "vamp db studio --database hc://127.0.0.1:4949 --port 54321 --no-open",
                    "vamp db studio --mcp --database hc://127.0.0.1:4949"],
         mutating: true,
     } }
 }
 
+priv fn studio_usage(message: str) -> Action {
+    .Print(usage_error("db studio", code: "VAMP_INVALID_ARGUMENT", message: message.clone(), next: "vamp help db studio"))
+}
+
+priv fn studio_app_origin(value: str) -> bool {
+    if !connect_origin(value) { return false }
+    let url = std.url.parse(value) ?? return false
+    url.host == "localhost" || url.host == "127.0.0.1"
+}
+
 priv fn parse_studio(move options: StudioOptions) -> Action {
+    if options.sandbox {
+        if options.mcp || options.database is .Some {
+            return studio_usage("A sandbox starts a fresh backend. Omit --mcp and --database.")
+        }
+        if !studio_app_origin(options.app_origin ?? "") {
+            return studio_usage("Pass --app-origin with an exact loopback origin such as http://localhost:3000.")
+        }
+        if (options.schema is .Some) != (options.access is .Some) ||
+            options.schema == .Some("") || options.access == .Some("") {
+            return studio_usage("Pass --schema PATH and --access PATH together or omit both for sample tables.")
+        }
+        options.backend = true
+    } else if options.app_origin is .Some || options.schema is .Some || options.access is .Some || options.approve_test_users {
+        return studio_usage("--app-origin, --schema, --access and --approve-test-users require --sandbox.")
+    }
     if options.mcp && options.backend {
-        return .Print(usage_error("db studio", code: "VAMP_INVALID_ARGUMENT",
-            message: "Choose either --backend for the data API or --mcp for database tools.", next: "vamp help db studio"))
+        return studio_usage("Choose either --backend for the data API or --mcp for database tools.")
     }
     if options.mcp && (options.port != 0 || options.no_open) {
-        return .Print(usage_error("db studio", code: "VAMP_INVALID_ARGUMENT",
-            message: "MCP uses standard input and output. Omit browser options.", next: "vamp help db studio"))
+        return studio_usage("MCP uses standard input and output. Omit browser options.")
     }
     if options.database is .Some(value) && (vamp_web.local_database(value) ?? .Sqlite) == .Sqlite {
         return .Print(usage_error("db studio", code: "VAMP_DATABASE_PATH",
@@ -84,19 +117,36 @@ priv fn studio_target(root: str, selected: Option<str>, backend: bool = false) -
     address
 }
 
-priv fn studio_process(cwd: str, options: StudioOptions, program: str) -> std.sys.Command
+priv fn studio_process(cwd: str, options: StudioOptions, program: str, json: bool = false) -> std.sys.Command
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Diagnostic } {
     let root = find_root(cwd, "package.blood")? ?? cwd
     let project = std.path.file_name(root) ?? "Local"
-    let target = studio_target(root, options.database, options.backend)?
-    if options.mcp {
-        let server = tool_command(root, program, ["--mcp", "--database", target])
-        server.timeout_ns = 0
-        return server
+    // Studio owns the disposable store. Never prepare a project database for it.
+    let args: Vec<str> = []
+    if options.sandbox {
+        args = ["--backend", "--sandbox", "--app-origin", (options.app_origin ?? "").clone(),
+                "--project", project, "--port", "${options.port}"]
+        if options.schema is .Some(schema) && options.access is .Some(access) {
+            args.push("--schema")
+            args.push(std.path.normalize(std.path.join(cwd, schema)))
+            args.push("--access")
+            args.push(std.path.normalize(std.path.join(cwd, access)))
+        }
+        if options.approve_test_users { args.push("--approve-test-users") }
+    } else {
+        let target = studio_target(root, options.database, options.backend)?
+        if options.mcp {
+            let server = tool_command(root, program, ["--mcp", "--database", target])
+            server.timeout_ns = 0
+            return server
+        }
+        args = ["--database", target, "--project", project, "--port", "${options.port}"]
+        if options.backend { args.push("--backend") }
     }
-    let args: Vec<str> = ["--database", target, "--project", project, "--port", "${options.port}"]
-    if options.backend { args.push("--backend") }
-    if options.no_open { args.push("--no-open") }
+    // Headless sandbox automation receives only public registration details.
+    let ready = json && options.sandbox
+    if ready { args.push("--sandbox-ready") }
+    if ready || options.no_open { args.push("--no-open") }
     let cmd = tool_command(root, program, move args)
     cmd.timeout_ns = 0
     // Desktop launchers need the user's session, but not application credentials.
@@ -109,11 +159,13 @@ priv fn studio_process(cwd: str, options: StudioOptions, program: str) -> std.sy
     cmd
 }
 
-priv fn studio_exit(status: std.sys.Exit, mcp: bool) -> Reply {
+priv fn studio_exit(status: std.sys.Exit, mcp: bool, sandbox: bool = false) -> Reply {
     if mcp && status == .Code(0) { return success("db studio", Data {}) }
     if status == .Code(0) { return success("db studio", Data { summary: "Hemocortex Studio stopped." }) }
+    let hint = if sandbox { "Check the Studio error above and use a matching development build of hc_studio." }
+        else { "If a server already owns the file, pass its hc://127.0.0.1:PORT address to --database." }
     let error = failure("db studio", Diagnostic { code: "VAMP_STUDIO_EXIT", message: "Hemocortex Studio exited with an error.",
-        hint: .Some("If a server already owns the file, pass its hc://127.0.0.1:PORT address to --database.") })
+        hint: .Some(hint) })
     if status is .Code(code) { error.body.data.child_status = .Some(code) }
     error
 }
@@ -131,7 +183,7 @@ priv fn run_studio(options: StudioOptions, json: bool) -> Reply
                 config.database = .Some(db_address(service.port))
             }
         }
-        let cmd = studio_process(cwd, config, studio_program()?)?
+        let cmd = studio_process(cwd, config, studio_program()?, json)?
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer signals.close()?
         let child = std.sys.spawn_io(cmd, stdin: if options.mcp { .Inherit } else { .Null },
@@ -140,9 +192,9 @@ priv fn run_studio(options: StudioOptions, json: bool) -> Reply
         defer child.abort()
         loop {
             if json { forward_child_stdout(mut child, 1_000_000)? }
-            if child.try_wait()? is .Some(status) { return studio_exit(status, options.mcp) }
+            if child.try_wait()? is .Some(status) { return studio_exit(status, options.mcp, options.sandbox) }
             if std.sys.Signals.wait(signals, .Some(100_000_000))? is .Some(signal) {
-                return studio_exit(drain(mut child, signal, 5_000)?, options.mcp)
+                return studio_exit(drain(mut child, signal, 5_000)?, options.mcp, options.sandbox)
             }
         }
     } catch {

@@ -5,15 +5,17 @@ priv struct SchemaDiffOptions {
     source: str
     target: str
     check: bool = false
+    access: bool = false
 }
 
 priv fn schema_diff_command() -> Command {
     Command { handler: .SchemaDiff, info: CommandInfo {
         path: "db schema diff",
-        usage: "vamp db schema diff --source PATH --target PATH [--check]",
-        description: "Compare two local backend exports before deployment. Includes hidden names unless --check is set.",
-        arguments: ["--source PATH", "--target PATH", "[--check]"],
-        examples: ["vamp db schema diff --source hemocortex.json --target cloud.json"],
+        usage: "vamp db schema diff --source PATH --target PATH [--access] [--check]",
+        description: "Compare ordered definitions or use --access for policies, fields and types by name. Includes hidden names unless --check is set.",
+        arguments: ["--source PATH", "--target PATH", "[--access]", "[--check]"],
+        examples: ["vamp db schema diff --source hemocortex.json --target cloud.json",
+                   "vamp db schema diff --access --source hemocortex-access.json --target cloud-access.json --check --json"],
     } }
 }
 
@@ -55,7 +57,37 @@ priv fn diff_result(report: hc_schema.Comparison, check: bool) -> Reply {
     success(command, Data { summary: text, schema_diff: .Some(report.clone()) })
 }
 
+priv fn diff_access_document(path: str) -> Option<hc_schema.AccessDocument> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, hc_schema.MAX_ACCESS_BYTES) ?? return .None
+    hc_schema.parse_access(bytes.to_str() ?? return .None)
+}
+
+priv fn access_diff_result(report: hc_schema.AccessComparison, check: bool) -> Reply {
+    let command = "db schema diff"
+    let equal = report == hc_schema.AccessComparison {}
+    let text = "Table policies, field visibility and types match."
+    if check {
+        if equal { return success(command, Data { summary: text }) }
+        return failure(command, Diagnostic { code: "VAMP_ACCESS_DRIFT",
+            message: "The access exports differ. Run without --check privately to inspect the changes." })
+    }
+    if !equal {
+        text = "Access exports differ."
+        for item in report.source_only { text.push("\n  Source only · ${diff_name(item)}") }
+        for item in report.target_only { text.push("\n  Target only · ${diff_name(item)}") }
+        for item in report.types { text.push("\n  Type of ${diff_name(item)} (source ${item.source}, target ${item.target})") }
+        for item in report.policies { text.push("\n  Policy for ${item.table} (source ${item.source}, target ${item.target})") }
+        for item in report.exposures { text.push("\n  Visibility of ${item.table}.${item.column} (source ${item.source}, target ${item.target})") }
+    }
+    success(command, Data { summary: text, access_diff: .Some(report.clone()) })
+}
+
 priv fn run_schema_diff(options: SchemaDiffOptions) -> Reply needs { std.sys.Fs } {
+    if options.access {
+        let source = diff_access_document(options.source) ?? return failure("db schema diff", backend_access_issue())
+        let target = diff_access_document(options.target) ?? return failure("db schema diff", backend_access_issue())
+        return access_diff_result(hc_schema.compare_access(source, target), options.check)
+    }
     let source = diff_document(options.source) ?? return failure("db schema diff", backend_schema_issue())
     let target = diff_document(options.target) ?? return failure("db schema diff", backend_schema_issue())
     diff_result(hc_schema.compare(source, target), options.check)

@@ -34,6 +34,97 @@ test "backend Studio is explicit in help and rejects incompatible modes before l
     assert invalid.json && exit_code(invalid.status) == 2 && invalid.body.errors[0].code == "VAMP_DATABASE_PATH"
 }
 
+test "sandbox Studio boots a disposable backend without preparing a database target" {
+    let help = immediate(["help", "db", "studio", "--json"]).body.data.commands[0]
+    assert help.usage.contains("--sandbox --app-origin URL") && help.usage.contains("--schema PATH --access PATH")
+    assert help.examples.contains("vamp db studio --sandbox --app-origin http://localhost:3000")
+    let docs = render(immediate(["docs", "db", "studio"]))
+    assert docs.contains("--approve-test-users") && docs.contains(".test") && docs.contains("Recovery")
+    let stopped = studio_exit(.Code(1), false, true)
+    assert stopped.body.data.child_status == .Some(1)
+    assert render(stopped).contains("hc_studio") && !render(stopped).contains("--database")
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/app demo")?
+        for origin in ["http://localhost:3000", "https://127.0.0.1:8443", "http://127.0.0.1", "https://localhost"] {
+            let plan = dispatch(["db", "studio", "--sandbox", "--app-origin", origin.clone()])
+            let .Studio(options) = plan.action else { fail std.NotFound {} }
+            assert !plan.json && options.backend && options.database is .None
+            let cmd = studio_process("/app demo", options, "/tools/hc_studio")?
+            assert cmd.cwd == "/app demo" && cmd.timeout_ns == 0
+            assert cmd.args == ["--backend", "--sandbox", "--app-origin", origin.clone(), "--project", "app demo", "--port", "0"]
+        }
+        assert std.sys.Fs.list("/app demo")?.is_empty()
+    }
+}
+
+test "only JSON sandbox sessions request a public ready event and suppress the browser exactly once" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/app")?
+        let words: Vec<str> = ["db", "studio", "--sandbox", "--app-origin", "http://localhost:3000", "--json"]
+        for explicit in [false, true] {
+            if explicit { words.push("--no-open") }
+            let plan = dispatch(words)
+            let .Studio(options) = plan.action else { fail std.NotFound {} }
+            let cmd = studio_process("/app", options, "/tools/hc_studio", plan.json)?
+            assert cmd.args == ["--backend", "--sandbox", "--app-origin", "http://localhost:3000", "--project", "app",
+                                "--port", "0", "--sandbox-ready", "--no-open"]
+        }
+        assert std.sys.Fs.list("/app")?.is_empty()
+        let normal = dispatch(["db", "studio", "--backend", "--json"])
+        let .Studio(backend) = normal.action else { fail std.NotFound {} }
+        let cmd = studio_process("/app", backend, "/tools/hc_studio", normal.json)?
+        assert !cmd.args.contains("--sandbox-ready") && !cmd.args.contains("--no-open")
+    }
+    let docs = render(immediate(["docs", "db", "studio"]))
+    assert docs.contains("stderr") && docs.contains("stdout")
+}
+
+test "sandbox Studio resolves paired exports from the caller even inside a project" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        component_root()?
+        std.sys.Fs.create_dir("/project/exports")?
+        std.sys.write_text("/project/exports/full schema.json", "{}")?
+        std.sys.write_text("/access file.json", "{}")?
+        let plan = dispatch(["db", "studio", "--backend", "--sandbox", "--app-origin", "http://localhost:3000",
+                             "--schema", "../exports/full schema.json", "--access", "/access file.json",
+                             "--approve-test-users", "--no-open", "--port", "4617"])
+        let .Studio(options) = plan.action else { fail std.NotFound {} }
+        let cmd = studio_process("/project/config", options, "/tools/hc_studio")?
+        assert cmd.cwd == "/project" && cmd.timeout_ns == 0
+        assert cmd.args == ["--backend", "--sandbox", "--app-origin", "http://localhost:3000", "--project", "project",
+                            "--port", "4617", "--schema", "/project/exports/full schema.json", "--access", "/access file.json",
+                            "--approve-test-users", "--no-open"]
+        assert !std.sys.Fs.exists("/project/tmp")? && !std.sys.Fs.exists("/project/storage")?
+    }
+}
+
+test "sandbox Studio requires an exact loopback origin and keeps test approvals out of ordinary sessions" {
+    let origin = "http://localhost:3000"
+    let invalid: Vec<Vec<str>> = [
+        ["db", "studio", "--sandbox"],
+        ["db", "studio", "--sandbox", "--app-origin", origin.clone(), "--mcp"],
+        ["db", "studio", "--sandbox", "--app-origin", origin.clone(), "--database", "tmp/test.hcx"],
+        ["db", "studio", "--sandbox", "--app-origin", origin.clone(), "--schema", "schema.json"],
+        ["db", "studio", "--sandbox", "--app-origin", origin.clone(), "--access", "access.json"],
+        ["db", "studio", "--sandbox", "--app-origin", origin.clone(), "--access", "access.json", "--schema", ""],
+        ["db", "studio", "--app-origin", origin],
+        ["db", "studio", "--backend", "--schema", "schema.json", "--access", "access.json"],
+        ["db", "studio", "--backend", "--approve-test-users"],
+    ]
+    for words in invalid {
+        let reply = immediate(words.clone())
+        assert exit_code(reply.status) == 2 && reply.body.errors[0].code == "VAMP_INVALID_ARGUMENT"
+    }
+    for value in ["https://example.test", "http://localhost.example.test", "http://0.0.0.0:3000", "http://localhost:80",
+                  "https://127.0.0.1:443", "http://localhost:0003", "http://localhost:0", "http://localhost:65536",
+                  "http://localhost:3000/", "http://localhost:3000/path", "http://private@localhost:3000",
+                  "http://localhost:3000?private", "http://localhost:3000#private"] {
+        let reply = immediate(["db", "studio", "--sandbox", "--app-origin", value.clone(), "--json"])
+        assert reply.json && exit_code(reply.status) == 2 && reply.body.errors[0].code == "VAMP_INVALID_ARGUMENT"
+        assert !render(reply).contains("private")
+    }
+}
+
 test "backend Studio uses a separate project file and forwards only explicit target overrides" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         component_root()?

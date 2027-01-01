@@ -8,12 +8,16 @@ priv struct AddOptions {
     setup: bool = false
     no_setup: bool = false
     offline: bool = false
+    from: Option<str> = .None
+    tag: Option<str> = .None
+    apply: Option<str> = .None
 }
 
 priv fn add_command() -> Command {
     Command { handler: .Add, info: CommandInfo {
-        path: "add", usage: "vamp add NAME [--dry-run] [--offline] [--setup|--no-setup]", arguments: ["NAME", "[--dry-run]", "[--offline]", "[--setup|--no-setup]"],
-        description: "Install a reviewed extension and starter. Preview offline or choose whether to run local setup after installation.",
+        path: "add", usage: "vamp add NAME [--dry-run] [--offline] [--setup|--no-setup|--from GIT --tag TAG [--apply DIGEST]]",
+        arguments: ["NAME", "[--dry-run]", "[--offline]", "[--setup|--no-setup]", "[--from GIT --tag TAG [--apply DIGEST]]"],
+        description: "Install a reviewed extension or preview an explicit community tag. Setup is available only for reviewed extensions.",
         mutating: true, requires_app: true, examples: ["vamp add stripe --dry-run --json", "vamp add image --setup", "vamp add image --no-setup"],
     } }
 }
@@ -24,6 +28,14 @@ priv fn parse_add(options: AddOptions) -> Action {
             message: "Choose either --setup or --no-setup.", next: "vamp help add"))
     }
     let name = options.name.strip_prefix("vamp_") ?? options.name.clone()
+    if options.from is .Some || options.tag is .Some || options.apply is .Some {
+        if options.setup || options.no_setup ||
+            !valid_community_options(name, options.from, options.tag, options.apply, options.dry_run, options.offline, false) {
+            return .Print(community_usage("add"))
+        }
+        return .Add(.{ name, dry_run: options.dry_run, offline: options.offline,
+            from: options.from.clone(), tag: options.tag.clone(), apply: options.apply.clone() })
+    }
     if find_extension(name) is .None {
         return .Print(usage_error("add", code: "VAMP_UNKNOWN_EXTENSION",
             message: "Choose a reviewed extension by its short name.", next: "vamp docs extensions"))
@@ -250,6 +262,9 @@ priv fn stage_add(app: Project, item: Extension, mut work: Prepared, offline: bo
 }
 
 priv fn add_to(app: Project, options: AddOptions, json: bool = false) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ToolRunner } {
+    if options.from is .Some {
+        return community_install("add", app, options.name, options.from, options.tag, options.apply)
+    }
     let item = find_extension(options.name) ?? return usage_error("add", code: "VAMP_UNKNOWN_EXTENSION",
         message: "Unknown extension.", next: "vamp docs extensions")
     try {

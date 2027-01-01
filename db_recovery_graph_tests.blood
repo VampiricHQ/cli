@@ -1,29 +1,32 @@
 namespace vamp
 
-test "graph incoming looks up one row with two private input files and an independent operator capability" {
-    let args: Vec<str> = ["recovery", "graph-incoming", "before", "current", "private access.json", "fixture-private search.json"]
-    let words: Vec<str> = ["db", "--json"]
-    for arg in args { words.push(arg.clone()) }
-    let request = dispatch(words)
-    let .DbRecovery(name, actual) = request.action else { fail std.NotFound {} }
-    assert request.json && name == "db recovery graph-incoming" && actual == args
-    let (probe, capability) = recovery_probe(args)
-    assert probe == "--incoming-version" && capability == "recovery_incoming=1"
-    assert maintenance_invocation("/operator", ["recovery", probe]).env == .Some([])
-    assert maintenance_invocation("/operator", actual).env == .Some([]) && recovery_limit(args) == 16_384
-    let help = immediate(["help", "db", "recovery", "graph-incoming"])
-    let info = help.body.data.commands[0]
-    assert help.body.ok && !info.requires_app && !info.mutating && info.description.contains(capability)
-    assert info.usage == "vamp db recovery graph-incoming EARLIER CURRENT ACCESS_FILE SEARCH_FILE"
-    let invalid: Vec<Vec<str>> = [
-        ["a", "b", "access"], ["a", "b", "studio", "fixture-private"], ["a", "b", "", "fixture-private"],
-        ["a", "b", "access", "-fixture-private"], ["a", "b", "access", "fixture-private", "approval"]
-    ]
-    for tail in invalid {
-        let bad: Vec<str> = ["db", "recovery", "graph-incoming"]
-        for word in tail { bad.push(word.clone()) }
-        let denied = immediate(bad)
-        assert denied.status is .Usage && !render(denied).contains("fixture-private")
+test "graph incoming and outgoing use two private inputs and independent operator capabilities" {
+    for direction in ["incoming", "outgoing"] {
+        let verb = "graph-$direction"
+        let args: Vec<str> = ["recovery", verb.clone(), "before", "current", "private access.json", "fixture-private search.json"]
+        let words: Vec<str> = ["db", "--json"]
+        for arg in args { words.push(arg.clone()) }
+        let request = dispatch(words)
+        let .DbRecovery(name, actual) = request.action else { fail std.NotFound {} }
+        assert request.json && name == "db recovery $verb" && actual == args
+        let (probe, capability) = recovery_probe(args)
+        assert probe == "--$direction-version" && capability == "recovery_$direction=1"
+        assert maintenance_invocation("/operator", ["recovery", probe]).env == .Some([])
+        assert maintenance_invocation("/operator", actual).env == .Some([]) && recovery_limit(args) == 16_384
+        let help = immediate(["help", "db", "recovery", verb.clone()])
+        let info = help.body.data.commands[0]
+        assert help.body.ok && !info.requires_app && !info.mutating && info.description.contains(capability)
+        assert info.usage == "vamp db recovery $verb EARLIER CURRENT ACCESS_FILE SEARCH_FILE"
+        let invalid: Vec<Vec<str>> = [
+            ["a", "b", "access"], ["a", "b", "studio", "fixture-private"], ["a", "b", "", "fixture-private"],
+            ["a", "b", "access", "-fixture-private"], ["a", "b", "access", "fixture-private", "approval"]
+        ]
+        for tail in invalid {
+            let bad: Vec<str> = ["db", "recovery", verb.clone()]
+            for word in tail { bad.push(word.clone()) }
+            let denied = immediate(bad)
+            assert denied.status is .Usage && !render(denied).contains("fixture-private")
+        }
     }
 }
 
@@ -66,6 +69,61 @@ test "graph incoming rejects ambiguous order, invalid slots, private fields and 
         raw.replace("\"links\":[1,16],", ""), raw.replace("\"matches\":", "\"owner\":12,\"matches\":"),
         raw.replace("\"links\":", "\"table\":\"fixture-private\",\"links\":"),
         raw.replace("\"version\":1", "\"version\":1,\"version\":1"), " $raw", "$raw\n$raw", std.text.repeat("x", 16_384)] {
+        let reply = recovery_output(name, args, recovery_stdout(bad))
+        assert !reply.body.ok && !render(reply).contains("fixture-private") && !render(reply).contains("approval")
+    }
+    let partial = recovery_stdout(raw)
+    partial.truncated = true
+    assert !recovery_output(name, args, partial).body.ok
+    for code in [1u8, 2] {
+        let failed = recovery_stdout("fixture-private")
+        failed.status = .Code(code)
+        let reply = recovery_output(name, args, failed)
+        assert exit_code(reply.status) == code && !render(reply).contains("fixture-private") && !render(reply).contains("approval")
+    }
+}
+
+test "graph outgoing keeps declaration order, exact IDs and repeated parent rows at the sixteen link limit" {
+    let name = "db recovery graph-outgoing"
+    let args: Vec<str> = ["recovery", "graph-outgoing", "a", "b", "access", "fixture-private"]
+    let report = RecoveryOutgoing { version: 1, project: 8, row: 41, revision: 4, current_revision: 1,
+        parent_tables: 15, links: [] }
+    for i in 0u64..15 {
+        report.links.push(RecoveryOutgoingLink { parent: 15 - i, row: 9_007_199_254_740_993,
+            revision: 16, current_revision: i.to_i64() })
+    }
+    let repeated = report.links[0]
+    report.links.push(repeated)
+    let raw = std.json.encode(report)
+    let reply = recovery_output(name, args, recovery_stdout(raw))
+    assert reply.body.ok && render(reply) == "$raw\n" && raw.contains("9007199254740993")
+    reply.json = true
+    assert render(reply).contains("\"recovery\":$raw") && !render(reply).contains("fixture-private")
+    assert !recovery_incoming_result(raw)
+    report.links.push(repeated)
+    assert !recovery_outgoing_result(std.json.encode(report))
+}
+
+test "graph outgoing rejects incomplete grant coverage, contradictory links and private or partial reports" {
+    let name = "db recovery graph-outgoing"
+    let args: Vec<str> = ["recovery", "graph-outgoing", "a", "b", "access", "fixture-private"]
+    let raw = r#"{"version":1,"project":8,"row":41,"revision":4,"current_revision":0,"parent_tables":2,"links":[{"parent":2,"row":5,"revision":2,"current_revision":6},{"parent":1,"row":7,"revision":3,"current_revision":0},{"parent":2,"row":8,"revision":1,"current_revision":5}]}"#
+    assert recovery_outgoing_result(raw)
+    for bad in [raw.replace("\"version\":1", "\"version\":2"), raw.replace("\"project\":8", "\"project\":0"),
+        raw.replace("\"row\":41", "\"row\":0"), raw.replace("\"revision\":4", "\"revision\":0"),
+        raw.replace("\"current_revision\":0", "\"current_revision\":-1"), raw.replace("\"parent_tables\":2", "\"parent_tables\":0"),
+        raw.replace("\"parent_tables\":2", "\"parent_tables\":16"), raw.replace("\"parent_tables\":2", "\"parent_tables\":3"),
+        raw.replace("\"parent\":2", "\"parent\":3"), raw.replace("\"parent\":1", "\"parent\":0"),
+        raw.replace("\"row\":5", "\"row\":0"), raw.replace("\"revision\":2", "\"revision\":0"),
+        raw.replace("\"current_revision\":6", "\"current_revision\":-1"), raw.replace(",\"current_revision\":5", ""),
+        raw.replace("\"row\":8,\"revision\":1", "\"row\":5,\"revision\":2"),
+        raw.replace("\"row\":8", "\"row\":5").replace("\"current_revision\":5", "\"current_revision\":6"),
+        raw.replace("\"links\":", "\"approval\":\"fixture-private\",\"links\":"),
+        raw.replace("\"parent\":1", "\"table\":\"fixture-private\",\"parent\":1"),
+        raw.replace("\"version\":1", "\"version\":1,\"version\":1"),
+        raw.replace("\"version\":1,\"project\":8", "\"project\":8,\"version\":1"),
+        r#"{"version":1,"project":8,"row":41,"revision":4,"current_revision":0,"parent_tables":1,"links":[]}"#,
+        " $raw", "$raw\n$raw", std.text.repeat("x", 16_384)] {
         let reply = recovery_output(name, args, recovery_stdout(bad))
         assert !reply.body.ok && !render(reply).contains("fixture-private") && !render(reply).contains("approval")
     }

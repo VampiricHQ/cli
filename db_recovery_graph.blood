@@ -49,6 +49,49 @@ priv fn recovery_incoming_result(raw: str) -> bool {
     true
 }
 
+@derive(std.Json, Eq, Copy)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryOutgoingLink {
+    parent: u64
+    row: i64
+    revision: i64
+    current_revision: i64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RecoveryOutgoing {
+    version: i64
+    project: i64
+    row: i64
+    revision: i64
+    current_revision: i64
+    parent_tables: u64
+    links: Vec<RecoveryOutgoingLink>
+}
+
+// Array position identifies the foreign key. Two keys can point to the
+// same parent row, which must have one revision in each backup.
+priv fn recovery_outgoing_result(raw: str) -> bool {
+    if raw.len() >= GRAPH_REPORT_BYTES { return false }
+    let r = std.json.decode<RecoveryOutgoing>(raw) ?? return false
+    if r.version != 1 || r.project < 1 || r.row < 1 || r.revision < 1 || r.current_revision < 0 ||
+        r.parent_tables < 1 || r.parent_tables > 15 || r.links.len() < r.parent_tables ||
+        r.links.len() > 16 || std.json.encode(r) != raw { return false }
+    let seen = Vec.filled<bool>(r.parent_tables, false)
+    for i in 0u64..r.links.len() {
+        let link = r.links[i]
+        if link.parent < 1 || link.parent > r.parent_tables || link.row < 1 ||
+            link.revision < 1 || link.current_revision < 0 { return false }
+        seen[link.parent - 1] = true
+        for j in 0u64..i {
+            let prior = r.links[j]
+            if prior.parent == link.parent && prior.row == link.row && prior != link { return false }
+        }
+    }
+    !seen.contains(false)
+}
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct RecoveryGraphRow {
@@ -232,6 +275,7 @@ priv fn recovery_graph_totals(r: RecoveryGraphReceipt) -> bool {
 priv fn recovery_graph_result(args: [str], value: std.json.Value) -> bool {
     let raw = std.json.encode(value)
     if args[1] == "graph-incoming" { return args.len() == 6 && args[4] != "studio" && recovery_incoming_result(raw) }
+    if args[1] == "graph-outgoing" { return args.len() == 6 && args[4] != "studio" && recovery_outgoing_result(raw) }
     if args[1] == "graph-preview" { return args.len() == 3 && recovery_graph_preview(raw) }
     let apply = args[1] == "graph-apply"
     if raw.len() >= GRAPH_REPORT_BYTES || (!apply && args[1] != "graph-plan") ||

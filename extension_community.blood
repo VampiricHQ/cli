@@ -1,0 +1,162 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct CommunityReceipt {
+    schema: u64
+    name: str
+    version: str
+    commit: str
+    source_sha256: str
+    starter: str
+    files: Vec<OutputDigest>
+}
+
+priv fn community_vendor(name: str) -> str { "vendor/vamp_$name" }
+
+priv fn community_starter(app: str, name: str) -> Proposal {
+    .{ path: "app/services/vamp_$name.blood",
+        content: "namespace $app\n\npub fn extension_${name}_label() -> str { vamp_$name.label() }\n" }
+}
+
+priv fn community_record(path: str, text: str, name: str) -> CommunityReceipt fails { Diagnostic } {
+    let invalid = plan_problem(path, "Restore the extension receipt before editing its installation")
+    let record = std.json.decode<CommunityReceipt>(text) ?? fail invalid
+    let files = community_paths()
+    if record.schema != 1 || record.name != name || !vamp_distribution.valid_version(record.version) ||
+        !package_oid(record.commit) || !schema_hex(record.source_sha256) || !schema_hex(record.starter) ||
+        record.files.len() != files.len() { fail invalid }
+    for index in 0..files.len() {
+        let file = record.files[index]
+        if file.path != files[index] || file.key is .Some || !schema_hex(file.digest) { fail invalid }
+    }
+    record
+}
+
+// Community packages are explicit local members. The pinned sources and
+// receipt travel with the app. No local source path enters package.lock.
+priv fn community_membership(before: str, name: str, workspace: bool, installed: bool, removing: bool)
+    -> str fails { Diagnostic } {
+    let marker = if workspace { "    members: [\".\", " } else { "    deps: [\n" }
+    let path = if workspace { "workspace.blood" } else { "package.blood" }
+    let label = if workspace { std.json.encode(community_vendor(name)) } else { "\"vamp_$name\"" }
+    let clause = if workspace { "$label, " } else { "        Dep { name: $label, caps: [] },\n" }
+    let issue = plan_problem(path, "Review the existing vamp_$name reference. Keep one generated declaration with no grants.")
+    if before.count(marker) != 1 { fail issue }
+    if installed {
+        if before.count(label) != 1 || before.count(clause) != 1 { fail issue }
+        if removing { return before.replace(clause, "") }
+        return before.clone()
+    }
+    if before.contains(label) { fail issue }
+    before.replace(marker, "$marker$clause")
+}
+
+priv fn community_change(app: Project, name: str, source: Option<CommunitySource>, upgrading: bool, local: bool = false)
+    -> Prepared needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !community_name(name) || app.member != "." || app.pin != VAMP_BLOOD || app.plain {
+        fail plan_problem("workspace.blood", "Use a compatible generated Web application and a community extension name")
+    }
+    let vendor = community_vendor(name)
+    let receipt = ".vamp/extensions/community-$name.json"
+    let starter = community_starter(app.name, name)
+    let retained = ".vamp/retained/$name/${starter.path}"
+    let removing = source is .None
+    let paths: Vec<str> = ["workspace.blood", "package.blood", "package.lock", receipt.clone(), starter.path.clone()]
+    let files = community_paths()
+    for file in files { paths.push("$vendor/$file") }
+    if removing { paths.push(retained.clone()) }
+    let state = snapshot(app.root, paths)?
+    if inspect_path(app.root, vendor, true)? {
+        for leaf in std.sys.Fs.list("${app.root}/$vendor")? {
+            if leaf.kind != .File || !files.contains(leaf.name) { fail plan_problem(vendor, "Review extra files in the vendored package") }
+        }
+    }
+    let previous: Option<CommunityReceipt> = .None
+    if original(state, receipt)? is .Some(raw) { previous = .Some(community_record(receipt, raw, name)?) }
+    let installed = previous is .Some
+    if !installed && (upgrading || removing) { fail plan_problem(receipt, "Install this community extension first with vamp add") }
+    if source is .Some(release) {
+        let next = release.details
+        if next.name != name || (!local && (!schema_hex(next.source_sha256) || !package_oid(next.commit))) {
+            fail plan_problem(EXTENSION_DESCRIPTOR, "The selected tag does not describe the requested extension")
+        }
+        if !local && previous is .Some(record) {
+            if next.source_sha256 != record.source_sha256 || (next.version == record.version && next.commit != record.commit) {
+                fail plan_problem(receipt, "Review the changed repository or moved tag before upgrading")
+            }
+            if next.version != record.version && (!upgrading || !publish_version(next.version, "v${record.version}")) {
+                fail plan_problem(receipt, "Choose a newer tagged release with vamp extension upgrade")
+            }
+        }
+    }
+    let plan = Plan {}
+    for path in ["workspace.blood", "package.blood"] {
+        let before = original(state, path)? ?? fail plan_problem(path, "Restore the generated manifest")
+        let after = community_membership(before, name, path == "workspace.blood", installed, removing)?
+        image_edit(state, path, .Some(after), "update community workspace membership", mut plan)?
+    }
+    let entries = Vec.new<OutputDigest>()
+    for i in 0..files.len() {
+        let path = "$vendor/${files[i]}"
+        if original(state, path)? is .Some(content) {
+            let prior = previous ?? fail plan_problem(path, "Existing file has no installation receipt")
+            if upgrade_digest(content) != prior.files[i].digest {
+                fail plan_problem(path, "Preserve local vendor edits before changing the reviewed source")
+            }
+        }
+        let next: Option<str> = .None
+        if source is .Some(candidate) {
+            let text = upgrade_file(candidate.files, files[i])?
+            entries.push(.{ path: files[i].clone(), key: .None, digest: upgrade_digest(text) })
+            next = .Some(text)
+        }
+        image_edit(state, path, next, "use the verified community source", mut plan)?
+    }
+    let current = original(state, starter.path)?
+    let customized = false
+    if current is .Some(text) {
+        let prior = previous ?? fail plan_problem(starter.path, "Move the existing app file before adding this starter")
+        customized = upgrade_digest(text) != prior.starter
+        if removing && customized {
+            if original(state, retained)? is .Some { fail plan_problem(retained, "Move the previous retained starter first") }
+            image_edit(state, retained, .Some(text.clone()), "retain edited starter outside the build", mut plan)?
+        }
+    }
+    if source is .Some(candidate) {
+        if !customized { image_edit(state, starter.path, .Some(starter.content.clone()), "install the app starter", mut plan)? }
+        if !local {
+            let record = CommunityReceipt { schema: 1, name: name.clone(), version: candidate.details.version.clone(),
+                source_sha256: candidate.details.source_sha256.clone(), commit: candidate.details.commit.clone(),
+                files: entries, starter: upgrade_digest(starter.content) }
+            image_edit(state, receipt, .Some(std.json.encode(record)), "record source, commit and file hashes", mut plan)?
+        }
+    } else {
+        image_edit(state, starter.path, .None, "remove the app starter", mut plan)?
+        image_edit(state, receipt, .None, "retire the community receipt", mut plan)?
+    }
+    Prepared { state, plan, receipt }
+}
+
+priv fn stage_community(app: Project, work: Prepared, stage: str)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if stage.starts_with("${app.root}/") || find_root(stage, "workspace.blood")? is .Some {
+        fail plan_problem("TMPDIR", "Use a fresh temporary directory outside any workspace")
+    }
+    let inputs = Vec.new<ReleaseFile>()
+    upgrade_inputs(app.root, "", mut inputs)?
+    for file in work.state.files {
+        if (file.path == work.receipt || file.path.ends_with("/LICENSE")) && file.content is .Some(content) {
+            let path = "$stage/${file.path}"
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? stage)?
+            exclusive(path, content)?
+        }
+    }
+    copy_upgrade(app, stage, work, inputs)?
+}
+
+priv fn stage_local_extension(app: Project, source: CommunitySource, stage: str)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let work = community_change(app, source.details.name, .Some(source.clone()), false, true)?
+    stage_community(app, work, stage)?
+}

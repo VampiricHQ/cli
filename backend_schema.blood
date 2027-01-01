@@ -12,6 +12,8 @@ priv fn backend_schema_commands() -> Vec<Command> {
     let entries: Vec<Command> = []
     entries.push(schema_push_command())
     entries.push(schema_pull_command())
+    entries.push(access_push_command())
+    entries.push(access_pull_command())
     entries.push(db_connect_command())
     entries.push(db_query_command())
     entries.push(schema_diff_command())

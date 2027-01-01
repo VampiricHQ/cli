@@ -42,15 +42,19 @@ priv struct Data {
     @std.Json(omit_empty) pkg_change: Option<PkgChange> = .None
     @std.Json(omit_empty) rehearsal: Option<PackageRehearsal> = .None
     @std.Json(omit_empty) publication: Option<PackagePublication> = .None
+    @std.Json(omit_empty) extensions: Vec<ExtensionDetails> = []
     @std.Json(omit_empty) standalone: Option<StandaloneReport> = .None
     @std.Json(omit_empty) upgrade: Option<UpgradeReport> = .None
     @std.Json(omit_empty) release_rehearsal: Option<ReleaseRehearsal> = .None
     @std.Json(omit_empty) performance: Option<PerformanceReport> = .None
     @std.Json(omit_empty) cloud: Option<CloudReport> = .None
     @std.Json(omit_empty) schema_push: Option<SchemaPushReport> = .None
+    @std.Json(omit_empty) access_push: Option<AccessPushReport> = .None
     @std.Json(omit_empty) connection: Option<DbConnection> = .None
+    @std.Json(omit_empty) verification: Option<ClientVerification> = .None
     @std.Json(omit_empty) query: Option<std.json.Value> = .None
     @std.Json(omit_empty) schema_diff: Option<hc_schema.Comparison> = .None
+    @std.Json(omit_empty) access_diff: Option<hc_schema.AccessComparison> = .None
     @std.Json(omit_empty) deployment: Option<DeployPlan> = .None
     @std.Json(omit_empty) address: str = ""
     @std.Json(omit_empty) toolchain: Option<BloodSelection> = .None
@@ -188,6 +192,7 @@ priv fn render_terminal(reply: Reply, color: bool) -> str {
     }
     if !body.data.version.is_empty() { text.push("${tint(color, LILAC, "vamp")} ${tint(color, PINK, body.data.version)}\n") }
     if !body.data.summary.is_empty() { text.push("${body.data.summary}\n") }
+    if body.data.access_push is .Some(report) { text.push(render_access_push(report)) }
     if body.data.query is .Some(value) { text.push("${std.json.encode(value)}\n") }
     if body.data.trace is .Some(trace) { text.push(render_request_trace(trace, body.next)) }
     if !body.data.diff.is_empty() { text.push(body.data.diff) }

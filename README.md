@@ -872,6 +872,7 @@ The CLI looks beside its own executable and then on `PATH`. For a
 
 | To work with | Run |
 | --- | --- |
+| A [disposable app backend](#start-a-disposable-backend) with the development CLI and Studio | `vamp db studio --sandbox --app-origin http://localhost:3000` |
 | A local data API on a separate file | `vamp db studio --backend --database tmp/reader.hcx` |
 | An existing Hemocortex file after stopping the embedded app | `vamp db studio --database tmp/trial.hcx` |
 | A compatible running server without reopening its file | `vamp db studio --database hc://127.0.0.1:4949` |
@@ -1515,6 +1516,8 @@ external scheduler call it regularly with the same executable and aliases,
 using absolute paths. The operator can recheck an unchanged export. Inspect
 `last_verified`, `missed`, `overdue` and `copies` before relying on coverage.
 Preserve interrupted work and check `pending`, `last_unclaimed` and `retiring`.
+Use [recorded lag](#check-recorded-lag) to check for publications waiting
+for protection between exports.
 
 ```sh
 vamp db protection cancel protection-state
@@ -1680,7 +1683,8 @@ interrupted plan and resume it with the same generation and approval.
 
 Choose an older `GENERATION` from the list. The newest generation and
 the scheduler's `last_replica` are protected. Substitute the complete
-64-character lowercase hex ID.
+64-character lowercase hex ID. Before retiring a generation you have
+saved independently for recovery, [verify and save its replacement](#verify-the-newest-managed-replica-without-the-primary).
 
 ```sh
 vamp db protection replica-preview protection-state managed "$receipts" GENERATION
@@ -1719,6 +1723,42 @@ After success, confirm `status` is `retired` in the expiry report and
 check the remaining inventory. The retired receipt moves to
 `.retired-GENERATION`. Its original directory no longer provides a
 recovery set. Rehearse recovery from the replacement generation.
+
+#### Verify the newest managed replica without the primary
+
+Use a trusted operator whose `protection --replica-head-version` prints
+`hemocortex 0.0.1 protection_replica_head=1`. This read-only command works
+with a managed replica registered by `replica-init`. Keep the trusted
+receipts directory, the replica destination and the required key files
+available. The primary database, policy state and original store can be
+offline.
+
+Replace `KNOWN_GENERATION` with a 64-character lowercase hex generation ID
+saved independently when replication succeeded. It must still be
+registered. Supply the **receipts root** as the first argument.
+
+```sh
+export HC_BACKUP_DEST_MANAGED=/mnt/standby/managed
+receipts=/mnt/trusted/managed-receipts
+vamp db protection replica-head "$receipts" managed KNOWN_GENERATION --json
+```
+
+Check `status` is `verified` under `data.protection`. The operator checks
+the saved ID and publication order, then verifies the newest registered
+generation. Compare `known_publication` with `publication` and save the
+returned `generation` independently. A saved ID establishes a lower bound.
+An older copy of the entire receipts directory can still omit later
+publications. Keep your independent record current.
+
+Review `timeline.id` and `timeline.through_ns`. The reported `age_ns` is
+the elapsed time between that publication and `sampled_ns`, including
+any idle time. Without the live writer, `recorded_lag` is `unmeasured`.
+Use the returned generation and copy ID to rehearse recovery.
+
+```sh
+vamp db protection drill "$receipts/GENERATION" 3600 600 --json
+vamp db history recover "$receipts/GENERATION" ID latest recovered
+```
 
 #### Require a replica before primary expiry
 
@@ -1774,6 +1814,41 @@ Their expiry lists cover the known publication in that window. A single
 `tick` can catch up by verifying later numbered windows and expire
 additional copies in the same run. Check `status` afterward and verify
 coverage separately with `timeline`.
+
+#### Check recorded lag
+
+Use a trusted operator whose `protection --lag-version` prints
+`hemocortex 0.0.1 protection_lag=1`. Supply the local schedule state and
+a goal of 1 to 31536000 whole seconds. This example allows five minutes.
+
+```sh
+vamp db protection lag protection-state 300 --json
+```
+
+The check reads the recorder history and trusted status without running
+an export or restore. Keep the source available. The target is the latest
+protected primary copy unless the policy requires a replica. For that
+policy, set the configured receipts alias, such as
+`HC_BACKUP_RECEIPTS_RECOVERY`. The operator uses the last recorded replica
+even when the primary is ahead. Vamp forwards only `HC_BACKUP_RECEIPTS_*`
+aliases. No vault or decryption key is required.
+
+**Check `data.protection.alert` even on exit 0.** It is true when the
+schedule is inactive, replication is pending or the goal is missed or
+unmeasured. Inspect `status`, `active`, `replica_pending` and `target`.
+
+- When measured, `observation.lag_ns` is the age of the first recorded
+  publication beyond the protected sequence. It is zero when the two
+  sequences match, even after a long idle period. Compare
+  `pending_sequences` and `first_pending_ns` across samples.
+- When `status` is `unmeasured`, `observation` is null. Check `reason`
+  for `no_copy`, `receipt_unavailable`, `source_unavailable` or
+  `clock_regression`.
+
+The result covers recorded publications only. A saved status can miss
+newer writes. Verify client acknowledgments separately and run a
+[recovery drill](#rehearse-a-retained-recovery-window) to check that
+the backup still opens.
 
 #### Rehearse a retained recovery window
 
@@ -2266,6 +2341,43 @@ A zero `current_revision` means the ID is absent in the current backup.
 A positive value means the ID exists. The row may have changed, lost
 the link or been replaced. Review these results before explicitly
 selecting rows for recovery.
+
+#### Find the parents of a deleted row
+
+Use `graph-outgoing` when you know the child ID and need the parent IDs
+for your recovery selection. Select a trusted operator whose
+`recovery --outgoing-version` prints `hemocortex 0.0.1 recovery_outgoing=1`.
+Use the same private backups, scratch space and current access file as
+for [incoming references](#find-incoming-references-before-choosing-rows).
+
+Save an owner-only `outgoing.json` of at most 64 KiB outside the backups.
+Provide the child grant and one grant for each distinct direct parent
+table, up to 15. Use current read grants exposing `id`, `revision` and
+the foreign key IDs. This example starts from comment 41.
+
+```json
+{
+  "version": 1, "project": 8, "owner": 12, "role": 1,
+  "child": {"role": 1, "table": "comments", "visible": ["id", "revision", "story_id", "section_id"]},
+  "row": 41,
+  "parents": [
+    {"role": 1, "table": "stories", "visible": ["id", "revision", "section_id"]},
+    {"role": 1, "table": "sections", "visible": ["id", "revision"]}
+  ]
+}
+```
+
+```sh
+vamp db recovery graph-outgoing before current access.json outgoing.json --json
+```
+
+Read `data.recovery.links` in foreign key declaration order, up to 16
+entries. Each `parent` number counts from one in the supplied `parents`
+array. Two keys pointing to the same row produce two entries. In this
+example, story 7 has `current_revision` zero and is missing. Section 5
+went from revision 2 to 6. A current ID can have been reused, so check
+the record before keeping it. Search story 7 separately to follow its
+own links. Discovery leaves the backups unchanged and issues no approval.
 
 #### Recover several connected SQL rows
 
@@ -3344,6 +3456,45 @@ API routes and engine mounts in registration order. Computed mounts or routes
 that do not follow those declarations require a manual route review.
 `vamp routes` and `vamp context` still use the application inspector.
 
+### Start a disposable backend
+
+Use matching **development builds** of Vamp and Hemocortex Studio. From an existing Next.js, JavaScript or Rails project, start a fresh local backend for one test run.
+
+```sh
+vamp db studio --sandbox --app-origin http://localhost:3000 --port 45217 --no-open
+```
+
+Use the exact app origin, including the scheme and any non-default port. Studio accepts HTTP or HTTPS on `localhost` or `127.0.0.1`. Omit any path or trailing slash. The sandbox registers that origin as client 1 in project 2. It starts with private `notes` for each signed-in user and public-read `posts`. Both use text bodies. Notes also expose an optional boolean `done` field.
+
+Leave Studio running. In another terminal, check the public table and preview [setup for your app](#set-up-an-existing-app).
+
+```sh
+vamp db query --origin http://127.0.0.1:45217 --project 2 --client 1 --app-origin http://localhost:3000 --table posts
+vamp db connect --origin http://127.0.0.1:45217 --project 2 --client 1 --app-origin http://localhost:3000 --setup nextjs --dry-run
+```
+
+For JavaScript or Rails, replace `nextjs` with `javascript` or `rails`. To try your own tables, download the **full schema** and **access** files from the same Studio project revision. Supply both files at launch. Paths start in the directory where you run the command. Keep both exports private.
+
+```sh
+vamp db studio --sandbox --app-origin http://localhost:3000 --schema hemocortex.json --access hemocortex-access.json
+```
+
+For automated sign-in tests, add `--approve-test-users` at launch. This allows automatic approval of ordinary sign-ins for email addresses ending in `.test` on this sandbox registration only. Recovery still requires manual approval.
+
+For a test runner, omit the port to let Studio select one and pass `--json`. This skips opening a browser and replaces the private launch notice with a **ready event on stderr**. Wait for a line like this before starting your app.
+
+```sh
+vamp db studio --sandbox --app-origin http://localhost:3000 --approve-test-users --json
+```
+
+```json
+{"event":"ready","mode":"sandbox","url":"http://127.0.0.1:45217/api/v1/2","client":1,"origin":"http://localhost:3000","approve_test_users":true}
+```
+
+Use `url`, `client` and `origin` as `HEMOCORTEX_URL`, `HEMOCORTEX_CLIENT_ID` and `HEMOCORTEX_APP_ORIGIN`. The event contains public app settings only. The CLI reserves stdout for its final JSON report when Studio exits.
+
+Press **Ctrl+C** to stop Studio. Each sandbox starts fresh. It implies `--backend`, skips the project database and cannot be combined with `--database` or `--mcp`. Use [ordinary backend mode](#open-hemocortex-studio) to keep your data across runs.
+
 ### Verify a Hemocortex app registration
 
 Start a matching development Studio with `vamp db studio --backend --port 45217`. Register the exact loopback browser origin under **API clients**. Run the command from **Connect an app** in any project. A typical local invocation is
@@ -3430,7 +3581,55 @@ vamp db schema types --file hemocortex.json --access hemocortex-access.json --la
 
 The CLI requires matching complete sets of tables and fields, including hidden ones. Ordering follows the schema. With `--access`, the types include only owner and public tables and exposed fields. A malformed access document returns `VAMP_BACKEND_ACCESS`. A mismatch returns `VAMP_ACCESS_MISMATCH`. Neither produces types. Use fresh output paths for shell redirection.
 
-Deploy definitions separately. In the destination Studio, the backend owner reviews the file, checks who gains access to existing rows and confirms the changes. A schema deployment grant cannot apply access files. The destination may have additional tables, so regenerate from its own exports or check the registered app with `vamp db connect --from-env --types typescript --check database.d.ts`. Type checks cannot tell public and owner-only access apart.
+Deploy definitions separately. Review access in the destination Studio or use a [dedicated access key](#review-and-deploy-api-access) in the development CLI. A schema deployment grant cannot apply access files. The destination may have additional tables, so regenerate from its own exports or check the registered app with `vamp db connect --from-env --types typescript --check database.d.ts`. Type checks cannot tell public and owner-only access apart.
+
+### Compare API access between environments
+
+Download the access file from each owner dashboard. The development CLI compares names and types, table policies and field exposure, including hidden fields on closed tables. It ignores file ordering. Compare private exports on a trusted machine.
+
+```sh
+vamp db schema diff --access --source expected-access.json --target cloud-access.json
+vamp db schema diff --access --source expected-access.json --target cloud-access.json --check --json
+```
+
+Without `--check`, the report can contain private names. JSON groups the results under `data.access_diff` by `source_only`, `target_only`, `types`, `policies` and `exposures`. The check returns exit 0 for a match or exit 1 with `VAMP_ACCESS_DRIFT` for any difference, including destination-only tables. Invalid inputs return `VAMP_BACKEND_ACCESS`. Check mode omits the detailed report. This compares the files you supply. Download new exports when settings change.
+
+### Review and deploy API access
+
+Use matching **development builds** of Vamp and Studio. Deploy the table and field definitions first. Changing access can expose existing rows immediately or interrupt connected apps. Review the destination, audience and field names before applying.
+
+The backend owner issues separate credentials for reading and publishing. Each key works for one operation on one backend. Supply the appropriate key as `VAMP_ACCESS_KEY` through your secret manager. Keep keys out of command arguments, logs, source control and browser settings. These commands ignore `VAMP_SCHEMA_KEY` and application sign-in credentials.
+
+| Host | Read policies and field visibility | Review or apply changes |
+| --- | --- | --- |
+| Standalone Studio | Sign in and open `/local/schema` → **Reveal access reader key** | On the same page, choose **Reveal access publish key**. Both local keys last for this launch. |
+| Vampiric Cloud | Backend **Settings → API access deployment → Create access reader** | Choose **Create access key**. Revoke either grant under **Project keys**. |
+
+**Pull a private snapshot.** Set the reader key for the source backend. A snapshot includes closed tables and hidden fields. Choose a fresh relative filename in an existing directory. The CLI confirms the project and validates the file before publishing it with owner-only permissions. It leaves existing files untouched and never prints the definitions.
+
+```sh
+vamp db access pull --origin http://127.0.0.1:4181 --project 2 --output hemocortex-access.json
+vamp db access pull --origin http://127.0.0.1:4181 --project 2 --check hemocortex-access.json --json
+```
+
+Choose either `--output PATH` or `--check PATH`. The check compares the full export by name, including types, policies and field visibility. Ordering does not matter. Differences exit 1 with `VAMP_ACCESS_DRIFT`. To inspect drift privately, pull a second file and [compare the exports](#compare-api-access-between-environments).
+
+**Review changes on the destination.** Switch to the destination's publish key. Choose `--origin URL --project ID` or set `HEMOCORTEX_URL` to the destination API URL ending in `/api/v1/ID` and use `--from-env`. Both access commands require HTTPS or loopback HTTP. An invalid or ambiguous destination exits 2 with `VAMP_ACCESS_TARGET` before any request. For a private HTTPS certificate authority, add `--ca PATH` with a PEM bundle. Requests do not follow redirects.
+
+```sh
+vamp db access push --from-env --file hemocortex-access.json
+vamp db access push --from-env --check --json
+```
+
+The default file is `hemocortex-access.json`. Include at least one table and all its fields, with matching types. Omitted tables retain their access. The publish key cannot read row contents or change the schema. The review lists the changed policies and fields, the row and client counts, and any connected dependencies. Check affected Canvas pages in Studio before continuing. With `--json`, read the report under `data.access_push`. Keep it private. A CI check exits 1 with `VAMP_ACCESS_PENDING` when changes are pending and omits the names, approval and confirmation.
+
+**Apply a reviewed change.** Repeat the review command with both `--apply` and `--confirm`. Use the exact code and phrase from your review. For example, a review widening access across a batch of two changed tables might require the following command.
+
+```sh
+vamp db access push --from-env --apply CODE --confirm 'WIDEN 2 TABLES'
+```
+
+The phrase counts changed tables. A reduction on one table uses `APPLY 1 TABLE`. The service reports `current`, `review`, `applied` or `replayed`. After a lost response, retry the same approved request. A stale review requires a new review. For denied requests, verify the project and key type. For incompatible definitions, compare the schemas before trying again.
 
 ### Push a reviewed backend schema
 

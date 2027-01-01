@@ -1,5 +1,18 @@
 namespace hc_schema
 
+test "access comparison distinguishes private policies and field visibility independently of order" {
+    let source = parse_access(r#"{"format":"hemocortex-access","version":1,"tables":[{"name":"staff","kind":"text","policy":"closed","columns":[{"name":"memo","kind":"text","exposed":false}]},{"name":"news","kind":"text","policy":"owner","columns":[]}]}"#) ?? fail std.NotFound {}
+    let target = source.clone()
+    target.tables = [source.tables[1].clone(), source.tables[0].clone()]
+    assert compare_access(source, target) == AccessComparison {}
+    target.tables[0].policy = "public"
+    target.tables[1].columns[0].exposed = true
+    let report = compare_access(source, target)
+    assert report.policies == [Definition { table: "news", source: "owner", target: "public" }]
+    assert report.exposures == [Definition { table: "staff", column: "memo", source: "hidden", target: "exposed" }]
+    assert report.types.is_empty() && report.source_only.is_empty() && report.target_only.is_empty()
+}
+
 test "access v1 is independent of schema v1 and requires every decision" {
     let raw = r#"{"format":"hemocortex-access","version":1,"tables":[{"name":"notes","kind":"text","policy":"owner","columns":[{"name":"ready","kind":"boolean","exposed":false}]}]}"#
     let file = parse_access(raw) ?? fail std.NotFound {}

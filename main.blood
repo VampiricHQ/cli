@@ -71,6 +71,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .SchemaPull(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_schema_pull(options) },
+        .AccessPush(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_access_push(options) },
+        .AccessPull(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_access_pull(options) },
+        .DbVerify(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
+            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_db_verify(options) },
         .DbConnect(options) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_db_connect(options) },
@@ -103,6 +112,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         },
         .Expand(request) => provide { ToolRunner.Local } { execute_expand(request) },
         .Add(options) => provide { std.tasks.PoolTasks, Progress(width, "add") } { execute_add(options, plan.json) },
+        .ExtensionFlow(request) => provide { ToolRunner.Local } { execute_extension_flow(request) },
         .ExtensionChange(command, options) => provide { std.tasks.PoolTasks, Progress(width, command) } {
             change_extension(command, options)
         },

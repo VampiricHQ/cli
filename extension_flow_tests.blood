@@ -1,0 +1,123 @@
+namespace vamp
+
+test "extension commands keep explicit community tags separate from reviewed packages and setup" {
+    let commands: Vec<Vec<str>> = [["new", "payments"], ["check"], ["publish"], ["test"], ["search"],
+        ["search", "docs"], ["info", "image"], ["test", "--app", "garden"], ["check", "image", "--catalog", "catalog.json"],
+        ["info", "payments", "--from", "/repo", "--tag", "v0.1.0"]]
+    for words in commands {
+        let args: Vec<str> = ["extension"]
+        for word in words { args.push(word.clone()) }
+        assert dispatch(args).action is .ExtensionFlow
+    }
+    let invalid: Vec<Vec<str>> = [["extension", "new", "../project"], ["extension", "new", "auth"],
+        ["extension", "new", "web"], ["extension", "publish", "--apply", "yes"], ["extension", "info"],
+        ["extension", "check", "mail"], ["extension", "test", "--remote", "origin"],
+        ["add", "auth", "--from", "/repo", "--tag", "v0.1.0"],
+        ["add", "payments", "--from", "/repo", "--tag", "v0.1.0", "--no-setup"],
+        ["add", "payments", "--from", "/repo", "--tag", "main"],
+        ["add", "payments", "--from", "https://private@example.org/", "--tag", "v0.1.0"],
+        ["add", "payments", "--from", "https://example.org/repo.git", "--tag", "v0.1.0", "--offline"]]
+    for args in invalid { assert dispatch(args).action is .Print(bad) && !bad.body.ok }
+    assert dispatch(["add", "payments", "--from", "/repo", "--tag", "v0.1.0", "--offline"]).action is .Add
+}
+
+test "the reviewed catalog cross-check compares the pin, owner, permissions, native libraries and setup" {
+    provide { std.sys.MemFs } {
+        let details = reviewed_details(find_extension("image") ?? fail std.NotFound {})
+        let good = r#"[{"name":"image","version":"v0.0.7","owner":"VampiricHQ","cli":true,"caps":["Fs","Process"],"allow_ffi":false,"native":["ImageMagick 7"],"setup":"Create app/images, tmp/bin and storage.","title":"Image"}]"#
+        std.sys.write_text("/catalog.json", good)?
+        check_site_entry("/catalog.json", details)?
+        for value in ["v0.0.7", "VampiricHQ", "Process", "ImageMagick 7", "app/images"] {
+            std.sys.write_text("/catalog.json", good.replace(value, "other"))?
+            assert (try check_site_entry("/catalog.json", details)) is .Err
+        }
+        std.sys.write_text("/catalog.json", good.replace("false", "true"))?
+        assert (try check_site_entry("/catalog.json", details)) is .Err
+    }
+}
+
+priv fn community_fixture_source() -> CommunitySource fails { Diagnostic } {
+    let source = community_source(extension_scaffold("payments"))?
+    source.details.commit = std.text.repeat("a", 40)
+    source.details.source_sha256 = upgrade_digest("/upstream")
+    source
+}
+
+priv fn community_fixture_app() -> Project needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/garden")?
+    std.sys.write_text("/garden/workspace.blood", "Workspace {\n    members: [\".\", \"shared\"]\n    toolchain: \"$VAMP_BLOOD\"\n}\n")?
+    std.sys.write_text("/garden/package.blood", "Package {\n    name: \"garden\"\n    deps: [\n        Dep { name: \"vamp_web\" }\n    ]\n}\n")?
+    std.sys.write_text("/garden/package.lock", "original")?
+    .{ root: "/garden", workspace: "/garden", member: ".", name: "garden", entry: "garden.main", pin: VAMP_BLOOD }
+}
+
+test "community v1 refuses hidden authority, incompatible pins and reviewed names" {
+    let record = std.json.decode<CommunityDescriptor>(upgrade_file(extension_scaffold("payments"), EXTENSION_DESCRIPTOR)?)?
+    assert community_descriptor(std.json.encode(record))?.name == "payments"
+    for field in ["grants", "native", "setup", "blood", "web", "name", "summary"] {
+        let bad = record.clone()
+        if field == "grants" { bad.grants.push("Fs") }
+        if field == "native" { bad.native.push("library") }
+        if field == "setup" { bad.setup = "Install script" }
+        if field == "blood" { bad.blood = "0.0.1" }
+        if field == "web" { bad.web = "9.0.0" }
+        if field == "name" { bad.name = "stripe" }
+        if field == "summary" { bad.summary = "unsafe\ntext" }
+        assert (try community_descriptor(std.json.encode(bad))) is .Err
+    }
+    let files = extension_scaffold("payments")
+    for i in 0..files.len() {
+        if files[i].path == "package.blood" { files[i].content = files[i].content.replace("caps: []", "caps: [.Fs]") }
+    }
+    assert (try community_source(files)) is .Err
+}
+
+test "a community install detects moved tags, changed origins, missing files, local edits and conflicting rollback" {
+    provide { std.sys.MemFs } {
+        let app = community_fixture_app()?
+        let source = community_fixture_source()?
+        let before = std.sys.Fs.read_text("/garden/workspace.blood")?
+        let manifest = std.sys.Fs.read_text("/garden/package.blood")?
+        let install = community_change(app, "payments", .Some(source.clone()), false)?
+        let digest = community_approval("add", app.root, install, source.details)
+        assert schema_hex(digest)
+        assert digest != community_approval("extension upgrade", app.root, install, source.details)
+        assert digest != community_approval("add", "/another", install, source.details)
+        let interrupted = try transaction(app.root, install, |step| {
+            if step == 4 { return .Some(plan_problem(".", "interrupted")) }
+            .None
+        })
+        assert interrupted is .Err && std.sys.Fs.read_text("/garden/workspace.blood")? == before
+        apply_plan(app.root, install)?
+        assert std.sys.Fs.read_text("/garden/package.lock")? == "original"
+        assert community_change(app, "payments", .Some(source.clone()), false)?.plan.edits.is_empty()
+        let moved = source.clone()
+        moved.details.commit = std.text.repeat("b", 40)
+        let changed: Option<Prepared> = try community_change(app, "payments", .Some(moved.clone()), true)
+        assert changed is .None
+        moved.details.version = "0.2.0"
+        moved.details.source_sha256 = upgrade_digest("/other")
+        let swapped: Option<Prepared> = try community_change(app, "payments", .Some(moved.clone()), true)
+        assert swapped is .None
+        let path = "/garden/app/services/vamp_payments.blood"
+        let vendor = "/garden/vendor/vamp_payments/extension.blood"
+        let starter = std.sys.Fs.read_text(path)?
+        let local = "$starter// local customization\n"
+        std.sys.write_text(path, local)?
+        std.sys.Fs.remove(vendor)?
+        let repair = community_change(app, "payments", .Some(source.clone()), false)?
+        assert repair.plan.edits.len() == 1
+        apply_plan(app.root, repair)?
+        assert std.sys.Fs.read_text(path)? == local
+        let original = std.sys.Fs.read_text(vendor)?
+        std.sys.write_text(vendor, "custom vendored source")?
+        let tampered: Option<Prepared> = try community_change(app, "payments", .None, false)
+        assert tampered is .None
+        std.sys.write_text(vendor, original)?
+        apply_plan(app.root, community_change(app, "payments", .None, false)?)?
+        assert std.sys.Fs.read_text("/garden/.vamp/retained/payments/app/services/vamp_payments.blood")? == local
+        assert !std.sys.Fs.exists(path)? && !std.sys.Fs.exists(vendor)?
+        assert std.sys.Fs.read_text("/garden/workspace.blood")? == before
+        assert std.sys.Fs.read_text("/garden/package.blood")? == manifest
+    }
+}

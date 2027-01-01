@@ -1,0 +1,125 @@
+namespace vamp
+
+// Only accept the public sandbox-ready event from our own child. Never
+// copy startup output into diagnostics, including output from an old Studio.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct VerificationNotice {
+    event: str
+    mode: str
+    url: str
+    client: u64
+    origin: str
+    approve_test_users: bool
+}
+
+priv const VERIFY_APP: str = "http://localhost:3000"
+
+priv fn verified_sandbox_target(line: str) -> Option<DbConnectTarget> {
+    let ready = std.json.decode<VerificationNotice>(line) ?? return .None
+    if ready.event != "ready" || ready.mode != "sandbox" || !ready.approve_test_users ||
+        ready.origin != VERIFY_APP || ready.client != 1 { return .None }
+    let origin = ready.url.strip_suffix("/api/v1/2") ?? return .None
+    let port = connect_id(origin.strip_prefix("http://127.0.0.1:") ?? return .None) ?? return .None
+    if port > 65535 { return .None }
+    .Some(DbConnectTarget { origin: origin.clone(), client: 1, project: 2, app_origin: VERIFY_APP, types: .None })
+}
+
+priv fn verification_ready(mut child: std.sys.IoChild) -> DbConnectTarget fails { Diagnostic } {
+    let invalid = client_verify_error("Expected a fresh Studio sandbox. Use a matching hc_studio build with --sandbox-ready.")
+    let started = std.perf.now_ns()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let elapsed = std.perf.now_ns() - started
+        if elapsed >= 15_000_000_000 { fail invalid }
+        let count = child.read_stdout_within(mut bytes, 15_000_000_000 - elapsed) ?? fail invalid
+        if count == 0 || bytes.len() > 512 { fail invalid }
+        if bytes.view_of()[bytes.len() - 1] == '\n' {
+            return verified_sandbox_target(bytes.to_str() ?? fail invalid) ?? fail invalid
+        }
+    }
+}
+
+priv fn sandbox_call(target: DbConnectTarget, path: str, status: u16, token: str = "", body: str = "")
+    -> std.json.Value needs { http.Client } fails { Diagnostic } {
+    let invalid = client_verify_error("The disposable notes check failed at $path. Review the Studio version and sample policies.")
+    let url = "${target.origin}/api/v1/${target.project}/$path"
+    let request = if body.is_empty() { http.ClientRequest.get(url) } else { http.ClientRequest.post(url).with_json_body(body) }
+    request = request.with_max_response_bytes(16_384).with_timeout(.{ total_ms: 5000 })
+    request.headers.append("Origin", target.app_origin) ?? fail invalid
+    request.headers.append("X-Client-Id", "${target.client}") ?? fail invalid
+    if !token.is_empty() { request.headers.append("Authorization", "Bearer $token") ?? fail invalid }
+    if path == "tables/notes" && !body.is_empty() {
+        request.headers.append("Idempotency-Key", "vamp-private-note") ?? fail invalid
+    }
+    let response = http.Client.execute(request) ?? fail invalid
+    if response.status != status { fail invalid }
+    if status == 404 || status == 204 { return .Null }
+    std.json.Value.parse(response.text() ?? fail invalid) ?? fail invalid
+}
+
+priv fn sandbox_login(target: DbConnectTarget, email: str) -> str needs { http.Client } fails { Diagnostic } {
+    let invalid = client_verify_error("Studio could not establish a fictional user in the disposable sandbox.")
+    let started = sandbox_call(target, "auth/start", 202, "", "{\"email\":${std.json.encode(email)}}")?
+    let ticket = (started.get("ticket") ?? fail invalid).as_str() ?? fail invalid
+    if ticket.is_empty() { fail invalid }
+    let reply = sandbox_call(target, "auth/exchange", 200, "", "{\"ticket\":${std.json.encode(ticket)}}")?
+    let token = (reply.get("token") ?? fail invalid).as_str() ?? fail invalid
+    if token.is_empty() { fail invalid }
+    token.clone()
+}
+
+priv fn sandbox_notes(target: DbConnectTarget) needs { http.Client } fails { Diagnostic } {
+    let invalid = client_verify_error("The private notes fixture did not match the expected user visibility.")
+    let public_page = sandbox_call(target, "tables/posts", 200)?
+    if !(public_page is .List) || public_page.len() != 0 { fail invalid }
+    let owner = sandbox_login(target, "mira@field.test")?
+    let peer = sandbox_login(target, "robin@field.test")?
+    let note = sandbox_call(target, "tables/notes", 201, owner,
+        r#"{"title":"Reading list","body":"Read","fields":{"done":true}}"#)?
+    let id = (note.get("id") ?? fail invalid).as_u64() ?? fail invalid
+    let row = "tables/notes/$id"
+    if id == 0 || (note.get("body") ?? fail invalid) != .Str("Read") ||
+       ((note.get("fields") ?? fail invalid).get("done") ?? fail invalid) != .Bool(true) ||
+       sandbox_call(target, row, 200, owner)? != note { fail invalid }
+    let _ = sandbox_call(target, row, 404)?
+    let _ = sandbox_call(target, row, 404, peer)?
+    let list = sandbox_call(target, "tables/notes", 200, peer)?
+    if !(list is .List) || list.len() != 0 { fail invalid }
+    for token in [peer, owner] {
+        let _ = sandbox_call(target, "auth/logout", 204, token, "{}")?
+        let _ = sandbox_call(target, "auth/user", 404, token)?
+        let _ = sandbox_call(target, row, 404, token)?
+    }
+}
+
+// Never direct writes to a user-supplied target. Run the companion without
+// app settings or owner credentials and keep its complete lifetime bounded.
+priv fn verify_notes_sandbox() -> Data needs { std.sys.Fs, std.sys.Process, std.sys.Env, http.Client } fails { Diagnostic } {
+    let invalid = client_verify_error("Could not start or shut down a private Studio sandbox.")
+    let command = std.sys.command(studio_program()?)
+    let temp = std.r#test.TempDir.new() ?? fail invalid
+    defer temp.close_quiet()
+    let root = std.sys.Fs.resolve(temp.path()) ?? fail invalid
+    command.cwd = root.clone()
+    command.env = .Some(["TMPDIR=$root", "HOME=$root", "PATH=/absent"])
+    command.args = ["--backend", "--sandbox", "--app-origin", VERIFY_APP, "--project", "VampChecks", "--port", "0",
+                    "--approve-test-users", "--sandbox-ready", "--no-open"]
+    command.timeout_ns = 100_000_000_000
+    let child = std.sys.spawn_io(command, .{ stdin: .Null, stdout: .Capture, stderr: .Null,
+        own_group: true, reset_sigpipe: true }) ?? fail invalid
+    defer child.abort()
+    let target = verification_ready(mut child)?
+    let schema = verify_registration(target, true)?
+    let data = verified_client(target, schema, .{})?
+    sandbox_notes(target)?
+    if (drain(mut child, .Term, 5000) ?? fail invalid) != .Code(0) { fail invalid }
+    let report = data.verification ?? fail invalid
+    report.sandbox = true
+    report.private_notes = true
+    report.user_isolation = true
+    report.signed_out = true
+    data.verification = .Some(report)
+    data.summary = "Studio sandbox passed. Private notes were visible only to the owner. Both users signed out."
+    data
+}

@@ -1,0 +1,112 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct AccessPushReport {
+    project: i64
+    name: str
+    state: str
+    approval: str
+    confirmation: str
+    clients: i64
+    changes: Vec<AccessChange>
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct AccessChange {
+    table: str
+    before: str
+    after: str
+    rows: i64
+    user_rows: i64
+    wider: bool
+    dependencies: bool
+    fields: Vec<AccessFieldChange>
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct AccessFieldChange { name: str, before: bool, after: bool }
+
+// Every proposed policy and exposure must name a definition in the
+// submitted file. Check widening even when the table itself stays closed.
+priv fn valid_access_change(change: AccessChange, table: hc_schema.AccessTable) -> bool {
+    if change.before != "closed" && change.before != "owner" && change.before != "public" { return false }
+    if change.after != table.policy || change.rows < 0 || change.user_rows < 0 || change.user_rows > change.rows ||
+        change.fields.len() > table.columns.len() || (change.before == change.after && change.fields.is_empty()) {
+        return false
+    }
+    let wider = change.before != change.after && (change.before == "closed" || change.after == "public")
+    let seen: Vec<str> = []
+    for field in change.fields {
+        if field.before == field.after || seen.contains(field.name) { return false }
+        let found = for column in table.columns {
+            if column.name == field.name && column.exposed == field.after { break true }
+        } else { false }
+        if !found { return false }
+        if field.after { wider = true }
+        seen.push(field.name.clone())
+    }
+    change.wider == wider
+}
+
+priv fn valid_access_report(target: BackendEndpoint, options: AccessPushOptions, file: hc_schema.AccessDocument,
+                            report: AccessPushReport) -> bool {
+    if report.project < 1 || report.project.to_u64() != target.project || report.name.trim().is_empty() ||
+        report.clients < 0 || report.changes.len() > file.tables.len() { return false }
+    let seen: Vec<str> = []
+    let wider = false
+    for change in report.changes {
+        if seen.contains(change.table) { return false }
+        let found = for table in file.tables {
+            if table.name == change.table { break valid_access_change(change, table) }
+        } else { false }
+        if !found { return false }
+        if change.wider { wider = true }
+        seen.push(change.table.clone())
+    }
+    let phrase = access_phrase(wider, report.changes.len())
+    if report.state == "review" {
+        return options.apply is .None && !report.changes.is_empty() && schema_hex(report.approval) && report.confirmation == phrase
+    }
+    if !report.approval.is_empty() || !report.confirmation.is_empty() { return false }
+    match report.state {
+        "current" => options.apply is .None && report.changes.is_empty(),
+        "replayed" => options.apply is .Some && report.changes.is_empty(),
+        "applied" => options.apply is .Some && !report.changes.is_empty() && options.confirm == .Some(phrase),
+        _ => false,
+    }
+}
+
+priv fn render_access_push(report: AccessPushReport) -> str {
+    let text = "Registered clients · ${report.clients}\n"
+    if report.state == "current" { return "${text}Access already matches.\n" }
+    if report.state == "replayed" { return "${text}Access changes were already applied.\n" }
+    for change in report.changes {
+        let scope = if change.wider { "Wider access" } else { "Reduced access" }
+        text.push("\n${change.table} · ${change.before} → ${change.after} · $scope\n")
+        text.push("  Existing rows · ${change.rows} · Owned by app users · ${change.user_rows}\n")
+        if change.after == "public" {
+            text.push("  Anyone using a registered client can read all rows without signing in.\n")
+        } else if change.after == "owner" {
+            text.push("  Signed-in users can read and manage only their own rows.\n")
+        } else {
+            text.push("  Studio only. Exposed fields become available if the table reopens.\n")
+        }
+        for field in change.fields {
+            let visibility = if field.after { "hidden → exposed" } else { "exposed → hidden" }
+            text.push("  ${field.name} · $visibility\n")
+        }
+        if change.dependencies {
+            text.push("  Connected sites may be affected. Review dependencies in Studio and check published content.\n")
+        }
+    }
+    if report.state == "review" {
+        text.push("\nReview the audience and each field. Existing change cursors will reset.\n")
+        text.push("To apply, repeat this command with --apply ${report.approval} --confirm '${report.confirmation}'\n")
+    } else {
+        text.push("\nApplied access changes. Existing change cursors reset.\n")
+    }
+    text
+}

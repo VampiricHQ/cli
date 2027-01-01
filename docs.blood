@@ -149,7 +149,9 @@ priv fn doc_index(commands: Vec<CommandInfo>, extra: Vec<Recipe>) -> Vec<DocTopi
         }
         if path == "db studio" {
             page.summary = "Hemocortex Studio opens the example's development database or storage/databases/development.hcx. Use --backend to manage tables, permissions and the data API in a separate database at tmp/backend.hcx. Choose a dedicated target with --database FILE.hcx or --database hc://127.0.0.1:PORT. Use --mcp separately for database tools. Keep the session link, launch key and both ports private. Press Ctrl+C to stop Studio."
-            page.related = ["vamp help db studio", "vamp docs hemocortex", "vamp docs db prepare"]
+            page.summary.push("\n\nIn development builds, run vamp db studio --sandbox --app-origin http://localhost:3000 to start a disposable backend with project 2 and client 1. Supply the exact loopback app origin. Use the sample notes and posts tables or pair --schema PATH and --access PATH with complete exports from the same backend. Paths start in the current directory. Omit --database and --mcp. Only in this sandbox, --approve-test-users automatically approves ordinary sign-ins for .test email addresses on this registration. Recovery still requires manual approval.")
+            page.summary.push("\n\nWith --sandbox --json, no browser opens. Read the public ready event on stderr for the API URL, client ID, app origin and test approval setting. The CLI writes its final JSON report to stdout when Studio exits.")
+            page.related = ["vamp help db studio", "vamp docs db connect", "vamp docs hemocortex", "vamp docs db prepare"]
         }
         if path == "generate channel" {
             page.summary = "Generate authentication first. Review app/channels/posts.blood before granting owner access. The native fixture requires experimental mode. Reconnect by fetching the current reader again. No public socket or browser binding."

@@ -1,0 +1,183 @@
+namespace vamp_test
+
+// Fixtures use only fresh, locally launched servers and fictional users.
+// The app command receives the public registration and no owner settings.
+priv fn verified_app_command(cli: str, root: str, origin: str, flags: [str], status: u8 = 0) -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.env = .Some(["HEMOCORTEX_URL=$origin/api/v1/2", "HEMOCORTEX_CLIENT_ID=1",
+        "HEMOCORTEX_APP_ORIGIN=http://localhost:3000", "HEMOCORTEX_TOKEN=ignored-fixture", "VAMP_SCHEMA_KEY=ignored-fixture"])
+    cmd.args = ["db", "client", "verify", "--from-env", "--json"]
+    for flag in flags { cmd.args.push(flag.clone()) }
+    cmd.timeout_ns = 30_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("verify app registration", result.status, .Code(status))
+    assert result.stderr.is_empty() && !result.stdout.contains("ignored-fixture") && !result.stdout.contains("private-edit")
+    let reply = std.json.decode<CliResponse>(result.stdout)?
+    assert reply.command == "db client verify" && reply.ok == (status == 0)
+    if !reply.ok { return reply.errors[0].clone() }
+    reply.data.get("verification")?.clone()
+}
+
+priv fn registered_clients(cli: str, root: str, origin: str)
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let app = "$root/app"
+    std.sys.Fs.make_dir_all("$app/src/app")?
+    std.sys.Fs.make_dir_all("$app/config")?
+    std.sys.write_text("$app/package.json", "{}")?
+    std.sys.write_text("$app/config/routes.rb", "")?
+    let baseline = verified_app_command(cli, app, origin, [])?
+    let fingerprint = baseline.get("schema_sha256")?
+    assert baseline.get("project")?.as_u64() == .Some(2) && baseline.get("client")?.as_u64() == .Some(1)
+    let _ = verified_app_command(cli, app, origin, ["--client", "1"], 2)?
+    for (project, client, address) in [("2", "1", "http://localhost:3001"), ("1", "1", "http://localhost:3000"),
+                                       ("2", "2", "http://localhost:3000")] {
+        let denied = machine_call(cli, app, ["db", "client", "verify", "--origin", origin.clone(), "--project", project.clone(),
+            "--client", client.clone(), "--app-origin", address.clone(), "--json"], 1)?
+        assert denied.errors[0].get("code")? == .Str("VAMP_DB_VERIFY")
+    }
+    let files = [("blood", "schema.json"), ("javascript", "hemocortex-schema.d.ts"), ("nextjs", "src/lib/hemocortex-schema.d.ts"),
+                 ("rails", "app/models/hemocortex_schema.rb")]
+    for (sdk, path) in files {
+        let flags: Vec<str> = ["--sdk", sdk.clone()]
+        if sdk == "blood" {
+            let _ = verified_app_command(cli, app, origin, ["--output", path.clone()])?
+            flags.push("--check")
+            flags.push(path.clone())
+        } else {
+            let _ = machine_call(cli, app, ["db", "connect", "--origin", origin.clone(), "--project", "2", "--client", "1",
+                "--app-origin", "http://localhost:3000", "--setup", sdk.clone(), "--json"], 0)?
+        }
+        let report = verified_app_command(cli, app, origin, flags)?
+        assert report.get("definitions")? == .Str("matched") && report.get("schema_sha256")? == fingerprint
+        let original = std.sys.Fs.read_text("$app/$path") ?? fail std.NotFound {}
+        assert original.contains("notes")
+        std.sys.write_text("$app/$path", "private-edit")?
+        let _ = verified_app_command(cli, app, origin, flags, 1)?
+        assert (std.sys.Fs.read_text("$app/$path") ?? fail std.NotFound {}) == "private-edit"
+        std.sys.write_text("$app/$path", original)?
+    }
+}
+
+priv fn app_fixture_response(origin: str, path: str, status: u16, session: str = "", body: str = "") -> std.json.Value
+    needs { http.Client, std.r#test.Asserts } fails { http.InvalidHeader, http.ClientError, std.json.Bad } {
+    let url = "$origin/api/v1/2/$path"
+    let req = if body.is_empty() { http.ClientRequest.get(url) } else { http.ClientRequest.post(url).with_json_body(body) }
+    req = req.with_header("Origin", "http://localhost:3000")?.with_header("X-Client-Id", "1")?.with_timeout(.{ total_ms: 5000 })
+    if !session.is_empty() { req = req.with_header("Authorization", "Bearer $session")? }
+    if path == "tables/notes" && !body.is_empty() { req = req.with_header("Idempotency-Key", "notes-test")? }
+    let response = http.Client.execute(req)?
+    std.r#test.assert_eq(path, response.status, status)
+    if status == 404 || status == 204 { return .Null }
+    std.json.decode<std.json.Value>(response.text()?)?
+}
+
+priv fn approved_app_user(origin: str, cookie: str, proof: str, email: str) -> str
+    needs { http.Client, std.r#test.Asserts } fails { http.InvalidHeader, http.ClientError, std.json.Bad, std.NotFound } {
+    let start = app_fixture_response(origin, "auth/start", 202, "", "{\"email\":\"$email\"}")?
+    let id = start.get("id")?.as_u64() ?? fail std.NotFound {}
+    let ticket = std.json.encode(start.get("ticket")?)
+    let _ = cloud_test_form(origin, "/backends/2/approve/$id", cookie, proof, "", 303)?
+    let exchange = app_fixture_response(origin, "auth/exchange", 200, "", "{\"ticket\":$ticket}")?
+    let token = exchange.get("token")?.as_str() ?? fail std.NotFound {}
+    token.clone()
+}
+
+priv fn verify_private_notes(cli: str, root: str, origin: str, cookie: str, create_notes: bool)
+    needs { std.sys.Fs, std.sys.Process, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, http.InvalidHeader, http.ClientError, std.json.Bad, std.NotFound } {
+    let req = http.ClientRequest.get("$origin/backends/2/clients").with_header("Cookie", cookie)?
+    let page = http.Client.execute(req)?
+    assert page.status == 200
+    let proof = token(page.text()?)?
+    let _ = cloud_test_form(origin, "/backends/2/clients", cookie, proof, "&name=Reader&origin=http%3A%2F%2Flocalhost%3A3000", 303)?
+    if create_notes {
+        let _ = cloud_test_form(origin, "/backends/2/tables/new", cookie, proof, "&name=notes&kind=text&policy=owner", 303)?
+    }
+    registered_clients(cli, root, origin)?
+    let mira = approved_app_user(origin, cookie, proof, "mira@field.test")?
+    let robin = approved_app_user(origin, cookie, proof, "robin@field.test")?
+    let note = app_fixture_response(origin, "tables/notes", 201, mira, r#"{"title":"Read","body":"Private"}"#)?
+    let id = note.get("id")?.as_u64() ?? fail std.NotFound {}
+    let path = "tables/notes/$id"
+    assert app_fixture_response(origin, path, 200, mira)? == note
+    let _ = app_fixture_response(origin, path, 404)?
+    let _ = app_fixture_response(origin, path, 404, robin)?
+    assert std.json.encode(app_fixture_response(origin, "tables/notes", 200, robin)?) == "[]"
+    for session in [robin, mira] {
+        let _ = app_fixture_response(origin, "auth/logout", 204, session, "{}")?
+        let _ = app_fixture_response(origin, "auth/user", 404, session)?
+        let _ = app_fixture_response(origin, path, 404, session)?
+    }
+}
+
+@timeout(ms: 180_000)
+test "a disposable sandbox verifies private notes, clears its data and rejects external settings" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_SCHEMA_STUDIO to a Studio build with --sandbox-ready") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cli = stage_studio(root, binary ?? fail std.NotFound {})?
+        let _ = machine_call(cli, root, ["db", "client", "verify", "--sandbox", "--from-env", "--json"], 2)?
+        let _ = machine_call(cli, root, ["db", "client", "verify", "--sandbox", "--origin", "https://backend.test", "--json"], 2)?
+        let private = "$root/private"
+        std.sys.Fs.create_dir_mode(private, 448)?
+        let cmd = std.sys.command(cli)
+        cmd.cwd = root.clone()
+        cmd.args = ["db", "client", "verify", "--sandbox", "--json"]
+        cmd.env = .Some(["TMPDIR=$private", "HEMOCORTEX_URL=https://backend.test/api/v1/42", "HEMOCORTEX_TOKEN=ignored-fixture"])
+        cmd.timeout_ns = 120_000_000_000
+        let result = std.sys.Process.run_status(cmd)?
+        assert result.status == .Code(0) && result.stderr.is_empty()
+        for marker in ["ignored-fixture", "@field.test", "ticket", "token", "Studio key", "Reading list", "backend.test"] {
+            assert !result.stdout.contains(marker)
+        }
+        let report = std.json.decode<CliResponse>(result.stdout)?.data.get("verification")?
+        for field in ["sandbox", "private_notes", "user_isolation", "signed_out"] { assert report.get(field)? == .Bool(true) }
+        assert std.sys.Fs.list(private)?.is_empty()
+    }
+}
+
+@timeout(ms: 180_000)
+test "verify four app schemas, owner-specific notes and sign-out on a fresh Studio backend" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let binary = std.sys.Env.var("VAMP_TEST_SCHEMA_STUDIO")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_SCHEMA_STUDIO to a Studio build") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cli = stage_studio(root, binary ?? fail std.NotFound {})?
+        std.sys.write_text("$root/package.blood", "Package {}")?
+        let child = studio_launch(cli, root, .None, true)?
+        defer child.abort()
+        let (origin, launch) = schema_notice(mut child)?
+        verify_private_notes(cli, root, origin, studio_owner_cookie(origin, launch)?, true)?
+        stop(mut child)?
+    }
+}
+
+@timeout(ms: 180_000)
+test "verify four app schemas, owner-specific notes and sign-out on a fresh Cloud editor backend" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let configured = std.sys.Env.var("VAMP_TEST_CLIENT_CLOUD_ORIGIN")
+        if configured is .None { std.r#test.skip("Set VAMP_TEST_CLIENT_CLOUD_ORIGIN to a fresh disposable loopback Cloud editor") }
+        let origin = configured ?? fail std.NotFound {}
+        let port = cloud_test_port(origin) ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let account = fetch(port, "/account", 200)?
+        assert account.contains("/account/setup")
+        let setup = cloud_test_form(origin, "/account/setup", "", token(account)?, "&email=owner@field.test", 200)?
+        let cookie = (setup.headers.get("Set-Cookie") ?? fail std.NotFound {}).split(";")[0].clone()
+        verify_private_notes(cli, temp.path(), origin, cookie, false)?
+    }
+}

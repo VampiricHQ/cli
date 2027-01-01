@@ -1,0 +1,101 @@
+namespace vamp
+
+priv fn extension_invalid(reason: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_EXTENSION", message: reason.clone(), hint: .Some("Review vamp extension info or the extension guide.") }
+}
+
+// Only read data from the published catalog. Never import setup or commands
+// from it. The active CLI remains the authority for reviewed grants.
+@derive(std.Json)
+priv struct ExtensionListing {
+    name: str
+    version: str
+    owner: str
+    cli: bool = false
+    caps: Vec<str>
+    allow_ffi: bool
+    setup: str = ""
+    steps: Vec<str> = []
+    native: Option<Vec<str>> = .None
+}
+
+priv fn native_requirements(name: str) -> Vec<str> {
+    match name {
+        "image" => ["ImageMagick 7"],
+        "auth" | "oidc" | "signin" => ["Botan 3"],
+        "mysql" => ["MariaDB Connector/C 3.x"],
+        "sqlite" => ["SQLite", "multiwriter.so"],
+        "mongodb" => ["MongoDB C Driver 2.x"],
+        "recurrence" => ["IANA time zone"],
+        _ => [],
+    }
+}
+
+priv fn reviewed_details(item: Extension) -> ExtensionDetails {
+    let grants: Vec<str> = if item.caps.is_empty() { [] } else { item.caps.split(",") }
+    let setup = if bundled_setup(item.name) is .Some(script) { script.summary.clone() } else { "" }
+    .{ name: item.name.clone(), version: item.version.clone(), pin: extension_pin(item), summary: item.purpose.clone(),
+        web: vamp_web.version(), reviewed: true, grants, workspace_grants: extension_grants(item.name),
+        native: native_requirements(item.name), allow_ffi: item.ffi, setup }
+}
+
+priv fn check_site_entry(path: str, details: ExtensionDetails) needs { std.sys.Fs } fails { Diagnostic } {
+    let invalid = extension_invalid("Check the catalog name, owner, tag, grants, FFI, native requirements and setup summary")
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304) ?? fail invalid
+    let entries = std.json.decode_bytes<Vec<ExtensionListing>>(bytes) ?? fail invalid
+    let found = false
+    for item in entries {
+        if item.name != details.name { continue }
+        if found || item.version != "v${details.version}" || item.cli != details.reviewed ||
+            (item.cli && item.owner != "VampiricHQ") || item.caps != details.grants ||
+            item.allow_ffi != details.allow_ffi { fail invalid }
+        // Current website prose describes the bundled Image setup by path.
+        // Require that exact reviewed wording or the bundled summary itself.
+        if item.setup != details.setup && !(item.name == "image" && details.reviewed &&
+            details.setup == "Create app/images, tmp/bin and storage." &&
+            item.setup == "Image creates app/images/ for public originals, tmp/bin/ for the worker and storage/ for private files. Create the example posts/ subfolder yourself.") { fail invalid }
+        if item.native is .Some(requirements) {
+            if requirements != details.native { fail invalid }
+        } else {
+            let steps = std.text.join(item.steps, "\n")
+            for need in details.native {
+                if !steps.contains(need) { fail invalid }
+            }
+        }
+        found = true
+    }
+    if !found { fail invalid }
+}
+
+priv fn discover_extensions(request: ExtensionRequest) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let items = Vec.new<ExtensionDetails>()
+    if request.options.from is .Some(url) {
+        let source = fetch_community_extension(url, request.options.tag ?? "")?
+        items.push(source.details.clone())
+    } else {
+        for item in extension_catalog() { items.push(reviewed_details(item)) }
+        if find_extension("postgres") is .Some(pg) { items.push(reviewed_details(pg)) }
+    }
+    let query = (request.name.strip_prefix("vamp_") ?? request.name).lower()
+    let info = request.command == "extension info"
+    let selected = Vec.new<ExtensionDetails>()
+    let summary = ""
+    for item in items {
+        if info && item.name != query { continue }
+        if !info && !query.is_empty() && !item.name.contains(query) && !item.summary.lower().contains(query) { continue }
+        if !selected.is_empty() { summary.push("\n") }
+        if info { summary.push(extension_summary(item)) }
+        else {
+            let trust = if item.reviewed { "reviewed" } else { "community" }
+            let short = item.summary.split(". ")[0]
+            summary.push("${item.name}  ${item.pin}  $trust  $short")
+        }
+        selected.push(item.clone())
+    }
+    if selected.is_empty() {
+        if info { fail extension_invalid("Extension not found. Use vamp extension search or select an explicit community tag.") }
+        summary = "No matching extensions."
+    }
+    success(request.command, Data { summary, extensions: selected })
+}

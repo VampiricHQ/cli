@@ -1,0 +1,109 @@
+namespace vamp
+
+priv fn extension_scaffold(name: str) -> Vec<Proposal> {
+    let module = "vamp_$name"
+    let descriptor = CommunityDescriptor { schema: 1, name: name.clone(), version: "0.1.0",
+        blood: VAMP_BLOOD, web: vamp_web.version(), summary: "An offline $name extension.", grants: [], native: [], setup: "" }
+    [
+        .{ path: EXTENSION_DESCRIPTOR, content: "${std.json.encode(descriptor)}\n" },
+        .{ path: "workspace.blood", content: "Workspace {\n    members: [\".\", \"example\"]\n    toolchain: \"$VAMP_BLOOD\"\n}\n" },
+        .{ path: "package.blood", content: community_manifest(name, descriptor.version) },
+        .{ path: "package.lock", content: "Lock { deps: [] }\n" },
+        .{ path: "extension.blood", content: "namespace $module\n\n/// Display this extension in the host app.\npub fn label() -> str { \"$name\" }\n" },
+        .{ path: "extension_tests.blood", content: "namespace $module\n\ntest \"the extension has a label\" {\n    assert !label().is_empty()\n}\n" },
+        .{ path: "example/package.blood", content: "Package {\n    name: \"demo_$name\"\n    version: \"0.1.0\"\n    deps: [Dep { name: \"$module\", caps: [] }]\n}\n" },
+        .{ path: EXTENSION_CONSUMER, content: "namespace demo_$name\n\ntest \"a clean consumer can read the label\" {\n    assert !$module.label().is_empty()\n}\n" },
+        .{ path: "LICENSE", content: "SPDX-License-Identifier: MIT\n" },
+        .{ path: "README.md", content: "# $module\n\nEdit `extension.blood` and the summary in `vamp.extension.json`. Keep the package and descriptor versions aligned.\n\nRun `vamp extension check` and `vamp extension test` offline with Blood $VAMP_BLOOD. Use `vamp extension test --app ../garden` with a trusted Web ${descriptor.web} checkout.\n\nReview LICENSE and commit the library, example and lock. Run `vamp extension publish --remote origin`. Review the remote, SHA and tag before applying the digest. Install from the app with `vamp add $name --from REPOSITORY --tag v0.1.0`, then repeat with the reviewed approval.\n" },
+    ]
+}
+
+priv fn create_extension(root: str, name: str, dry: bool) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let folder = "vamp_$name"
+    let leaf = ".vamp-new-$folder"
+    if !community_name(name) || inspect_path(root, folder, true)? || inspect_path(root, leaf, true)? ||
+        find_root(root, "workspace.blood")? is .Some || find_root(root, "package.blood")? is .Some {
+        fail plan_problem(folder, "Choose an unused extension name outside another Blood package or workspace")
+    }
+    let files = extension_scaffold(name)
+    let details = community_descriptor(upgrade_file(files, EXTENSION_DESCRIPTOR)?)?
+    let changes = Vec.new<Change>()
+    for file in files { changes.push(.{ path: "$folder/${file.path}", operation: "create", reason: "Community extension" }) }
+    if !dry {
+        let stage = "$root/$leaf"
+        std.sys.Fs.create_dir_mode(stage, 448)?
+        errdefer { let _ = try std.sys.Fs.remove_tree(stage) }
+        std.sys.Fs.create_dir("$stage/example")?
+        for file in files { exclusive("$stage/${file.path}", file.content)? }
+        check_package_sources(stage, VAMP_BLOOD, [folder.clone(), "demo_$name"])?
+        publish_app(root, leaf, folder)?
+    }
+    let phase = if dry { "Preview" } else { "Created" }
+    let reply = success("extension new", Data { summary: "$phase  $folder  Blood $VAMP_BLOOD  Web ${details.web}", changes, extensions: [details] })
+    reply.body.next = if dry { ["vamp extension new $name"] } else { ["cd $folder", "vamp extension check", "vamp extension test"] }
+    reply
+}
+
+priv fn extension_native_tests(root: str, paths: [str]) -> u64 needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let args: Vec<str> = ["--json", "test", "--engine", "native", "--frozen"]
+    for path in paths { args.push(path.clone()) }
+    let cmd = blood_command(root, args, VAMP_BLOOD)
+    let env = cmd.env ?? []
+    env.push("BLOOD_NO_VERDICT_CACHE=1")
+    cmd.env = .Some(env)
+    consumer_count(ToolRunner.run(cmd)?) ?? fail extension_invalid("Run the native extension and consumer tests without skips or failures")
+}
+
+priv fn author_extension(root: str, request: ExtensionRequest) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let command = request.command
+    let options = request.options
+    let publishing = command == "extension publish"
+    let source = read_community_extension(root)?
+    let details = source.details.clone()
+    let name = details.name
+    if options.catalog is .Some(path) { check_site_entry(path, details)? }
+    let graph = workspace_inventory(root, true)?
+    if graph.toolchain != VAMP_BLOOD || graph.members.len() != 2 || !graph.complete ||
+        !graph.members.any({ item => item.path == "." && item.name == "vamp_$name" && item.entry.is_empty() }) ||
+        !graph.members.any({ item => item.path == "example" && item.name == "demo_$name" }) {
+        fail extension_invalid("Restore the root extension and offline example in the pinned workspace")
+    }
+    for path in ["README.md", "extension_tests.blood", EXTENSION_CONSUMER] {
+        if !inspect_path(root, path, false)? || manifest_text("$root/$path")?.trim().is_empty() {
+            fail plan_problem(path, "Restore the guide and offline tests")
+        }
+    }
+    check_package_sources(root, VAMP_BLOOD, ["vamp_$name", "demo_$name"])?
+    if command == "extension test" || publishing {
+        details.tests = extension_native_tests(root, [".", "example"])?
+    }
+    if options.app is .Some(directory) {
+        let app = compatible_project(std.sys.Fs.resolve(directory)?)?
+        let stage = std.r#test.TempDir.new()?
+        defer stage.close_quiet()
+        let dir = std.sys.Fs.resolve(stage.path())?
+        stage_local_extension(app, source, dir)?
+        let path = "test/vamp_${name}_integration_tests.blood"
+        std.sys.Fs.make_dir_all("$dir/test")?
+        exclusive("$dir/$path", "namespace ${app.name}\n\ntest \"Web can read the $name extension\" {\n    assert !extension_${name}_label().is_empty() && vamp_web.version() == \"${details.web}\"\n}\n")?
+        details.web_tests = extension_native_tests(dir, [path])?
+    }
+    if publishing {
+        // The published commit, including the descriptor, must be the
+        // candidate that was reviewed. Reject ignored, untracked inputs.
+        let commit = candidate_revision(root)?
+        let files = candidate_blobs(candidate_git(root, ["ls-tree", "--full-tree", "-rlz", commit.clone()])?)?
+        for expected in extension_scaffold(name) {
+            if !files.any({ entry => entry.path == expected.path }) { fail plan_problem(expected.path, "Commit the full extension before publishing") }
+        }
+        let reply = publish_package(root, .{ remote: options.remote.clone() ?? "origin", apply: options.apply.clone(),
+            consumer: EXTENSION_CONSUMER })?
+        reply.body.command = command.clone()
+        details.commit = commit
+        reply.body.data.extensions = [details]
+        return reply
+    }
+    success(command, Data { summary: extension_summary(details), extensions: [details] })
+}

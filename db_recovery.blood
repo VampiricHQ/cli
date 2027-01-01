@@ -25,6 +25,9 @@ priv fn db_recovery_commands() -> Vec<Command> {
         ("graph-incoming", "EARLIER CURRENT ACCESS_FILE SEARCH_FILE",
             "Find earlier references to one SQL row in selected child tables using a trusted operator with recovery_incoming=1.",
             "before current access.json incoming.json"),
+        ("graph-outgoing", "EARLIER CURRENT ACCESS_FILE SEARCH_FILE",
+            "Find the parents an earlier SQL row referenced and check their current revisions with recovery_outgoing=1.",
+            "before current access.json outgoing.json"),
         ("graph-plan", "EARLIER CURRENT NEW_DIRECTORY ACCESS_FILE SELECTION_FILE",
             "Rehearse recovery of 2 to 16 connected SQL rows using a trusted operator with recovery_graph=1.",
             "before current recovered access.json graph.json"),
@@ -67,7 +70,9 @@ priv fn parse_db_recovery(info: CommandInfo, args: Vec<str>) -> Action {
     let preview = info.path == "db recovery preview" || info.path.ends_with("-preview")
     let count = if apply { 4u64 } else { 3u64 }
     let valid = if preview { args.len() == 1 }
-    else if info.path == "db recovery graph-incoming" { args.len() == 4 && args[2] != "studio" }
+    else if info.path == "db recovery graph-incoming" || info.path == "db recovery graph-outgoing" {
+        args.len() == 4 && args[2] != "studio"
+    }
     else if info.path == "db recovery related-plan" || info.path == "db recovery related-apply" ||
         info.path == "db recovery graph-plan" || info.path == "db recovery graph-apply" {
         recovery_related_arguments(args, info.path.ends_with("-apply"))
@@ -298,6 +303,7 @@ priv fn recovery_limit(args: [str]) -> u64 {
 priv fn recovery_probe(args: [str]) -> (str, str) {
     let verb = args[1]
     if verb == "graph-incoming" { return ("--incoming-version", "recovery_incoming=1") }
+    if verb == "graph-outgoing" { return ("--outgoing-version", "recovery_outgoing=1") }
     if verb.starts_with("graph-") { return ("--graph-version", "recovery_graph=1") }
     if verb.starts_with("related-") { return ("--related-version", "recovery_related=1") }
     if verb == "row-list" || (verb == "row-plan" && args.len() == 9) {
@@ -325,10 +331,10 @@ priv fn recovery_output(name: str, args: [str], result: std.sys.BytesOutput) -> 
     let preview = recovery_is_preview(args)
     let row = args.len() >= 2 && args[1].starts_with("row-")
     let listing = row && args[1] == "row-list"
-    let incoming = args.len() >= 2 && args[1] == "graph-incoming"
+    let discovery = args.len() >= 2 && (args[1] == "graph-incoming" || args[1] == "graph-outgoing")
     let bad = Diagnostic { code: "VAMP_RECOVERY_REPORT",
         message: if listing { "The operator did not return a matching Studio row comparison." }
-            else if incoming { "The operator did not return a complete list of incoming references." }
+            else if discovery { "The operator did not return a complete list of references." }
             else if preview { "The operator did not return a valid recovery preview." }
             else { "The operator did not return a complete matching receipt. Keep any new directory isolated." } }
     if result.spawn is .Some || result.truncated || result.timed_out ||
@@ -336,7 +342,7 @@ priv fn recovery_output(name: str, args: [str], result: std.sys.BytesOutput) -> 
     if result.status == .Code(2) {
         return usage_error(name, code: "VAMP_RECOVERY_USAGE",
             message: if listing { "Check both backups, the project, table and optional private title file." }
-                else if incoming { "Check backup ancestry, the current access file and the parent and child grants in the search file." }
+                else if discovery { "Check backup ancestry, the current access file and the parent and child grants in the search file." }
                 else if preview && row { "Supply the private JSON plan from vamp db recovery row-plan." }
                 else if preview && args[1] == "graph-preview" {
                     "Supply the private JSON plan from vamp db recovery graph-plan."
@@ -359,7 +365,7 @@ priv fn recovery_output(name: str, args: [str], result: std.sys.BytesOutput) -> 
     }
     if result.status != .Code(0) {
         return failure(name, Diagnostic { code: "VAMP_RECOVERY_FAILED",
-            message: if listing || incoming { "Check backup integrity, private file permissions and available space." }
+            message: if listing || discovery { "Check backup integrity, private file permissions and available space." }
                 else if preview { "Check the private plan file, permissions and review approval." }
                 else { "Check the backup, current permissions, free space and approval. Keep any new directory isolated." } })
     }

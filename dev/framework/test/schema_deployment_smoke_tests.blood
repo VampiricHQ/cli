@@ -96,16 +96,24 @@ priv fn studio_owner_cookie(origin: str, launch: str) -> str needs { http.Client
 priv fn schema_grant(origin: str, launch: str) -> str needs { http.Client, std.r#test.Asserts }
     fails { http.ClientError, http.InvalidHeader, std.NotFound } {
     let cookie = studio_owner_cookie(origin, launch)?
+    let key = local_deployment_key(origin, cookie, "")?
+    assert key != launch
+    key
+}
+
+priv fn local_deployment_key(origin: str, cookie: str, purpose: str) -> str needs { http.Client, std.r#test.Asserts }
+    fails { http.ClientError, http.InvalidHeader, std.NotFound } {
     let settings = http.ClientRequest.get("$origin/local/schema").with_header("Cookie", cookie)?
     let page = http.Client.execute(settings)?
     std.r#test.assert_eq("local schema settings", page.status, 200)
     let session = token(page.text()?)?
-    let grant = http.ClientRequest.post("$origin/local/schema").with_text_body("token=$session")
+    let extra = if purpose.is_empty() { "" } else { "&purpose=$purpose" }
+    let grant = http.ClientRequest.post("$origin/local/schema").with_text_body("token=$session$extra")
         .with_header("Cookie", cookie)?.with_header("Origin", origin)?.with_header("Content-Type", "application/x-www-form-urlencoded")?
     let issued = http.Client.execute(grant)?
-    std.r#test.assert_eq("schema grant", issued.status, 200)
+    std.r#test.assert_eq("local deployment grant", issued.status, 200)
     let key = issued.text()?.split_once("readonly autocomplete=\"off\" value=\"")?.after.split_once("\"")?.before.clone()
-    assert key.len() == 64 && key != launch
+    assert key.len() == 64
     key
 }
 

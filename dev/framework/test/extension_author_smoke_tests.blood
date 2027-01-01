@@ -1,0 +1,106 @@
+namespace vamp_test
+
+priv fn author_call(cli: str, root: str, args: [str], status: u8 = 0) -> std.json.Value
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let inputs = args.to_vec()
+    inputs.push("--json")
+    let out = app_invoke(cli, root, inputs)?
+    std.r#test.assert_eq("${std.text.join(inputs, " ")}\n${out.stdout}\n${out.stderr}", out.status, .Code(status))
+    let result = std.json.decode<CliResponse>(out.stdout)?
+    assert result.ok == (status == 0) && !out.stdout.contains(root)
+    if status != 0 { return result.errors[0].clone() }
+    result.data
+}
+
+priv fn author_publish(cli: str, root: str, tag: str)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    fixture_git(root, ["add", "."])?
+    fixture_git(root, ["commit", "-qm", tag.clone()])?
+    let preview = author_call(cli, root, ["extension", "publish"])?.get("publication")?
+    assert preview.get("tag")? == .Str(tag.clone()) && preview.get("published")? == .Bool(false)
+    let digest = preview.get("approval")?.as_str() ?? fail std.NotFound {}
+    let applied = author_call(cli, root, ["extension", "publish", "--apply", digest.clone()])?.get("publication")?
+    assert applied.get("published")? == .Bool(true) && applied.get("verified_tests")?.as_u64() == .Some(1)
+    assert applied.get("commit")? == preview.get("commit")?
+}
+
+priv fn author_apply(cli: str, app: str, args: [str])
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let preview = author_call(cli, app, args)?
+    let item = preview.get("extensions")?.at(0)?
+    let digest = item.get("approval")?.as_str() ?? fail std.NotFound {}
+    assert item.get("reviewed")? == .Bool(false) && digest.len() == 64
+    let command = args.to_vec()
+    command.push("--apply")
+    command.push(digest.clone())
+    let applied = author_call(cli, app, command)?
+    assert applied.get("changes")? == preview.get("changes")?
+}
+
+@timeout(ms: 6_000_000)
+test "publish, discover, install, repair, upgrade and remove a community extension in a real Web app" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let author = temp.join("vamp_payments")?
+        let remote = temp.join("community.git")?
+        let app = temp.join("garden")?
+        let _ = author_call(cli, temp.path(), ["extension", "new", "payments", "--dry-run"])?
+        assert !std.sys.Fs.exists(author)?
+        let _ = author_call(cli, temp.path(), ["extension", "new", "payments"])?
+        let _ = author_call(cli, author, ["extension", "check"])?
+        let details = author_call(cli, author, ["extension", "test"])?.get("extensions")?.at(0)?
+        assert details.get("tests")?.as_u64() == .Some(2)
+        fixture_git(author, ["init", "-q"])?
+        fixture_git(author, ["init", "--bare", "--quiet", remote.clone()])?
+        fixture_git(author, ["remote", "add", "origin", remote.clone()])?
+        author_publish(cli, author, "v0.1.0")?
+        let search = author_call(cli, temp.path(), ["extension", "search", "pay", "--from", remote.clone(), "--tag", "v0.1.0"])?
+        let info = author_call(cli, temp.path(), ["extension", "info", "payments", "--from", remote.clone(), "--tag", "v0.1.0"])?
+        assert search.get("extensions")? == info.get("extensions")?
+        assert !std.json.encode(info).contains(remote)
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(cli, temp.path(), ["new", "garden", "--local", web.clone(), "--full-stack", "--no-wasm", "--no-seo"])?
+        let workspace = std.sys.Fs.read_text("$app/workspace.blood")?
+        let manifest = std.sys.Fs.read_text("$app/package.blood")?
+        let lock = std.sys.Fs.read_text("$app/package.lock")?
+        let starter = "$app/app/services/vamp_payments.blood"
+        let trial = author_call(cli, author, ["extension", "test", "--app", app.clone()])?
+        assert trial.get("extensions")?.at(0)?.get("web_tests")?.as_u64() == .Some(1)
+        assert !std.sys.Fs.exists(starter)? && std.sys.Fs.read_text("$app/package.blood")? == manifest
+
+        let add: Vec<str> = ["add", "payments", "--offline", "--from", remote.clone(), "--tag", "v0.1.0"]
+        let stale = add.clone()
+        stale.push("--apply")
+        stale.push(std.text.repeat("a", 64))
+        let _ = author_call(cli, app, stale, 3)?
+        assert !std.sys.Fs.exists(starter)?
+        author_apply(cli, app, add)?
+        let base = std.sys.Fs.read_text(starter)?
+        std.sys.Fs.remove(starter)?
+        author_apply(cli, app, add)?
+        assert std.sys.Fs.read_text(starter)? == base
+        let customized = "$base\n// App-specific hook\n"
+        std.sys.write_text(starter, customized)?
+        let unchanged = author_call(cli, app, add)?
+        assert (unchanged.get("changes") ?? .Null) == .Null
+
+        for path in ["vamp.extension.json", "package.blood"] {
+            let initial = std.sys.Fs.read_text("$author/$path")?
+            std.sys.write_text("$author/$path", initial.replace("0.1.0", "0.2.0"))?
+        }
+        let source = std.sys.Fs.read_text("$author/extension.blood")?
+        std.sys.write_text("$author/extension.blood", source.replace("\"payments\"", "\"Payments 2\""))?
+        author_publish(cli, author, "v0.2.0")?
+        author_apply(cli, app, ["extension", "upgrade", "payments", "--from", remote.clone(), "--tag", "v0.2.0"])?
+        let vendor = "$app/vendor/vamp_payments/extension.blood"
+        assert std.sys.Fs.read_text(vendor)?.contains("Payments 2") && std.sys.Fs.read_text(starter)? == customized
+        author_apply(cli, app, ["extension", "remove", "payments"])?
+        assert !std.sys.Fs.exists(starter)? && !std.sys.Fs.exists(vendor)?
+        assert std.sys.Fs.read_text("$app/.vamp/retained/payments/app/services/vamp_payments.blood")? == customized
+        assert std.sys.Fs.read_text("$app/package.blood")? == manifest && std.sys.Fs.read_text("$app/workspace.blood")? == workspace
+        assert std.sys.Fs.read_text("$app/package.lock")? == lock
+    }
+}
