@@ -268,6 +268,10 @@ Web projects in this release still require 0.0.24.
 
 ### Check a plain Blood project
 
+Try the [developer tools walkthrough](docs/developer-tools.md) to replay a
+failed CI test in the terminal or JB Blood, search dependency APIs offline,
+save a compiler reproducer and generate shell completions.
+
 Run these commands in a Blood library or executable package. A workspace
 member uses the workspace pin. Compiler commands prefer that project
 selection over the shell or launcher default. In an unpinned package they

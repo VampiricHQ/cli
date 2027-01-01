@@ -14,7 +14,8 @@ test "the documentation server is opt-in, read-only and matches the CLI topic ex
     assert search.topics.len() == 5
     assert docs_answer("version", "{}")?.version == vamp_web.version()
     let tools = docs_catalog()?
-    assert tools.tools().len() == 4
+    assert tools.tools().len() == 5
+    assert docs_answer("command_schema", r#"{"query":"test"}"#)?.commands == immediate(["help", "test"]).body.data.commands
     for tool in tools.tools() {
         assert tool.name != "generate"
         assert tool.annotations is .Some(a) && a.read_only_hint == .Some(true)

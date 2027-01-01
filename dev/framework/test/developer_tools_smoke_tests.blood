@@ -1,0 +1,83 @@
+namespace vamp_test
+
+@timeout(ms: 600_000)
+test "a plain Blood CI failure leads to the same editor and terminal run and offline dependency docs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("badge")?
+        std.sys.Fs.make_dir_all("$root/test")?
+        let pkg = "Package {\n    name: \"badge\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.24\"\n}\n"
+        std.sys.write_text("$root/package.blood", pkg)?
+        let file = "test/badge_tests.blood"
+        let test_source = "namespace badge\n\ntest \"red flag\" { assert false }\n"
+        std.sys.write_text("$root/$file", test_source)?
+        let ci = app_invoke(cli, root, ["ci", "--json"])?
+        assert ci.status == .Code(1)
+        let response = std.json.decode<CliResponse>(ci.stdout)?
+        let issue = response.errors[0]
+        let id = "badge.red flag"
+        assert issue.get("test_name")? == .Str(id.clone()) && issue.get("package")? == .Str("badge")
+        assert issue.get("member")? == .Str(".") && issue.get("blood")? == .Str("0.0.24")
+        assert issue.get("path")? == .Str(file.clone()) && issue.get("line")?.as_u64() == .Some(3)
+        assert issue.get("column")?.as_u64() == .Some(1)
+        let argv = issue.get("rerun")?
+        assert argv.at(0)? == .Str("vamp")
+        let args: Vec<str> = []
+        for i in 1..argv.len() { args.push((argv.at(i)?.as_str() ?? "").clone()) }
+        args.push("--json")
+        let again = app_invoke(cli, root, args)?
+        assert again.status == .Code(1) && std.json.decode<CliResponse>(again.stdout)?.errors[0] == issue
+
+        let editor: Vec<str> = ["editor", id.clone(), "--write", "--json"]
+        let data = std.json.decode<CliResponse>(scaffold_ok(cli, root, editor)?)?.data
+        assert data.get("rerun")? == argv
+        let path = data.get("files")?.at(0)?.as_str() ?? fail std.NotFound {}
+        let xml = std.sys.Fs.read_text("$root/$path")?
+        assert xml.contains("type=\"BloodTests\"") && xml.contains("target=\".\" test=\"$id\"")
+        let _ = scaffold_ok(cli, root, editor)?
+        // Reproduce JB Blood's directory target and exact test selection.
+        let jb = run_fixture(fixture_command("blood"), root, ["test", "--json", "--no-color", "--show-output", ".", "--exact", "-k=$id"])?
+        assert jb.status == .Code(1) && jb.stdout.contains(id) && jb.stdout.contains("\"failed\":1")
+        std.sys.write_text("$root/$path", "edited")?
+        assert app_invoke(cli, root, editor)?.status != .Code(0) && std.sys.Fs.read_text("$root/$path")? == "edited"
+
+        std.sys.write_text("$root/$file", test_source.replace("false", "true"))?
+        let _ = scaffold_ok(cli, root, args)?
+        std.sys.write_text("$root/package.blood", pkg.replace("\n}", "\n    deps: [Dep { name: \"html\", source: .Blood }]\n}"))?
+        let _ = compiler_ok(root, ["pkg", "lock"])?
+        let lock = std.sys.Fs.read("$root/package.lock")?
+        assert scaffold_ok(cli, root, ["docs", "--guide", "testing", "--search", "exact"])?.contains("exact")
+        assert scaffold_ok(cli, root, ["docs", "--api", "html", "--search", "Attr", "--json"])?.contains("html.Attr")
+        assert std.sys.Fs.read("$root/package.lock")? == lock
+    }
+}
+
+@timeout(ms: 300_000)
+test "reproduce saves only a verified one-file compiler error to a new directory" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("signal")?
+        std.sys.Fs.create_dir(root)?
+        std.sys.write_text("$root/package.blood", "Package {\n    name: \"signal\"\n    toolchain: \"0.0.24\"\n    caps: []\n}\n")?
+        let code = "namespace signal\npub fn number() -> u64 { \"private marker\" }\n"
+        std.sys.write_text("$root/cause.blood", code)?
+        let save: Vec<str> = ["reproduce", "cause.blood", "--output", "../issue", "--json"]
+        let preview = scaffold_ok(cli, root, ["reproduce", "cause.blood", "--json"])?
+        assert !preview.contains("private marker") && preview.contains("type_mismatch")
+        let dir = temp.join("issue")?
+        assert !std.sys.Fs.exists(dir)?
+        assert scaffold_ok(cli, root, save)?.contains("\"saved\":true")
+        assert std.sys.Fs.read_text("$dir/cause.blood")? == code
+        let check = run_fixture(fixture_command("blood"), dir, ["--json", "check", ".", "--frozen"])?
+        assert check.status != .Code(0) && check.stdout.contains("type_mismatch")
+        assert app_invoke(cli, root, save)?.status != .Code(0)
+        std.sys.write_text("$root/cause.blood", code.replace("\"private marker\"", "7"))?
+        assert app_invoke(cli, root, ["reproduce", "cause.blood"])?.status != .Code(0)
+    }
+}

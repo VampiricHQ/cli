@@ -152,6 +152,7 @@ priv fn attach_test_locations(app: Project, file: str, source: str, mut reply: R
             if suffix.trim().starts_with("{") || suffix.trim().starts_with("(") {
                 reply.body.errors[i].path = .Some(file.clone())
                 reply.body.errors[i].line = .Some(j + 1)
+                reply.body.errors[i].column = .Some(lines[j].len() - lines[j].trim_start().len() + 1)
                 break
             }
         }

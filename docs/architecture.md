@@ -6,6 +6,7 @@ This inventory follows the [registry](../commands.blood) into [dispatch](../main
 
 | Paths after `vamp` | Responsibility and checks |
 | --- | --- |
+| `editor`, `completions`, `reproduce` | [Developer tools](developer-tools.md) use the command registry, exact test identities and pinned compiler. Offline lookups and local run configurations never invoke a remote service. |
 | `help`, `commands`, `version`, `docs`, `docs serve`, `explain` | The CLI owns discovery, offline topics and diagnostic guidance. The [executable test](../dev/framework/test/command_contract_tests.blood) resolves each registered help page in an empty directory with no compiler on PATH. Documentation over MCP uses JSON-RPC on stdio. |
 | `blood run`, `blood bench`, `blood profile`, `blood pkg`, `map`, `show`, `pkg`, `guide`, `rewrite`, `toolchain`, `blood new`, `blood check`, `blood test`, `blood lint`, `blood build` | Native Blood commands inherit the terminal and use project compiler selection. Blood owns their options, output and exit codes. A specific Vamp package command takes precedence over the `pkg` fallback. |
 | `blood`, `blood list`, `blood current`, `blood install`, `blood default`, `blood use`, `blood pin`, `blood remove` | Blood provides installation and compiler selection. The CLI manages local pins, prints a shell export and retains removed versions for rollback. The [offline test](../dev/framework/test/blood_manager_smoke_tests.blood) exercises two compilers in an isolated home. |

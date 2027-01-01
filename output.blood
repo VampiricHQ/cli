@@ -22,6 +22,10 @@ priv struct Diagnostic {
     @std.Json(omit_empty) column: Option<u64> = .None
     @std.Json(omit_empty) hint: Option<str> = .None
     @std.Json(omit_empty) test_name: str = ""
+    @std.Json(omit_empty) package: str = ""
+    @std.Json(omit_empty) member: str = ""
+    @std.Json(omit_empty) blood: str = ""
+    @std.Json(omit_empty) rerun: Vec<str> = []
     @std.Json(omit_empty) seed: Option<u64> = .None
     @std.Json(omit_empty) replay: str = ""
     @std.Json(omit_empty) compiler_code: str = ""
@@ -33,6 +37,8 @@ priv struct Diagnostic {
 
 @derive(std.Json, Eq)
 priv struct Data {
+    @std.Json(omit_empty) rerun: Vec<str> = []
+    @std.Json(omit_empty) reproducer: Option<Reproducer> = .None
     @std.Json(omit_empty) project_setup: Option<SetupPlan> = .None
     @std.Json(omit_empty) workspace: Option<WorkspaceReport> = .None
     @std.Json(omit_empty) trial: Option<TrialReport> = .None

@@ -14,6 +14,7 @@ priv struct CommandInfo {
 @derive(Copy)
 priv enum Handler {
     Trial,
+    Editor, Reproduce, Completions,
     NativeBlood, Workspace, PkgReview, PkgChange, PkgRehearse, PkgPublish, StandaloneTool, Performance, ProjectSetup, Cloud, DbService, Blood, Run, Preview, Explain,
     DbVerify, SchemaMigrate,
     Add, ExtensionChange, Settings, Install, Update, Upgrade, ReleaseRehearsal, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview,
@@ -92,6 +93,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     entries.push(update_command("app update"))
     entries.push(update_command("web update"))
     entries.push(docs_command())
+    for command in move developer_commands() { entries.push(command) }
     entries.push(docs_server_command())
     entries.push(plugin_command())
     entries.push(destroy_command())
@@ -155,6 +157,7 @@ priv enum Action {
     Workspace(WorkspaceOptions), PkgReview(PkgReviewOptions), PkgChange(PkgChangeOptions), Performance(PerformanceRequest),
     ProjectSetup(ProjectSetupOptions), Cloud(CloudRequest), Deploy(DeployRequest), DbService(str), Blood(BloodRequest),
     Run(RunRequest), Add(AddOptions), ExtensionChange(str, ExtensionOptions), Settings(Option<bool>), Install, Update(UpdateRequest), Plugin(PluginRequest),
+    Editor(EditorOptions), Reproduce(ReproduceOptions), BloodDocs(DocOptions),
     DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), StaticPreview(PreviewOptions),
     Server(ServerRequest), Database(DatabaseRequest), SchemaPush(SchemaPushOptions), SchemaPull(SchemaPullOptions),
     AccessPush(AccessPushOptions), AccessPull(SchemaPullOptions),
@@ -340,7 +343,14 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 let _ = cli.parse<NoArgs>(args)?
                 .DocsServer
             },
-            .Docs => .Print(documentation(discovery(entries), cli.parse<DocOptions>(args)?)),
+            .Completions => .Print(completion_script(discovery(entries), args)),
+            .Editor => .Editor(cli.parse<EditorOptions>(args)?),
+            .Reproduce => .Reproduce(cli.parse<ReproduceOptions>(args)?),
+            .Docs => {
+                let opts = cli.parse<DocOptions>(args)?
+                if opts.guide is .Some || opts.api is .Some { local_doc_args(opts) }
+                else { .Print(documentation(discovery(entries), opts)) }
+            },
             .Explain => .Print(explain(cli.parse<ExplainOptions>(args)?)),
             .Help => .Print(help_topic(entries, cli.parse<HelpArgs>(args)?.command)),
             .Version => {

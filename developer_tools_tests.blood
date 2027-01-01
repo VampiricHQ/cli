@@ -1,0 +1,44 @@
+namespace vamp
+
+test "command completion scripts follow nested help and ignore arbitrary text" {
+    let commands = discovery(registry())
+    let db = completion_words(commands, "db")
+    assert db.contains("schema") && !db.contains("db")
+    assert completion_words(commands, "db schema").contains("pull")
+    assert completion_words(commands, "pkg").contains("publish")
+    assert completion_words(commands, "unknown").is_empty()
+    for shell in ["bash", "fish", "zsh"] {
+        let script = immediate(["completions", shell.clone()]).body.data.summary
+        assert script.contains("db schema") && script.contains("publish")
+        assert !script.contains("eval ") && !script.contains("shellcode")
+    }
+    assert immediate(["completions", "bash", "extra"]).status is .Usage
+    assert immediate(["completions", "unknown"]).status is .Usage
+}
+
+test "the editor escapes markup and exact reruns preserve one test argument" {
+    let name = "badge.a < b & \"quoted\""
+    let xml = editor_config("library", name)
+    assert xml.contains("target=\"library\"") && xml.contains("test=\"badge.a &lt; b &amp; &quot;quoted&quot;\"")
+    let issue = Diagnostic { code: "VAMP_TEST_FAILED", message: "", test_name: name.clone() }
+    assert rerun_argv("test", issue) == ["vamp", "test", "--exact", "-k", name.clone()]
+    issue.test_name = "unnamed test"
+    assert rerun_argv("test", issue) == ["vamp", "test"]
+    issue.test_name = "app.a b"
+    issue.replay = "bt1_7_app.a b_0_1"
+    assert rerun_argv("test", issue) == ["vamp", "test", "--replay", issue.replay.clone()]
+}
+
+test "guide and API searches stay local, bounded and separate from MCP topics" {
+    assert dispatch(["docs", "--guide", "list"]).action is .BloodDocs
+    assert dispatch(["docs", "--api", "sql.sqlite", "--search", "Open"]).action is .BloodDocs
+    let invalid: Vec<Vec<str>> = [["--guide", "list", "--api", "sql"], ["--api", "../app"], ["--guide", "testing", "--search", ""],
+        ["--api", "sql", "more"]]
+    for args in invalid {
+        let words: Vec<str> = ["docs"]
+        for arg in args { words.push(arg.clone()) }
+        assert immediate(words).status is .Usage
+    }
+    assert doc_excerpt("One\nTWO\nthree\ntwo", "two") == .Some("TWO\ntwo")
+    assert doc_excerpt("one", "absent") is .None
+}

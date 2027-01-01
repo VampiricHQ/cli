@@ -1,0 +1,84 @@
+namespace vamp
+
+@derive(std.Json)
+priv struct GuideTopic { id: str, title: str, summary: str }
+@derive(std.Json)
+priv struct GuideIndex { topics: Vec<GuideTopic> }
+@derive(std.Json)
+priv struct GuideSection { topic: str, text: str }
+@derive(std.Json)
+priv struct ApiEntry { name: str, visibility: str, sig: str, doc: str = "" }
+@derive(std.Json)
+priv struct ApiIndex { sigs: Vec<ApiEntry> }
+
+priv fn local_doc_args(options: DocOptions) -> Action {
+    let invalid = usage_error("docs", code: "VAMP_DOCS_QUERY", message: "Choose --guide TOPIC or --api PACKAGE and an optional --search TERM.", next: "vamp help docs")
+    if !options.words.is_empty() || (options.guide is .Some && options.api is .Some) { return .Print(invalid) }
+    let name = options.guide.clone() ?? options.api.clone() ?? ""
+    if !pkg_label(name) || name.len() > 100 || (options.search is .Some(term) && (term.trim().is_empty() || term.len() > 128)) { return .Print(invalid) }
+    .BloodDocs(options.clone())
+}
+
+priv fn doc_excerpt(text: str, search: str) -> Option<str> {
+    if search.is_empty() { return .Some(text.clone()) }
+    let result = ""
+    let count = 0u64
+    for line in text.lines() {
+        if !line.lower().contains(search) { continue }
+        if count > 0 { result.push("\n") }
+        result.push(line)
+        count += 1
+        if count == 10 { break }
+    }
+    if count == 0 { .None } else { .Some(result) }
+}
+
+// Explicit opt-in lookups. Never read the application from MCP's
+// static registry and never fetch packages for an offline docs lookup.
+priv fn local_doc_lookup(options: DocOptions) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let app = tool_project(std.sys.Fs.resolve(".")?)?
+    let query = (options.search.clone() ?? "").trim().lower()
+    let invalid = Diagnostic { code: "VAMP_DOCS_BLOOD", message: "No matching offline guide or public API in the pinned project.",
+        hint: .Some("Try vamp docs --guide list or vamp pkg info to check installed dependencies.") }
+    let topics: Vec<DocTopic> = []
+    let name = options.guide.clone() ?? options.api.clone() ?? fail invalid
+    let args: Vec<str> = if options.guide is .Some { ["--json", "guide", name.clone()] }
+        else { ["--json", "map", name.clone(), "--sig", "--docs", "--limit", "2000", "--frozen"] }
+    let cmd = tool_command(app.workspace, "blood", move args, app.pin)
+    let env = cmd.env ?? []
+    if !env.contains("BLOOD_OFFLINE=1") { env.push("BLOOD_OFFLINE=1") }
+    cmd.env = .Some(env)
+    let response = ToolRunner.run(cmd)?
+    if response.status != 0 { fail invalid }
+    if options.api is .Some {
+        let entries = std.json.decode<ApiIndex>(response.stdout) ?? fail invalid
+        for entry in entries.sigs {
+            if entry.visibility != "pub" || !entry.name.starts_with("$name.") { continue }
+            let summary = if entry.doc.is_empty() { entry.sig.clone() } else { "${entry.sig}\n${entry.doc}" }
+            if !query.is_empty() && !entry.name.lower().contains(query) && !summary.lower().contains(query) { continue }
+            topics.push(.{ name: entry.name.clone(), version: app.pin.clone(), summary, example: "vamp show ${entry.name} --docs" })
+            if topics.len() == 20 { break }
+        }
+    } else if name == "list" {
+        let index = std.json.decode<GuideIndex>(response.stdout) ?? fail invalid
+        for topic in index.topics {
+            if !query.is_empty() && !"${topic.id} ${topic.title} ${topic.summary}".lower().contains(query) { continue }
+            topics.push(.{ name: topic.id.clone(), version: app.pin.clone(), summary: topic.summary.clone(), example: "vamp docs --guide ${topic.id}" })
+        }
+    } else {
+        let guide = std.json.decode<GuideSection>(response.stdout) ?? fail invalid
+        if guide.topic != name { fail invalid }
+        let excerpt = doc_excerpt(guide.text, query) ?? fail invalid
+        topics.push(.{ name: name.clone(), version: app.pin.clone(), summary: excerpt, example: "vamp docs --guide $name" })
+    }
+    if topics.is_empty() { fail invalid }
+    success("docs", Data { topics })
+}
+
+priv fn execute_blood_docs(options: DocOptions) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try { local_doc_lookup(options)? } catch {
+        std.sys.IoError { .. } => failure("docs", invalid_manifest("package.blood", "accessible project pin")),
+        issue => failure("docs", issue),
+    }
+}

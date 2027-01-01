@@ -309,6 +309,13 @@ priv fn adapt_report(app: Project, name: str, child: ChildReport, options: Repor
             result.body.data.truncated = .Some(errors.seen.len() - errors.shown.len())
         }
         result.body.errors = errors.shown
+        for index in 0..result.body.errors.len() {
+            let rerun = rerun_argv(name, result.body.errors[index])
+            result.body.errors[index].package = app.name.clone()
+            result.body.errors[index].member = app.member.clone()
+            result.body.errors[index].blood = app.pin.clone()
+            result.body.errors[index].rerun = rerun
+        }
         if result.body.next.is_empty() && !result.body.errors[0].compiler_code.is_empty() {
             let command = compiler_command(result.body.errors[0])
             result.body.next.push(command.clone())

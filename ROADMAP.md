@@ -89,11 +89,11 @@ Follow the [Rails CLI](https://guides.rubyonrails.org/command_line.html) pattern
 
 ### 7. Developer tooling for people, editors and agents
 
-- [ ] **Share command metadata.** Generate shell completions from the same command registry used by [JB Blood](https://github.com/VampiricHQ/jb-blood), JSON help and the offline docs server.
-- [ ] **Reproduce failures.** Return the package, compiler pin, source position, test identity and rerun arguments in machine-readable failures. Reproduce a failed CI test from the editor and terminal.
-- [ ] **Explore Blood offline.** Search pinned compiler guides and installed dependency APIs from `vamp docs`. Provide a runnable plain Blood example and help extract a minimal compiler reproducer.
+- [x] **Share command metadata.** Generate Bash, Fish and Zsh completions and serve the same registry through JSON help and the offline MCP `command_schema` tool. Provide exact test run configurations for [JB Blood](https://github.com/VampiricHQ/jb-blood).
+- [x] **Reproduce failures.** Return the package, compiler pin, source position, test identity and rerun arguments in machine-readable failures. Reproduce a failed CI test from the editor and terminal.
+- [x] **Explore Blood offline.** Search pinned compiler guides and installed dependency APIs from `vamp docs`. Provide a runnable plain Blood example and help extract a minimal compiler reproducer.
 
-**Acceptance test** — Reproduce a failing test using its JSON report, find its dependency documentation offline and run the example without Web.
+**Passed on Linux x64 · 2027-01-01** — The [plain Blood example](docs/developer-tools.md) reproduced the same CI failure through JSON arguments and JB Blood's compiler invocation. The [executable tests](dev/framework/test/developer_tools_smoke_tests.blood) found installed HTML definitions offline and reproduced a compiler diagnostic with one file. The editor check ran headlessly.
 
 ### 8. Integrate Hemocortex clients and databases
 

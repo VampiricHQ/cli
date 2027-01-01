@@ -11,6 +11,8 @@ priv struct DocTopic {
 
 @derive(cli.Command)
 priv struct DocOptions {
+    guide: Option<str> = .None
+    api: Option<str> = .None
     search: Option<str>
     @cli.Command(positional: true)
     words: Vec<str>
@@ -18,10 +20,10 @@ priv struct DocOptions {
 
 priv fn docs_command() -> Command {
     Command { handler: .Docs, info: CommandInfo {
-        path: "docs", usage: "vamp docs TOPIC | --search TERM",
-        description: "Look up a local command, generator or recipe.",
-        arguments: ["[TOPIC ...]", "[--search TERM]"],
-        examples: ["vamp docs scaffold", "vamp docs --search test --json"],
+        path: "docs", usage: "vamp docs TOPIC | --search TERM | (--guide TOPIC | --api PACKAGE) [--search TERM]",
+        description: "Look up a local command, recipe, pinned Blood guide or installed public API offline.",
+        arguments: ["[TOPIC ...]", "[--search TERM]", "[--guide TOPIC]", "[--api PACKAGE]"],
+        examples: ["vamp docs scaffold", "vamp docs --search test --json", "vamp docs --guide testing", "vamp docs --api html --search text"],
     } }
 }
 

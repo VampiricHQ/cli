@@ -48,6 +48,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .Run(request) => provide { ToolRunner.Local } { execute_run(request, plan.json) },
         .Plugin(request) => provide { ToolRunner.Local } { execute_plugin(request) },
         .DocsServer => return serve_docs(),
+        .BloodDocs(options) => provide { ToolRunner.Local } { execute_blood_docs(options) },
+        .Editor(options) => provide { ToolRunner.Local } { execute_editor(options) },
+        .Reproduce(options) => provide { ToolRunner.Local } { execute_reproduce(options) },
         .Print(output) => output,
         .Generate(request) => generate_in_project(request),
         .Tool(tool) => provide { ToolRunner.Local, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
