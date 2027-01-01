@@ -87,6 +87,8 @@ Follow the [Rails CLI](https://guides.rubyonrails.org/command_line.html) pattern
 
 **Passed on Linux x64 · 2027-01-01** — The [trial test](dev/framework/test/trial_smoke_tests.blood) refused a mismatched SEO version, then ran a changed checkout with paired Web, Server and Studio. The same tests passed on the original pins. The app manifests, database and lock stayed unchanged. [Try a checkout](docs/trial.md).
 
+The community trial also passed with an author's example package beside the public module. A missing receipt and a changed vendor file both stopped the trial. A test that required the local edit passed locally and failed on the installed version.
+
 ### 7. Developer tooling for people, editors and agents
 
 - [x] **Share command metadata.** Generate Bash, Fish and Zsh completions and serve the same registry through JSON help and the offline MCP `command_schema` tool. Provide exact test run configurations for [JB Blood](https://github.com/VampiricHQ/jb-blood).
@@ -372,7 +374,7 @@ Test with a Hemocortex example app. Create a record in the app, edit it in Studi
 - [x] Export backend schema v1 with `vamp db schema pull`. Compare ordered table and column definitions with `--check PATH`. Exclude rows and keep definitions out of drift diagnostics.
 - [x] [Transfer API access](README.md#review-and-deploy-api-access) separately from schema changes. Use `vamp db access pull` to save or compare a private export, then `vamp db access push` to review policies and field visibility. Require both the approval code and the exact confirmation before applying.
 - [ ] Extend comparison to keys and indexes when the shared schema format supports them. Test changes to both independently.
-- [ ] Connect [offline schema comparison](README.md#compare-two-exports-offline) to a linked project. Generate a migration from supported changes, check the live target again before approval and record what was applied. Review access policies separately from schema v1. Keep local test records out of production.
+- [x] Connect [offline schema comparison](README.md#compare-two-exports-offline) to a linked project with [`vamp db schema migrate`](docs/client-verification.md#review-an-additive-migration). Review additive changes, recheck live state before applying and record what was applied. Review access policies separately from schema v1. No local test records are transferred.
 - Create isolated [preview branches](https://supabase.com/docs/guides/deployment/branching) for pull requests with separate credentials and seed data. Run migrations and tests in CI, promote reviewed changes through staging and production, then remove temporary environments.
 
 ### Proposed services and parity checks
@@ -393,7 +395,7 @@ The local Cloud editor lets us rehearse account and release workflows on loopbac
 - [x] Rehearse a local release from the CLI. Check an exact edition and retry or roll back through the editor’s existing queue. Verify that another CLI process and the dashboard agree after reopening the journal. The CLI suite supplies the worker outcome. The Cloud project also recorded a separate local Docker run with two editions and a rollback.
 
 - [x] [Preview a local build](README.md#preview-a-deployment) with `vamp deploy --dry-run --project garden`. Report the requested environment, build inputs, lock digest, command and output for static, native and mixed apps. Keep the remote project explicitly unverified.
-- [ ] Extend offline planning to Blood Web static and server apps and plain Blood HTTP services. Select a workspace member, show the asset root or start command, and verify the port, readiness and persistence requirements before proposing a host.
+- [x] Extend [offline planning](docs/cloud-operations.md) to Blood Web static and server apps and plain Blood HTTP services. Select a workspace member, show the asset root or start command, and verify the port, readiness and persistence requirements before proposing a host.
 - [ ] Connect a hosted account with `vamp cloud login` and `vamp cloud whoami`. Test cancellation, expiry, revoked access and logout with a disposable account. Check that diagnostics and JSON never contain credentials.
 - [ ] Link a disposable hosted project with `vamp cloud link`. Compare the project and role returned by the service with the plan. Refuse a different target, denied role or stale lock before uploading anything.
 - [ ] Operate an existing release first. Show the active revision, health and logs. Preview promotion or rollback against the expected revision and reject a stale approval. Disconnect after submission and verify that the dashboard, API and a new CLI session agree on the outcome.

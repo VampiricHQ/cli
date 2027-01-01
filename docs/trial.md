@@ -14,7 +14,10 @@ Web and Server must be sibling source packages matching the CLI release.
 For an extension, use a checkout of an installed package at its current
 version. A reviewed Git dependency becomes a local workspace member in
 the temporary copy. A community extension must retain its installed
-descriptor. No setup hook runs. Use the extension author workflow to
+descriptor. Vamp checks the installed files and license against the
+installation receipt. The local copy uses only the four public files.
+The author's example package stays outside the app. No setup hook runs.
+Use the extension author workflow to
 test a package before installing it.
 
 For Studio, supply a built executable. Vamp checks its MCP handshake
@@ -30,6 +33,7 @@ generator receipts. It omits development databases, environment files
 and caches. The first copy uses the selected components. The second
 uses the original app sources and frozen lock. A failed local run stops
 the trial. A failed or skipped test in either run prevents success.
+Both runs must select the same test names.
 
 Inspect `data.trial.local` and `data.trial.pinned` for component versions,
 source paths and SHA-256 digests. The reviewed Git reference reports the

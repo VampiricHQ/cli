@@ -55,6 +55,8 @@ priv fn trial_component(root: str, input: TrialInput) -> TrialInput
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let files: Vec<ReleaseFile> = []
     upgrade_inputs(root, input.component, mut files)?
+    let license = "${input.component}/LICENSE"
+    if inspect_path(root, license, false)? { files.push(digest_file(root, license)?) }
     files.sort_by { a, b => a.path.cmp(b.path) }
     if files.is_empty() { fail trial_error("Expected component sources.") }
     let result = input.clone()
@@ -64,10 +66,10 @@ priv fn trial_component(root: str, input: TrialInput) -> TrialInput
 
 // Run the exact same native selection twice. No checkout paths or
 // application credentials are added to the compiler's environment.
-priv fn trial_tests(root: str, selection: str, stage: str, studio: Option<str>) -> u64
+priv fn trial_tests(root: str, selection: str, stage: str, studio: Option<str>) -> Vec<str>
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let app = compatible_project(root)?
-    let inputs = upgrade_listing(root)?
+    let inputs = trial_listing(root, false)?
     let cmd = test_command(app, ["test", selection.clone(), "--engine", "native"], 0, true)
     if studio is .Some(path) {
         let env = cmd.env ?? []
@@ -76,12 +78,15 @@ priv fn trial_tests(root: str, selection: str, stage: str, studio: Option<str>) 
     }
     let output = ToolRunner.run(cmd)?
     let report = std.json.decode<Report>(output.stdout) ?? Report {}
-    if output.status != 0 || !complete_tests(report) || report.skipped > 0 {
+    if output.status != 0 || !complete_tests(report) || report.skipped > 0 || report.choices.len() != report.passed {
         fail Diagnostic { code: "VAMP_TRIAL_TEST", message: "The $stage run failed, selected no tests or skipped a case.",
             hint: .Some("Run vamp test $selection in the matching checkout and check the project pins.") }
     }
-    if upgrade_listing(root)? != inputs { fail trial_error("The $stage test modified staged sources or lockfile.") }
-    report.passed
+    if trial_listing(root, false)? != inputs { fail trial_error("The $stage test modified staged sources or lockfile.") }
+    let names: Vec<str> = []
+    for choice in report.choices { names.push(choice.name.clone()) }
+    names.sort_by { a, b => a.cmp(b) }
+    names
 }
 
 priv fn trial_run(options: TrialOptions) -> Reply
@@ -89,7 +94,7 @@ priv fn trial_run(options: TrialOptions) -> Reply
     let app = compatible_project(std.sys.Fs.resolve(".")?)?
     if app.plain || app.member != "." { fail trial_error("Run from a generated root Web application.") }
     let original_app = plan_upgrade(app, true)?
-    let inputs = upgrade_listing(app.root)?
+    let inputs = trial_listing(app.root)?
     let selection = options.test_path.clone() ?? "."
     if selection != "." && !inputs.any({ file => file.path == selection }) { fail trial_error("Choose a test from this application.") }
     let report = TrialReport { app: app.name.clone(), blood: app.pin.clone(), test_path: selection.clone(),
@@ -132,12 +137,15 @@ priv fn trial_run(options: TrialOptions) -> Reply
         local_studio = .Some(candidate_path)
         release_studio = .Some(released)
     }
-    report.local_passed = trial_tests(local, selection, "local", local_studio)?
-    if digest_file(pinned, "package.lock")?.sha256 != report.lock_sha256 || upgrade_listing(pinned)? != inputs {
+    let local_names = trial_tests(local, selection, "local", local_studio)?
+    report.local_passed = local_names.len()
+    if digest_file(pinned, "package.lock")?.sha256 != report.lock_sha256 || trial_listing(pinned)? != inputs {
         fail trial_error("The original input snapshot changed before the pinned run.")
     }
-    report.pinned_passed = trial_tests(pinned, selection, "release-pinned", release_studio)?
-    if upgrade_listing(app.root)? != inputs { fail trial_error("The app changed during the trial. Run again.") }
+    let pinned_names = trial_tests(pinned, selection, "release-pinned", release_studio)?
+    if pinned_names != local_names { fail trial_error("The local and pinned runs selected different tests.") }
+    report.pinned_passed = pinned_names.len()
+    if trial_listing(app.root)? != inputs { fail trial_error("The app changed during the trial. Run again.") }
     let summary = "${app.name}  Blood ${app.pin}  Local ${report.local_passed} passed  Pinned ${report.pinned_passed} passed"
     for item in report.local { summary.push("\n${item.component}  ${item.version}  ${item.source}  ${item.sha256}") }
     summary.push("\nRelease lock  ${report.lock_sha256}")

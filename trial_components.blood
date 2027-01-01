@@ -8,7 +8,7 @@ priv fn trial_member(manifest: str, workspace: str, lock: str, item: Extension) 
     if !installed_extension(item, manifest, lock)? { fail invalid }
     let marker = "    members: ["
     let member = "vendor/$name"
-    if workspace.count(marker) != 1 || workspace.contains(member) { fail invalid }
+    if workspace.count(marker) != 1 || workspace.contains(std.json.encode(member)) { fail invalid }
     let updated = workspace.replace(marker, "$marker\"$member\", ")
     let pair = manifest.split_once("Dep { name: \"$name\", source: .Git { ") ?? fail invalid
     let rest = pair.after.split_once(" }") ?? fail invalid
@@ -17,6 +17,42 @@ priv fn trial_member(manifest: str, workspace: str, lock: str, item: Extension) 
     let next = block.after.split_once("    }\n") ?? fail invalid
     if next.before.contains("LockedDep") { fail invalid }
     (local, updated, "${block.before}${next.after}")
+}
+
+// A pinned run must exercise the four installed public files, including
+// their license. Normal upgrade staging omits hidden receipts and licenses.
+priv fn trial_listing(root: str, verify: bool = true) -> Vec<ReleaseFile>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let inputs = upgrade_listing(root)?
+    let invalid = trial_error("Restore the installed community files and their matching receipt before running a trial.")
+    let receipts = state_entries(root, ".vamp/extensions", ".json")?
+    for entry in receipts {
+        let base = entry.strip_prefix("community-") ?? continue
+        let name = base.strip_suffix(".json") ?? fail invalid
+        if !community_name(name) { fail invalid }
+        let target = community_vendor(name)
+        let path = ".vamp/extensions/$entry"
+        let receipt = community_record(path, manifest_text("$root/$path")?, name)?
+        let _ = community_membership(manifest_text("$root/package.blood")?, name, false, true, false)?
+        let _ = community_membership(manifest_text("$root/workspace.blood")?, name, true, true, false)?
+        if !inspect_path(root, target, true)? || std.sys.Fs.list("$root/$target")?.len() != receipt.files.len() { fail invalid }
+        let source = read_community_extension("$root/$target")?
+        if source.details.name != name || source.details.version != receipt.version { fail invalid }
+        for file in receipt.files {
+            let digest = digest_file(root, "$target/${file.path}")?
+            if verify && digest.sha256 != file.digest { fail invalid }
+            if file.path == "LICENSE" { inputs.push(digest) }
+        }
+        inputs.push(digest_file(root, path)?)
+    }
+    for file in inputs {
+        if !file.path.starts_with("vendor/vamp_") || !file.path.ends_with("/$EXTENSION_DESCRIPTOR") { continue }
+        let parts = file.path.split("/")
+        let name = parts[1].strip_prefix("vamp_") ?? fail invalid
+        if parts.len() != 3 || !receipts.contains("community-$name.json") { fail invalid }
+    }
+    inputs.sort_by { a, b => a.path.cmp(b.path) }
+    inputs
 }
 
 priv fn trial_extension(local: str, pinned: str, dir: str, mut report: TrialReport)
@@ -32,20 +68,21 @@ priv fn trial_extension(local: str, pinned: str, dir: str, mut report: TrialRepo
         if string_field(manifest_text("$dir/workspace.blood")?, "workspace.blood", "toolchain")? != report.blood { fail invalid }
     }
     let files: Vec<Proposal> = []
-    vendor_files(dir, target, mut files)?
     let manifest = manifest_text("$local/package.blood")?
     let workspace = manifest_text("$local/workspace.blood")?
     if inspect_path(local, target, true)? {
-        if !workspace.contains("\"$target\"") || !manifest.contains("Dep { name: \"$name\"") ||
-            runtime_version(manifest_text("$local/$target/package.blood")?, name)? != version { fail invalid }
-        let descriptor = "vamp.extension.json"
-        if !inspect_path(local, "$target/$descriptor", false)? ||
-            manifest_text("$dir/$descriptor")? != manifest_text("$local/$target/$descriptor")? { fail invalid }
+        let source = read_community_extension(dir)?
+        if source.details.name != slug || !inspect_path(pinned, ".vamp/extensions/community-$slug.json", false)? ||
+            upgrade_file(source.files, EXTENSION_DESCRIPTOR)? != manifest_text("$pinned/$target/$EXTENSION_DESCRIPTOR")? { fail invalid }
+        for input in source.files {
+            files.push(.{ path: "$target/${input.path}", content: input.content.clone() })
+        }
         report.pinned.push(trial_component(pinned, .{ component: target.clone(), source: target.clone(), version: version.clone() })?)
         std.sys.Fs.remove_tree("$local/$target")?
     } else {
         let item = find_extension(slug) ?? fail invalid
         if version != item.version { fail invalid }
+        vendor_files(dir, target, mut files)?
         let lock = manifest_text("$local/package.lock")?
         let (pkg_local, members, resolved) = trial_member(manifest, workspace, lock, item)?
         std.sys.write_text("$local/package.blood", pkg_local)?
