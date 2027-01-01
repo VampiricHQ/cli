@@ -93,6 +93,9 @@ jobs:
             vamp/tool_project_tests.blood vamp/project_setup_tests.blood vamp/setup_restore_tests.blood \
             vamp/deployment_tests.blood vamp/publication_plan_tests.blood vamp_image \
             vamp/canvas_release_tests.blood vamp/canvas_mcp_tests.blood vamp/cloud_follow_tests.blood
+          # Check the exact paired runtime offline. The second factory test needs a fresh real app.
+          blood test --frozen --engine native vamp/factory_tests.blood -k 'factory recognizes only' | tee "$TMPDIR/factory.log"
+          grep -F 'picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0' "$TMPDIR/factory.log"
           # Blood exits successfully for a skipped test. Require both executions.
           blood test --frozen --engine native test/blood_manager_smoke_tests.blood test/setup_smoke_tests.blood | tee "$TMPDIR/offline.log"
           grep -F 'picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0' "$TMPDIR/offline.log"

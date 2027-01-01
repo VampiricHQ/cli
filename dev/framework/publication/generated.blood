@@ -281,7 +281,7 @@ priv fn database_action(action: Action, path: str) -> vamp_web.DatabaseReport
         provide { vamp_hemocortex.Open(path) } { return apply_hemocortex(action, entries)? }
     }
     if action == .Status {
-        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
+        provide { sql.sqlite.Open(path, .{}) } {
             return vamp_web.DatabaseReport { migrations: migration_history(entries)? }
         }
     }
@@ -290,7 +290,7 @@ priv fn database_action(action: Action, path: str) -> vamp_web.DatabaseReport
     let lock = std.sys.Fs.try_lock_path(path) ?? fail sql.Error.Connection
     let .Some(guard) = lock else { fail .Busy }
     defer guard.release()
-    provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
+    provide { sql.sqlite.Open(path, .{}) } {
         let rows = migration_history(entries)?
         let applied = 0u64
         if action == .Migrate || action == .Prepare { applied = sql.migrate(entries)? }

@@ -3,7 +3,7 @@ namespace vamp
 // Exactly one verified Web/Server inventory per build. Regenerate from a
 // fresh publication with factory_tests.blood when the paired sources change.
 // The release adapter supplies its own pin and fresh-template adjustment.
-priv const FACTORY_RUNTIME: str = "303d3867bd65f32d5db1b0a7a3321f76a18a48b32d84a405ef92979b050d4ce2"
+priv const FACTORY_RUNTIME: str = "736a1f6d84f4d8b51a93220febe9eb5cd2f6a20a016506847ecf5a3d9b55312d"
 
 // Current templates already have the operator. Fail closed if a stale
 // packed template would dispatch operations without its provider.

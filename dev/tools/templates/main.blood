@@ -226,6 +226,7 @@ fn publication_package(manifest: str, extensions: str) -> str fails { std.sys.Io
         name: "vamp_publication"
         version: "${version.before}"
         caps: [.Clock, .Fs, .Net, .Random, .Stdio]
+        test_caps: [.Env, .Clock, .Fs, .Net, .Random, .Stdio]
         deps: [
             Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/VampiricHQ/vamp_hemocortex.git", rev: "${revision.before}" }, caps: [.Clock, .Fs, .Net] },
             Dep { name: "vamp_seo", source: .Git { url: "https://github.com/VampiricHQ/vamp_seo.git", tag: "v0.0.1" } },

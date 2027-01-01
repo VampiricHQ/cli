@@ -139,6 +139,8 @@ The community trial also passed with an author's example package beside the publ
 
 **Blood 0.0.30 · 2027-01-01** — The [source build](README.md#build-from-source) now pairs Web [5b77288](https://github.com/VampiricHQ/web/commit/5b77288ab668d528b7d88feb64711e6b1223bfdc) with a build-only [image compatibility patch](dev/image-0.0.7.patch). The lock stayed unchanged on fetch. All 21 image tests and both offline compiler and setup checks passed. The [compiler test](dev/framework/test/blood_manager_smoke_tests.blood) verifies that the 0.0.30 launcher refuses an implicit downgrade and accepts an explicitly selected 0.0.28 compiler. The archive and example results above apply to the earlier toolchain.
 
+**Static starter · 2027-01-01** — With [the paired build](README.md#build-from-source), `vamp new sample --yes` passed boot checks and `vamp check --lint` checked 17,094 definitions without findings. The generated app and the [offline template test](factory_tests.blood) agreed on the new runtime fingerprint. The starter lock digest stayed the same. Both fingerprint tests passed and `vamp build --release` exported three pages and six files. CI checks the template fingerprint on each push to main.
+
 ## Architecture checks for existing and new features
 
 Review every command family, including completed roadmap items. Fix gaps in the owning component, add regression tests and record the tested versions and results. Keep these checks open until the existing workflows have been verified.

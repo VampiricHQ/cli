@@ -3,6 +3,7 @@ Package {
     name: "vamp_publication"
     version: "0.0.21"
     caps: [.Clock, .Fs, .Net, .Random, .Stdio]
+    test_caps: [.Env, .Clock, .Fs, .Net, .Random, .Stdio]
     deps: [
         Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/VampiricHQ/vamp_hemocortex.git", rev: "80f44d0c6e953e8eaf6f032cc5328f6141d9adb7" }, caps: [.Clock, .Fs, .Net] },
         Dep { name: "vamp_seo", source: .Git { url: "https://github.com/VampiricHQ/vamp_seo.git", tag: "v0.0.1" } },

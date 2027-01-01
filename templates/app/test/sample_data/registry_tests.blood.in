@@ -92,7 +92,7 @@ priv fn run_fixtures(directory: str) -> vamp_web.FixtureReport
     let fd = std.sys.Fs.open(path, .CreateNew)?
     std.sys.Fs.close_quiet(move fd)
     try {
-        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), FixtureRecorder } {
+        provide { sql.sqlite.Open(path, .{}), FixtureRecorder } {
             let _ = sql.migrate(migrations())?
             load_fixture_rows(entries, order)
         }

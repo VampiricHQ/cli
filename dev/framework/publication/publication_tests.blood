@@ -118,8 +118,8 @@ test "published feed tags are unique short lowercase URL labels" {
 }
 
 test "the in-process renderer uses the specified root, brand and browser with a real Hemocortex file" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
-        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-factory-publication")?
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let root = temp.path()
         let db = "$root/storage/databases/development.hcx"
