@@ -8,9 +8,9 @@
 
 Our ambition is to make Vamp CLI **the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem**. We want one command to take you from choosing a Blood version to creating, testing, building and deploying a project. Blood version management should work in any Blood project, even one that doesn’t use Web.
 
-**Vamp CLI 0.0.20** creates and runs Web apps, installs extensions, opens Hemocortex Studio, runs tests and builds release packages.
+**Vamp CLI 0.0.21** creates and runs Web apps, installs extensions, opens Hemocortex Studio, runs tests and builds release packages.
 
-Vamp CLI 0.0.20 also [manages Blood versions](#manage-blood-toolchains), [starts local database services](#open-hemocortex-studio), [reviews backend schemas](#check-a-hemocortex-backend-schema) and [previews deployments](#preview-a-deployment). Check `vamp commands --json` for the options in your build.
+Vamp CLI 0.0.21 also [manages Blood versions](#manage-blood-toolchains), [starts local database services](#open-hemocortex-studio), [reviews backend schemas](#check-a-hemocortex-backend-schema) and [previews deployments](#preview-a-deployment). Check `vamp commands --json` for the options in your build.
 
 **[Hemocortex Studio](#open-hemocortex-studio)** — Run `vamp db studio` to open a local Hemocortex database in your browser. Edit records and connect your app to the same server.
 
@@ -48,16 +48,16 @@ The [script](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/install.s
 
 ### Manual installation
 
-Download [Vamp CLI 0.0.20 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.20/vamp-0.0.20-linux-x64.tar)
-and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.20/SHA256SUMS)
+Download [Vamp CLI 0.0.21 for Linux x64](https://github.com/VampiricHQ/cli/releases/download/v0.0.21/vamp-0.0.21-linux-x64.tar)
+and [SHA256SUMS](https://github.com/VampiricHQ/cli/releases/download/v0.0.21/SHA256SUMS)
 into the same directory. The bundle includes `bin/vamp` and `bin/hc_studio`.
 From that directory, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  mkdir vamp-0.0.20 &&
-  tar -xf vamp-0.0.20-linux-x64.tar -C vamp-0.0.20 &&
-  ./vamp-0.0.20/bin/vamp install
+  mkdir vamp-0.0.21 &&
+  tar -xf vamp-0.0.21-linux-x64.tar -C vamp-0.0.21 &&
+  ./vamp-0.0.21/bin/vamp install
 ```
 
 This verifies the manifest and installs Vamp, Hemocortex Studio and the matching
@@ -100,14 +100,14 @@ For application development install Blood 0.0.24 and run the
 Vamp selects this installed toolchain for its Blood commands without
 changing the compiler you use outside Vamp.
 
-Vamp CLI 0.0.20 selects Blood 0.0.24 for Web tools, including staged
+Vamp CLI 0.0.21 selects Blood 0.0.24 for Web tools, including staged
 builds, checks and tests. Automatic toolchain installation stays disabled.
 
 ```sh
 vamp new journal
 ```
 
-In **0.0.20**, press Enter four times or run `vamp new journal --yes`
+In **0.0.21**, press Enter four times or run `vamp new journal --yes`
 to create a static Hemocortex blog with Studio, daisyUI and
 [automatic enhancement](#create-an-independent-app). The first build
 needs access to the pinned Hemocortex packages.
@@ -192,7 +192,7 @@ and exit 1. See `vamp cloud` for the command list.
 
 ## Build from source
 
-Use Blood 0.0.24, CLI v0.0.20 and [Web fd18283](https://github.com/VampiricHQ/web/tree/fd1828385a659fbab7a5ae2e9e20b72ad20a6363). The patch below sets the shared distribution version in the temporary copy. Start with the Web checkout next to this one or set WEB_ROOT.
+Use Blood 0.0.24, CLI v0.0.21 and [Web fd18283](https://github.com/VampiricHQ/web/tree/fd1828385a659fbab7a5ae2e9e20b72ad20a6363). The patch below sets the shared distribution version in the temporary copy. Start with the Web checkout next to this one or set WEB_ROOT.
 
 ```sh
 work=$(mktemp -d)
@@ -229,7 +229,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.20-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.21-linux-x64.tar -C tmp/extracted
 VAMP_TEST_STUDIO_BUNDLE="$PWD/tmp/extracted" blood test --frozen --engine native \
   -k "an extracted bundle installs Vamp" test/studio_smoke_tests.blood
 tmp/extracted/bin/vamp install

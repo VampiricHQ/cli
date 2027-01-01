@@ -1,29 +1,29 @@
 diff --git i/framework/server/package.blood w/framework/server/package.blood
-index e7153ec..026d9eb 100644
+index e7153ec..d91baa1 100644
 --- i/framework/server/package.blood
 +++ w/framework/server/package.blood
 @@ -1,6 +1,6 @@
  Package {
      name: "vamp_server"
 -    version: "0.0.19"
-+    version: "0.0.20"
++    version: "0.0.21"
      caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
      deps: [
          Dep { name: "vamp_web", caps: [] },
 diff --git i/framework/web/package.blood w/framework/web/package.blood
-index 3897287..b0ad3b4 100644
+index 3897287..66471fa 100644
 --- i/framework/web/package.blood
 +++ w/framework/web/package.blood
 @@ -1,6 +1,6 @@
  Package {
      name: "vamp_web"
 -    version: "0.0.19"
-+    version: "0.0.20"
++    version: "0.0.21"
      caps: []
      deps: [Dep { name: "html", source: .Blood }]
      // vamp:begin workspace tests
 diff --git i/framework/web/version.blood w/framework/web/version.blood
-index 2c20000..74ebb0d 100644
+index 2c20000..50abd89 100644
 --- i/framework/web/version.blood
 +++ w/framework/web/version.blood
 @@ -1,4 +1,4 @@
@@ -31,9 +31,9 @@ index 2c20000..74ebb0d 100644
 
  /// Version shared by the framework and both executables.
 -pub fn version() -> str { "0.0.19" }
-+pub fn version() -> str { "0.0.20" }
++pub fn version() -> str { "0.0.21" }
 diff --git i/framework/web/version_tests.blood w/framework/web/version_tests.blood
-index af021ef..fd6fdec 100644
+index af021ef..5e1cda3 100644
 --- i/framework/web/version_tests.blood
 +++ w/framework/web/version_tests.blood
 @@ -1,5 +1,5 @@
@@ -41,5 +41,5 @@ index af021ef..fd6fdec 100644
 
  test "the framework reports its release" {
 -    assert version() == "0.0.19"
-+    assert version() == "0.0.20"
++    assert version() == "0.0.21"
  }
