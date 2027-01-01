@@ -405,7 +405,9 @@ Use the [Supabase product areas](https://supabase.com/docs) as a checklist for f
 
 ## In development · Vampiric Cloud
 
-The local Cloud editor lets us rehearse account and release workflows on loopback. The [account and project tests](dev/framework/test/cloud_smoke_tests.blood) target a disposable local instance. Hosted access and deployments require separate verification.
+Canvas uses the editor's site MCP tools. The [hosting account and project tests](dev/framework/test/cloud_smoke_tests.blood) need a separate development build of the loopback editor with the hosting CLI routes. Hosted sign-in, preview deployment, public routing and promotion still need service support and a disposable hosted project.
+
+**Canvas compatibility · 2027-01-01** — Vamp [`097375e`](https://github.com/VampiricHQ/cli/commit/097375ee5184907f5e07e191ad4397c6ceb4354f), built with Blood 0.0.24 and Web 0.0.21, passed the [two-release test](docs/cloud-operations.md#repeat-the-editor-test) on fresh Cloud editors built with Blood 0.0.24 and 0.0.30. Each run verified the local site URLs and the previous snapshot after publication. All 39 focused CLI tests, three executable checks and seven guide checks passed. Lint reported no findings.
 
 - [x] Exchange a dashboard code for a local session, verify ownership, bind the project and lockfile, and revoke the session. The [account checks](dev/framework/test/cloud_smoke_tests.blood) cover cancelled and superseded codes. Cloud's local service tests cover expiry. [Short commands](cloud_aliases_tests.blood) share the session and approval rules with `vamp cloud`.
 - [x] Rehearse, retry and roll back checks through the local queue. Repeating an approved submission returned the existing check. A stale approval was refused. The CLI suite supplies worker outcomes. The separate Docker runs above used the development editor and a real worker.
