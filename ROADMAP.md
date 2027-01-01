@@ -424,6 +424,18 @@ Canvas uses the editor's site MCP tools. The [hosting account and project tests]
 
 Keep hosted actions disabled until the corresponding service and disposable-project tests are available.
 
+### Hosted app commands
+
+**Milestone 9 · proposed Heroku-style workflow.** Extend the existing Cloud client. Keep the same validation, output and exit codes for short commands and their `vamp cloud` forms. Preserve offline `vamp deploy --dry-run`, local rehearsal and the separate `vamp db rollback` workflow.
+
+- [ ] **Sign in with `vamp login`** (`vamp cloud login`). Verify identity, link the project and show the target environment. Exercise cancellation, logout and revoked access.
+- [ ] **Deploy with `vamp deploy`** (`vamp cloud deploy`). Review the pinned build and target, submit once and follow status. Disconnect after submission and recover the same operation from a fresh session.
+- [ ] **Inspect with `vamp logs`** (`vamp cloud logs`). Select a release, filter build or runtime output, limit lines and follow with `--tail`. Test reconnect, redaction and revoked access.
+- [ ] **Restart with `vamp restart`** (`vamp cloud restart`). Identify the process and current release. Verify readiness without rebuilding and report a failed restart.
+- [ ] **Recover with `vamp rollback`** (`vamp cloud rollback`). Show release history, select a retained healthy release by ID and check the expected current revision. Explain that app rollback leaves database state intact.
+
+Use the same service operations as the dashboard. Require explicit production approval, noninteractive equivalents and stable `--json` results with project, environment, operation ID, release and outcome where applicable. Test stale approvals, denied roles and duplicate submissions. Compare status with the API and dashboard after the client exits. Keep hosted credentials optional for local and self-hosted apps.
+
 ### Managed Hemocortex
 
 - Provision projects by region and compute size. Manage connection pooling, replicas, scaling, network restrictions, TLS and custom domains.
