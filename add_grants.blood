@@ -1,0 +1,102 @@
+namespace vamp
+
+// Blood grants a capability once per target, even when two dependencies
+// reach it. A direct dependency grants that access on its Dep instead.
+priv struct ExtensionGrant {
+    via: str
+    target: str
+    authority: str
+}
+
+priv fn reviewed_transitive_grants() -> Vec<ExtensionGrant> {
+    let network = "caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]"
+    let image = "caps: [.Fs, .Process]"
+    [
+        .{ via: "content", target: "image", authority: image.clone() },
+        .{ via: "media", target: "image", authority: image.clone() },
+        .{ via: "media", target: "s3", authority: network.clone() },
+        .{ via: "redis", target: "throttle", authority: "caps: [.Clock, .Fs, .Stdio]" },
+        .{ via: "retrieval", target: "llm", authority: network.clone() },
+        .{ via: "retrieval", target: "mcp", authority: network.clone() },
+        .{ via: "signin", target: "auth", authority: "allow_ffi: true" },
+        .{ via: "signin", target: "oidc", authority: "$network, allow_ffi: true" },
+        .{ via: "webhooks", target: "resend", authority: network.clone() },
+        .{ via: "webhooks", target: "stripe", authority: network.clone() },
+    ]
+}
+
+priv fn grant_literal(rule: ExtensionGrant) -> str {
+    "Grant { via: [\"vamp_${rule.via}\", \"vamp_${rule.target}\"], ${rule.authority} }"
+}
+
+priv fn extension_grants(name: str) -> Vec<str> {
+    if name == "postgres" { return [POSTGRES_GRANT] }
+    if name == "hemocortex" { return [HC_CLIENT_GRANT, HC_ENGINE_GRANT] }
+    let grants = Vec.new<str>()
+    for rule in reviewed_transitive_grants() {
+        if rule.via == name { grants.push(grant_literal(rule)) }
+    }
+    grants
+}
+
+priv fn direct_extension(manifest: str, name: str) -> bool {
+    for row in manifest.lines() {
+        if row.trim().starts_with("Dep { name: \"vamp_$name\",") { return true }
+    }
+    false
+}
+
+// Recognize only exact reviewed grants. Reject conflicting authority or
+// uncertain ownership instead of editing an application-specific grant.
+priv fn existing_grant(workspace: str, manifest: str, rule: ExtensionGrant, adding: str) -> Option<str> fails { Diagnostic } {
+    let target = "\"vamp_${rule.target}\""
+    let count = workspace.count(target)
+    if count == 0 { return .None }
+    let conflict = plan_problem("workspace.blood", "Review the grant for vamp_${rule.target}. Keep one approved path per indirect dependency.")
+    if count != 1 { fail conflict }
+    for candidate in reviewed_transitive_grants() {
+        if candidate.target != rule.target || candidate.authority != rule.authority { continue }
+        if candidate.via != adding && !direct_extension(manifest, candidate.via) { continue }
+        let grant = grant_literal(candidate)
+        for line in workspace.lines() {
+            let row = line.trim()
+            if (row.strip_suffix(",") ?? row) == grant { return .Some("$line\n") }
+        }
+    }
+    fail conflict
+}
+
+priv fn plan_companion_grants(state: Snapshot, name: str, manifest: str, mut plan: Plan, removing: bool = false)
+    fails { Diagnostic } {
+    let before = original(state, "workspace.blood")? ?? fail plan_problem("workspace.blood", "Restore the app workspace")
+    let after = before.clone()
+    let changes = Vec.new<str>()
+    let marker = "    grants: [\n"
+    let missing = ""
+    let seen = Vec.new<str>()
+    for rule in reviewed_transitive_grants() {
+        if removing {
+            if rule.target != name || !direct_extension(manifest, rule.via) { continue }
+        } else if rule.via != name && rule.target != name { continue }
+        if seen.contains(rule.target) { continue }
+        seen.push(rule.target.clone())
+        let current = existing_grant(before, manifest, rule, name)?
+        if !removing && rule.target == name {
+            // Adding Image after Content or Media moves the exact same
+            // approval to its new direct Dep in the same transaction.
+            if current is .Some(line) {
+                after = after.replace(line, "")
+                changes.push("move the vamp_$name grant to its direct dependency")
+            }
+        } else if current is .None && (removing || !direct_extension(manifest, rule.target)) {
+            let grant = grant_literal(rule)
+            missing.push("        $grant,\n")
+            changes.push("add $grant")
+        }
+    }
+    if changes.is_empty() { return }
+    if before.count(marker) != 1 { fail plan_problem("workspace.blood", "Keep a single generated grants list.") }
+    if !missing.is_empty() { after = after.replace(marker, "$marker$missing") }
+    plan.edits.push(.{ change: .{ path: "workspace.blood", operation: "update", reason: std.text.join(changes, ", ") },
+        before: .Some(before), after: .Some(after) })
+}

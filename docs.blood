@@ -108,6 +108,11 @@ priv fn recipes() -> Vec<Recipe> {
         let local = if bundled_setup(item.name) is .Some(script) {
             "After installation, press Enter to run setup.blood. ${script.summary} Retry with vamp add ${item.name} --setup."
         } else { "No local setup prompt." }
+        let grants = extension_grants(item.name)
+        if !grants.is_empty() {
+            local.push("\n  vamp add reviews workspace grants. For a manual install, add these entries to workspace.blood grants first. Omit paths covered by direct dependencies or existing grants.")
+            for grant in grants { local.push("\n  $grant") }
+        }
         result.push(Recipe { name: item.name.clone(), command: "add", summary: "${item.purpose}\n  $local\n  ${extension_install(item)}",
             example: "vamp add ${item.name} --dry-run", related: ["vamp check", "vamp test", "vamp docs extensions"] })
     }

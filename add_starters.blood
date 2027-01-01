@@ -5,7 +5,7 @@ priv fn extension_starter(name: str, app: str) -> Proposal {
     let place = match name {
         "admin" => "admin",
         "permissions" => "permissions",
-        "daisyui" | "markdown" | "image" | "seo" | "icons" => "pages",
+        "daisyui" | "markdown" | "image" | "seo" | "icons" | "theme" | "job_dashboard" => "pages",
         _ => "services",
     }
     let body = match name {
@@ -183,7 +183,7 @@ priv fn extension_chat(model: str, messages: [vamp_llm.Message]) -> vamp_llm.Mes
         "mcp" => MCP_ADAPTER,
         "sqlite" => SQLITE_ADAPTER,
         "hemocortex" => HEMOCORTEX_ADAPTER,
-        _ => "",
+        _ => source_extension_starter(name),
     }
     Proposal { path: "app/$place/vamp_$name.blood", content: "namespace $app\n\n$body" }
 }

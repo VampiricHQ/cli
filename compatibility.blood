@@ -21,13 +21,15 @@ priv fn distribution_web() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     .Some("$root/framework/web")
 }
 
-priv fn prior_jobs_version() -> Option<str> {
-    if vamp_web.version() == "0.0.21" { .Some("0.0.20") } else { .None }
+priv fn prior_jobs_versions() -> Vec<str> {
+    if vamp_web.version() == "0.0.22" { ["0.0.20", "0.0.21"] } else { [] }
 }
 
 priv fn compatibility_summary() -> str {
-    let jobs = if prior_jobs_version() is .Some(version) {
-        " For vamp jobs only, Web and Server may both use $version."
+    let versions = prior_jobs_versions()
+    let jobs = if !versions.is_empty() {
+        let supported = std.text.join(versions, " or ")
+        " For vamp jobs only, Web and Server may both use $supported."
     } else { "" }
     "vamp and both libraries ${vamp_web.version()}, Blood $VAMP_BLOOD, plugin $BINDING_VERSION, app template $APP_TEMPLATE, receipt $APP_RECEIPT.$jobs Run vamp doctor in the app before upgrading. Each generator tracks its own template revision."
 }
@@ -81,9 +83,9 @@ priv fn compatibility_issue(app: Project, jobs: bool = false) -> Option<Diagnost
         let source = manifest_text("$root/$path") ?? return issue
         if (string_field(source, path, "name") ?? "") != member { return issue }
         let version = string_field(source, path, "version") ?? return issue
-        // Both releases share the jobs, worker and schedule protocol. The
+        // These releases share the jobs, worker and schedule protocol. The
         // Web manifest selects the pair and Server must match it exactly.
-        if jobs && member == "vamp_web" && prior_jobs_version() == .Some(version.clone()) {
+        if jobs && member == "vamp_web" && prior_jobs_versions().contains(version) {
             expected = version.clone()
         }
         if version != expected { return issue }

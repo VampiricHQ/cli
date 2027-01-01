@@ -14,7 +14,7 @@ blood check
 blood lint
 blood test
 blood run
-blood run -- --verify tmp/vamp-0.0.21-linux-x64.tar
+blood run -- --verify tmp/vamp-0.0.22-linux-x64.tar
 ```
 
 To choose another output directory, use `blood run -- --out DIRECTORY`.
@@ -66,12 +66,16 @@ VAMP_TEST_FACTORY_APP=/absolute/path/to/sample \
   blood test --frozen --engine native --show-output vamp/factory_tests.blood
 VAMP_TEST_AUTO_CLI=/absolute/path/to/extracted/bin/vamp \
   blood test --frozen --engine native test/automatic_browser_tests.blood
+VAMP_TEST_EXTENSION_CLI=/absolute/path/to/extracted/bin/vamp \
+  blood test --frozen --engine native --show-output test/extension_install_smoke_tests.blood
 VAMP_TEST_LIGHTHOUSE_CLI=/absolute/path/to/extracted/bin/vamp \
   blood test --frozen --engine native test/lighthouse_smoke_tests.blood
 VAMP_TEST_PREVIOUS_CLI=/absolute/path/to/previous/bin/vamp \
   VAMP_TEST_UPGRADE_CLI=/absolute/path/to/extracted/bin/vamp \
   blood test --frozen --engine native test/publication_upgrade_smoke_tests.blood
 ```
+
+The extension test needs Git access to the published tags and Botan 3 for linked sign-in. It runs a dry run, installs each package in an independent app, checks its lock entry and replays installation over an edited starter. Set `VAMP_TEST_EXTENSION_NAME=cart` to focus on one case.
 
 The browser test needs matching Chromium and ChromeDriver executables.
 Use the two complete distributions for the publication upgrade test. It checks
@@ -99,7 +103,7 @@ updater performs both checks before installation.
 
 ```sh
 mkdir extracted
-tar -xf tmp/vamp-0.0.21-linux-x64.tar -C extracted
+tar -xf tmp/vamp-0.0.22-linux-x64.tar -C extracted
 extracted/bin/vamp install
 vamp version
 vamp docs db studio
