@@ -74,6 +74,7 @@ vamp deploy --dry-run</code></pre>"#)
     assert report.errors.len() == 2 && report.errors[0].code == "hosted_unavailable"
     assert report.errors[1].code == "hosted_unavailable"
     assert hosted("cloud whoami", "cloud whoami", true)
+    assert !hosted("cloud canvas", "cloud canvas --assets dist", true)
     assert !hosted("cloud whoami", "cloud whoami", false)
 }
 

@@ -29,6 +29,47 @@ from the public inventory and leaves them on disk. Review host-specific
 header rules separately. Keep credentials, source, databases and symlinks
 outside public directories. Review all files before sharing an export.
 
+## Review a Canvas export
+
+Unpack the public files from a reviewed Canvas release into `dist/`, or
+use the output from its local renderer. Keep the private Build JSON and
+drafts outside this directory. From the parent directory, run
+
+```sh
+vamp cloud canvas --assets dist --origin https://garden.example --max-bytes 2000000 --json
+vamp preview --port 8080
+```
+
+The first command reads files only. It works without a project, compiler,
+network or login. The second serves `dist/` on loopback for visual review.
+Use the actual site origin to check absolute links to your site. Vamp checks
+root-relative and page-relative links, HTML resource paths, Canvas refresh
+redirects, sharing images and stylesheet `url()` references. It skips other
+origins and fragment targets.
+
+Save `data.canvas.sha256` from a trusted review. It identifies the sorted
+public file inventory in `vampiric.cloud/static-v1` format. The CMS snapshot
+and the build receipt each have their own digest. Compare a later export
+against the saved value, even if the total size is unchanged.
+
+```sh
+vamp cloud canvas --assets dist --origin https://garden.example --max-bytes 2000000 \
+  --expect "$REVIEWED_SHA256" --draft-markers tmp/drafts.txt --json
+```
+
+Choose unique draft-only slugs or phrases. Store one literal per line in
+the private marker file (1–32 markers, up to 4 KiB total). The check looks
+for exact, case-sensitive matches in public paths and UTF-8 HTML, CSS, SVG,
+XML, JSON and text files. It never prints markers or page contents.
+Encoded variants, images and other binary content require manual review.
+Only Cloud can verify CMS permissions, revision freshness and approval.
+
+The total budget includes HTML and assets. The maximum is 200 MiB across
+25,000 files and 2,048 directories. Inspected text files are limited to
+16 MiB each. Use plain files with a nonempty root `index.html`. Keep script
+bundles, symlinks and hidden files out of this profile. A failed review
+exits 1. Invalid command options exit 2. Neither command uploads the site.
+
 ## Stateless HTTP services
 
 For an HTTP package named `weather`, choose an unused port from 1024 through

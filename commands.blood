@@ -13,7 +13,7 @@ priv struct CommandInfo {
 
 @derive(Copy)
 priv enum Handler {
-    Trial,
+    Trial, Canvas,
     Editor, Reproduce, Completions,
     NativeBlood, Workspace, PkgReview, PkgChange, PkgRehearse, PkgPublish, StandaloneTool, Performance, ProjectSetup, Cloud, DbService, Blood, Run, Preview, Explain,
     DbVerify, SchemaMigrate,
@@ -152,6 +152,7 @@ priv struct NoArgs {}
 
 priv enum Action {
     Trial(TrialOptions),
+    Canvas(CanvasOptions),
     NativeBlood(Vec<str>), CiReview(CiOptions), PkgRehearse(PackageOptions), Upgrade(UpgradeOptions),
     ReleaseRehearsal(ReleaseOptions), PkgPublish(PublishOptions), StandaloneTool(StandaloneRequest),
     Workspace(WorkspaceOptions), PkgReview(PkgReviewOptions), PkgChange(PkgChangeOptions), Performance(PerformanceRequest),
@@ -236,6 +237,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .ProjectSetup => .ProjectSetup(cli.parse<ProjectSetupOptions>(args)?),
             .Workspace => parse_workspace(args),
             .Trial => parse_trial(cli.parse<TrialOptions>(args)?),
+            .Canvas => parse_canvas(cli.parse<CanvasOptions>(args)?),
             .PkgReview => parse_pkg_review(name, args),
             .PkgChange => parse_pkg_change(name, args),
             .PkgRehearse => parse_pkg_rehearse(args),

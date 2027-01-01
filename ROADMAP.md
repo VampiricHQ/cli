@@ -10,7 +10,7 @@ Start with a library, command-line tool, database, static site or server. Add Va
 
 **Start here** — Run [`vamp setup --dry-run`](README.md#set-up-a-blood-project) in an unfamiliar checkout. After restoring the project, [test affected packages](docs/workspace.md) or [build a Web feature](docs/features.md).
 
-Checked items are available in the development build. Run `vamp commands --json` to check what's installed. Milestones 1–8 and 10 passed their Linux x64 acceptance checks. [Milestone 9](#9-plan-and-operate-vampiric-cloud-deployments) supports offline verification and local editor rehearsals. Hosted deployment and Canvas exports still depend on Cloud. See the [verification log](#verification-log--linux-x64-development-build) for coverage and tested versions.
+Checked items are available in the development build. Run `vamp commands --json` to check what's installed. Milestones 1–8 passed their Linux x64 acceptance checks. [Milestone 9](#9-plan-and-operate-vampiric-cloud-deployments) supports offline verification, Canvas export checks and local editor rehearsals. Hosted deployment and publication still depend on Cloud. [Milestone 10](#10-verify-ecosystem-releases) tracks release testing and known incompatibilities.
 
 ### 1. Create, clone and run
 
@@ -109,9 +109,12 @@ The community trial also passed with an author's example package beside the publ
 
 - [x] **[Plan and verify a deployment](docs/cloud-operations.md).** Select a package, inspect assets or the server start command, declare storage and check readiness. `vamp cloud verify` checks an export or builds and probes a local stateless service.
 - [ ] **Operate a hosted project.** Verify account access and project binding, inspect health and logs, deploy a preview and test promotion, rollback and cleanup. Keep the [service prerequisites and individual checks](#in-development--vampiric-cloud) visible.
-- [ ] **Preview Canvas and CMS revisions.** When Cloud exposes a versioned export, validate links, asset budgets and draft visibility with the [static site tools](STATIC.md). Submit the reviewed revision for Cloud to authorize and publish. Keep visual editing in Canvas.
+- [x] **[Review a rendered Canvas export](docs/cloud-operations.md#review-a-canvas-export).** Check the `static-v1` inventory against reviewed bytes, enforce a size budget, check links and redirects, and reject known draft markers. Preview the files with [the static server](STATIC.md).
+- [ ] **Authorize and publish a Canvas revision.** Ask Cloud to verify the project, revision, CMS visibility and approval. Reject a stale revision before publishing. Keep visual editing in Canvas. A matching inventory alone cannot verify draft permissions.
 
-**Verified locally on Linux x64 · 2027-01-01** — A real Blood Web static export and HTTP service passed. A SQLite service was refused. The [workspace test](dev/framework/test/deploy_workload_smoke_tests.blood) checked readiness and shutdown. The [editor rehearsal](dev/framework/test/cloud_smoke_tests.blood) used a release ID across processes. Hosted previews, promotion and Canvas exports still require Cloud support.
+**Verified locally on Linux x64 · 2027-01-01** — A real Blood Web static export and HTTP service passed. A SQLite service was refused. The [workspace test](dev/framework/test/deploy_workload_smoke_tests.blood) checked readiness and shutdown. The [editor rehearsal](dev/framework/test/cloud_smoke_tests.blood) used a release ID across processes.
+
+**Canvas · 2027-01-01** — `vamp cloud canvas` reproduced Cloud's recorded inventory digest for a real four-page, seven-file local export at the exact byte limit. [Unit tests](canvas_tests.blood) rejected changed bytes, broken links, leaked draft markers and symlinks. The [executable test](dev/framework/test/canvas_smoke_tests.blood) verified redacted output and exit codes without a compiler, account or project. The Cloud CLI API has no Canvas revision endpoint yet.
 
 **Hosted acceptance test** — Disconnect after submission. Verify the service completes independently and the dashboard, API and a fresh CLI session agree. A failed health check must leave the previous release reachable.
 
@@ -123,7 +126,9 @@ The community trial also passed with an author's example package beside the publ
 
 **Verified on Linux x64 · 2027-01-01** — [Three application tutorials](docs/release-verification.md) passed from clean Git exports, covering both Hemocortex modes with five native cases. The [documentation checker](dev/tools/release_docs/README.md) identified 70 marked development references and one stale `vamp db` example among 415 references. A temporary correction passed the scan. The source website still needs that correction.
 
-**Passed on Linux x64 · 2027-01-01** — Both the paired development archive and the Web 0.0.19 compatibility build passed the [extracted component test](dev/framework/test/release_matrix_tests.blood), command inventory and publication checks. A conflicting Server version was refused without changing the app lock. Each build checks its own runtime fingerprint. The older starter disables queue controls that depend on a newer authorization API.
+**Passed on Linux x64 · 2027-01-01** — Both the paired development archive and the Web 0.0.19 compatibility build passed the [extracted component test](dev/framework/test/release_matrix_tests.blood), command inventory and publication checks. Both published the same three pages and six files byte for byte, leaving the lockfiles unchanged. A conflicting Server version was refused without changing the app lock. Each build checks its own runtime fingerprint. The older starter disables queue controls that depend on a newer authorization API.
+
+**Open release check · 2027-01-01** — The public `vamp new --example` test found that the reviewed archives pin Web 0.0.19 and the development CLI expects 0.0.21. The local tutorial checks above run directly from Git exports. Verify all three archive installs separately.
 
 ## Architecture checks for existing and new features
 

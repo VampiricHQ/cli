@@ -61,7 +61,7 @@ priv fn hosted(path: str, text: str, public_instructions: bool) -> bool {
     }
     if path == "deploy" || path == "cloud deploy" { return !declares(text, "--dry-run") && !declares(text, "--rehearse") }
     if path == "cloud rollback" { return !declares(text, "--rehearse") }
-    if public_instructions && path.starts_with("cloud ") && path != "cloud verify" { return true }
+    if public_instructions && path.starts_with("cloud ") && path != "cloud verify" && path != "cloud canvas" { return true }
     path == "cloud promote" || path == "cloud domains add"
 }
 

@@ -1,0 +1,161 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct CanvasOptions {
+    assets: str
+    @cli.Command(default: "https://preview.invalid")
+    origin: str
+    @cli.Command(default: "209715200")
+    max_bytes: u64
+    expect: Option<str> = .None
+    draft_markers: Option<str> = .None
+}
+
+priv const CANVAS_FORMAT: str = "vampiric.cloud/static-v1"
+
+// The Cloud inventory is hashed in wire order. CLI build receipts have a
+// different field order and include directories, so their digests differ.
+@derive(std.Json)
+priv struct CanvasFile { path: str, bytes: u64, sha256: str }
+
+@derive(std.Json)
+priv struct CanvasPlan { format: str = CANVAS_FORMAT, bytes: u64, files: Vec<CanvasFile> = [] }
+
+@derive(std.Json, Eq)
+priv struct CanvasReport {
+    format: str = CANVAS_FORMAT
+    sha256: str
+    files: u64
+    pages: u64
+    bytes: u64
+    max_bytes: u64
+    draft_markers: u64
+    matched_expected: bool
+    remote_verified: bool = false
+}
+
+priv fn canvas_command() -> Command {
+    Command { handler: .Canvas, info: .{
+        path: "cloud canvas",
+        usage: "vamp cloud canvas --assets DIR [--expect SHA256] [--max-bytes N] [--origin URL] [--draft-markers FILE]",
+        arguments: ["--assets DIR", "[--expect SHA256]", "[--max-bytes N]", "[--origin URL]", "[--draft-markers FILE]"],
+        description: "Check a rendered Canvas export, local links and optional draft markers offline. No login or upload.",
+        examples: ["vamp cloud canvas --assets dist --json", "vamp cloud canvas --assets dist --max-bytes 2000000 --draft-markers tmp/drafts.txt"],
+    } }
+}
+
+priv fn parse_canvas(options: CanvasOptions) -> Action {
+    let bad = usage_error("cloud canvas", code: "VAMP_CANVAS_INPUT",
+        message: "Choose a relative export directory, a budget of 1 to 209715200 bytes and an optional HTTPS origin, SHA-256 or separate marker file.",
+        next: "vamp help cloud canvas")
+    if !workload_relative(options.assets) || options.max_bytes == 0 || options.max_bytes > 209_715_200 { return .Print(bad) }
+    let _ = vamp_web.SiteMount.new(options.origin) ?? return .Print(bad)
+    if options.expect is .Some(hash) && (hash.len() != 64 || !std.enc.is_lower_hex(hash)) { return .Print(bad) }
+    if options.draft_markers is .Some(path) && (!workload_relative(path) || path == options.assets || incompatible(path, options.assets)) {
+        return .Print(bad)
+    }
+    .Canvas(options.clone())
+}
+
+priv fn canvas_export_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_CANVAS_EXPORT", message: "Expected a static-v1 public directory with a nonempty index.html, plain public files and no symlinks.",
+        hint: .Some("Use only the rendered export. Keep Build JSON, source files and credentials outside it.") }
+}
+
+priv fn canvas_markers(root: str, options: CanvasOptions) -> Vec<str> needs { std.sys.Fs } fails { Diagnostic } {
+    let file = options.draft_markers ?? return []
+    let invalid = Diagnostic { code: "VAMP_CANVAS_MARKERS", message: "Supply a separate UTF-8 file with 1 to 32 draft markers, one per line (up to 4096 bytes total)." }
+    if !(inspect_path(root, file, false) ?? false) { fail invalid }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$file", 4096) ?? fail invalid
+    let source = std.text.from_utf8_slice(bytes.view_of()) ?? fail invalid
+    let markers: Vec<str> = []
+    for line in source.lines() {
+        let marker = line.trim()
+        if marker.is_empty() { continue }
+        if markers.len() >= 32 { fail invalid }
+        markers.push(marker.clone())
+    }
+    if markers.is_empty() { fail invalid }
+    markers
+}
+
+priv fn canvas_public_file(path: str) -> bool {
+    if path.len() > 768 || path.count("/") > 32 { return false }
+    if path == "robots.txt" || path == "sitemap.xml" || path == "assets/manifest.json" { return true }
+    for suffix in [".html", ".css", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".woff2", ".mp4", ".wasm"] {
+        if path.ends_with(suffix) { return true }
+    }
+    false
+}
+
+priv fn canvas_check_markers(text: str, markers: Vec<str>) fails { Diagnostic } {
+    for marker in markers {
+        if text.contains(marker) {
+            fail Diagnostic { code: "VAMP_CANVAS_DRAFT", message: "A draft marker occurs in a public path or text file. Review the release in Canvas." }
+        }
+    }
+}
+
+// Inspect rendered bytes only. Never put file names, CMS content, URLs or
+// marker values into the report, including errors from the static checker.
+priv fn canvas_review(root: str, options: CanvasOptions) -> CanvasReport needs { std.sys.Fs } fails { Diagnostic } {
+    let invalid = canvas_export_error()
+    if !(inspect_path(root, options.assets, true) ?? false) { fail invalid }
+    let folder = "$root/${options.assets}"
+    let markers = canvas_markers(root, options)?
+    let inventory = SiteInventory {}
+    let before = site_digest(folder, mut inventory) ?? fail invalid
+    if inventory.bytes > options.max_bytes {
+        fail Diagnostic { code: "VAMP_CANVAS_BUDGET", message: "The export uses ${inventory.bytes} bytes, exceeding the ${options.max_bytes} byte budget." }
+    }
+    let manifest = CanvasPlan { bytes: inventory.bytes }
+    let paths = Map.with_capacity<str, u64>(inventory.files)
+    let files = Set.new<str>()
+    for item in inventory.entries {
+        if item.path.ends_with("/") { continue }
+        if !canvas_public_file(item.path) { fail invalid }
+        canvas_check_markers(item.path, markers)?
+        paths.insert(item.path.clone(), item.bytes)
+        let _ = files.insert(item.path.clone())
+        manifest.files.push(.{ path: item.path.clone(), bytes: item.bytes, sha256: item.sha256.clone() })
+    }
+    if !files.contains("index.html") { fail invalid }
+    let digest = std.enc.hex_32(std.crypto.sha256(std.json.encode(manifest)))
+    if options.expect is .Some(expected) && expected != digest {
+        fail Diagnostic { code: "VAMP_CANVAS_MISMATCH", message: "The public files differ from the reviewed static-v1 inventory. Review the export again." }
+    }
+    let plan = vamp_web.PublicationPlan { origin: options.origin.clone(), pages: [] }
+    let broken = Diagnostic { code: "VAMP_CANVAS_LINK", message: "A local page or stylesheet link is invalid or missing. Check the root-mounted export and its origin." }
+    for item in manifest.files {
+        let file = item.path
+        let page = file.ends_with(".html")
+        let style = file.ends_with(".css")
+        if !page && !style && (markers.is_empty() || (!file.ends_with(".svg") && !file.ends_with(".json") &&
+            !file.ends_with(".xml") && !file.ends_with(".txt"))) { continue }
+        let text = publication_text(folder, file) ?? fail invalid
+        if std.enc.hex_32(std.crypto.sha256(text)) != item.sha256 { fail invalid }
+        canvas_check_markers(text, markers)?
+        if page { check_html_links(plan, exported_page_path(file), text, file, paths, files, true) ?? fail broken }
+        if style { check_style_links(plan, "/$file", text, file, paths, files) ?? fail broken }
+    }
+    let after = SiteInventory {}
+    if (site_digest(folder, mut after) ?? fail invalid) != before || canvas_markers(root, options)? != markers {
+        fail Diagnostic { code: "VAMP_CANVAS_CHANGED", message: "The export or marker list changed during review. Run the check again." }
+    }
+    CanvasReport { sha256: digest, files: inventory.files, pages: inventory.pages, bytes: inventory.bytes,
+        max_bytes: options.max_bytes, draft_markers: markers.len(), matched_expected: options.expect is .Some }
+}
+
+priv fn execute_canvas(options: CanvasOptions) -> Reply needs { std.sys.Fs } {
+    let root = std.sys.Fs.resolve(".") ?? return failure("cloud canvas", canvas_export_error())
+    match try canvas_review(root, options) {
+        .Err(issue) => failure("cloud canvas", issue),
+        .Ok(report) => {
+            let summary = "Local Canvas export  ${report.pages} pages  ${report.files} files  ${report.bytes} of ${report.max_bytes} bytes"
+            summary.push("\n${report.format} SHA-256  ${report.sha256}")
+            if report.matched_expected { summary.push("  matched") }
+            summary.push("\nDraft markers checked  ${report.draft_markers}\nCloud approval and CMS visibility unverified. No upload.")
+            success("cloud canvas", Data { summary, canvas: .Some(report) })
+        },
+    }
+}

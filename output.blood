@@ -42,6 +42,7 @@ priv struct Data {
     @std.Json(omit_empty) project_setup: Option<SetupPlan> = .None
     @std.Json(omit_empty) workspace: Option<WorkspaceReport> = .None
     @std.Json(omit_empty) trial: Option<TrialReport> = .None
+    @std.Json(omit_empty) canvas: Option<CanvasReport> = .None
     @std.Json(omit_empty) reuse: Vec<ReuseDecision> = []
     @std.Json(omit_empty) task_plan: Option<WorkspaceTaskPlan> = .None
     @std.Json(omit_empty) pkg_review: Option<PkgReview> = .None

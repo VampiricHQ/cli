@@ -1,0 +1,108 @@
+namespace vamp
+
+priv fn canvas_options() -> CanvasOptions {
+    CanvasOptions { assets: "dist", origin: "https://garden.example", max_bytes: 1_000_000 }
+}
+
+test "Canvas review needs a relative directory and a separate private marker file" {
+    let run = dispatch(["cloud", "canvas", "--assets", "site/dist", "--max-bytes", "512", "--draft-markers", "tmp/markers", "--json"])
+    assert run.json && run.action is .Canvas(options) && options.max_bytes == 512 && options.draft_markers == .Some("tmp/markers")
+    let invalid: Vec<Vec<str>> = [
+        ["--assets", "../private"], ["--assets", "/private"], ["--assets", "dist", "--max-bytes", "0"],
+        ["--assets", "dist", "--max-bytes", "209715201"], ["--assets", "dist", "--expect", "private"],
+        ["--assets", "dist", "--origin", "https://garden.example/private"], ["--assets", "dist", "--draft-markers", "dist/notes"],
+    ]
+    for args in invalid {
+        let call: Vec<str> = ["cloud", "canvas"]
+        for arg in args { call.push(arg.clone()) }
+        let reply = immediate(call)
+        assert reply.status is .Usage && !render(reply).contains("private")
+    }
+}
+
+test "Canvas uses the static-v1 wire digest without directories and checks the exact reviewed bytes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/dist/empty")?
+        std.sys.write_text("/app/dist/index.html", "abc")?
+        let options = canvas_options()
+        options.max_bytes = 3
+        options.expect = .Some("dd75824bafa71b1d0aa7e938b5db6f6aeaf8a30ba82480ed961a752a5c5f22c8")
+        let report = canvas_review("/app", options)?
+        assert report.files == 1 && report.bytes == 3 && report.pages == 1 && report.matched_expected && !report.remote_verified
+        std.sys.write_text("/app/dist/index.html", "abd")?
+        assert (try canvas_review("/app", options)) is .Err(issue) && issue.code == "VAMP_CANVAS_MISMATCH"
+        options.max_bytes = 2
+        assert (try canvas_review("/app", options)) is .Err(issue) && issue.code == "VAMP_CANVAS_BUDGET"
+    }
+}
+
+test "Canvas checks clean routes and stylesheet resources against the same public inventory" {
+    provide { std.sys.MemFs } {
+        let options = canvas_options()
+        std.sys.Fs.make_dir_all("/app/dist/stories")?
+        std.sys.Fs.make_dir_all("/app/dist/assets")?
+        std.sys.write_text("/app/dist/index.html", r#"<a href="/stories?tag=one">Read</a><link rel="stylesheet" href="/assets/site.css">"#)?
+        std.sys.write_text("/app/dist/stories/index.html", r#"<a href="../">Start</a><a href="https://elsewhere.example/">News</a>"#)?
+        std.sys.write_text("/app/dist/assets/site.css", "body{background:url('cover.png')}")?
+        assert (try canvas_review("/app", options)) is .Err(issue) && issue.code == "VAMP_CANVAS_LINK"
+        std.sys.write_text("/app/dist/assets/cover.png", "fixture")?
+        let result = canvas_review("/app", options)?
+        assert result.pages == 2 && result.files == 4 && !result.matched_expected
+        std.sys.write_text("/app/dist/stories/index.html", r#"<img src="https://garden.example/private.png">"#)?
+        assert (try canvas_review("/app", options)) is .Err(issue) && issue.code == "VAMP_CANVAS_LINK" && !issue.message.contains("private")
+    }
+}
+
+test "Canvas checks redirect and sharing destinations" {
+    provide { std.sys.MemFs } {
+        let options = canvas_options()
+        std.sys.Fs.make_dir_all("/app/dist/old")?
+        std.sys.write_text("/app/dist/index.html", "public")?
+        for meta in [r#"<meta http-equiv="Refresh" content="0; URL=/missing/">"#,
+                     r#"<meta property="og:image" content="/missing.png">"#,
+                     r#"<meta name="twitter:image" content="/missing.png">"#] {
+            std.sys.write_text("/app/dist/old/index.html", meta)?
+            assert (try canvas_review("/app", options)) is .Err(issue) && issue.code == "VAMP_CANVAS_LINK"
+        }
+        std.sys.write_text("/app/dist/old/index.html", r#"<meta http-equiv="refresh" content="0;url=/">"#)?
+        let _ = canvas_review("/app", options)?
+    }
+}
+
+test "Canvas detects draft markers in paths, HTML and discovery files without returning content" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/dist")?
+        let options = canvas_options()
+        options.draft_markers = .Some("drafts.txt")
+        std.sys.write_text("/app/dist/index.html", "public")?
+        std.sys.write_text("/app/drafts.txt", "  \n")?
+        assert (try canvas_review("/app", options)) is .Err(issue) && issue.code == "VAMP_CANVAS_MARKERS"
+        std.sys.write_text("/app/drafts.txt", "first\nfixture-payload\n")?
+        let result = canvas_review("/app", options)?
+        assert result.draft_markers == 2 && !std.json.encode(result).contains("fixture-payload")
+        for file in ["extra.html", "sitemap.xml", "fixture-payload.png"] {
+            std.sys.write_text("/app/dist/$file", if file.ends_with(".png") { "image" } else { "text fixture-payload" })?
+            assert (try canvas_review("/app", options)) is .Err(issue) && issue.code == "VAMP_CANVAS_DRAFT" &&
+                !std.json.encode(issue).contains("fixture-payload")
+            std.sys.Fs.remove("/app/dist/$file")?
+        }
+    }
+}
+
+test "Canvas rejects missing home pages, private documents and symlinks" {
+    provide { std.sys.MemFs } {
+        let options = canvas_options()
+        std.sys.Fs.make_dir_all("/app/dist")?
+        assert (try canvas_review("/app", options)) is .Err
+        std.sys.write_text("/app/dist/index.html", "public")?
+        std.sys.write_text("/app/dist/release.json", "private")?
+        assert (try canvas_review("/app", options)) is .Err(issue) && issue.code == "VAMP_CANVAS_EXPORT"
+        std.sys.Fs.rename("/app/dist/release.json", "/app/release.json")?
+        std.sys.Fs.symlink("/app/release.json", "/app/dist/extra.html")?
+        assert (try canvas_review("/app", options)) is .Err
+        std.sys.Fs.remove("/app/dist/extra.html")?
+        std.sys.Fs.symlink("/app/dist", "/app/forward")?
+        options.assets = "forward"
+        assert (try canvas_review("/app", options)) is .Err
+    }
+}

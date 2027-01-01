@@ -23,6 +23,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .Blood(request) => provide { ToolRunner.Local } { execute_blood(request) },
         .ProjectSetup(options) => provide { ToolRunner.Local } { execute_project_setup(options) },
         .Trial(options) => provide { ToolRunner.Local } { execute_trial(options) },
+        .Canvas(options) => execute_canvas(options),
         .Workspace(options) => provide { ToolRunner.Local } {
             if (try std.sys.Fs.resolve(".")) is .Ok(start) { execute_workspace(start, options) }
             else { failure("workspace", Diagnostic { code: "VAMP_IO", message: "Could not resolve the current directory." }) }
