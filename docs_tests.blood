@@ -199,3 +199,11 @@ test "testing and debugging share one command and the toolkit points to CI" {
     let kit = render(doc_result(["docs", "toolkit"]))
     assert kit.contains("vamp check --lint") && kit.contains("vamp ci")
 }
+
+test "transition help distinguishes the page helper from an automatic layout edit" {
+    let help = render(doc_result(["docs", "transitions"]))
+    assert help.contains("vamp add transitions --dry-run") && help.contains("page_transitions()")
+    assert help.contains("app/pages/vamp_transitions.blood") && help.contains("No local setup prompt.")
+    assert help.contains("blood pkg add github:VampiricHQ/vamp_transitions@v0.0.1")
+    assert help.contains("reduced motion")
+}

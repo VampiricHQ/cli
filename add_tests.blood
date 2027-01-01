@@ -35,11 +35,38 @@ test "docs previews an editable HTML guide without setup, extra grants or route 
     }
 }
 
+test "transitions previews a typed page helper and protects existing layouts and edits" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, OfflineAdd } {
+        let app = previous_app(false)?
+        let path = "/garden/app/pages/vamp_transitions.blood"
+        for name in ["transitions", "vamp_transitions"] {
+            let .Add(options) = dispatch(["add", name.clone(), "--dry-run", "--json"]).action else { fail std.NotFound {} }
+            assert options.name == "transitions" && options.dry_run
+            let preview = add_to(app, options)
+            assert preview.body.ok
+            let text = render(preview)
+            assert text.contains("github:VampiricHQ/vamp_transitions@v0.0.1")
+            assert text.contains("app/pages/vamp_transitions.blood")
+            assert !text.contains("--allow-ffi") && !text.contains("--caps")
+            assert !text.contains("config/routes.blood") && !text.contains("workspace.blood")
+            assert !std.sys.Fs.exists(path)?
+        }
+        assert bundled_setup("transitions") is .None
+        let starter = extension_starter("transitions", app.name)
+        assert starter.content.contains("pub fn page_transitions() -> html.Html")
+        assert starter.content.contains("vamp_transitions.head(options)")
+        std.sys.Fs.make_dir_all("/garden/app/pages")?
+        std.sys.write_text(path, "local edits")?
+        assert !add_to(app, AddOptions { name: "transitions" }).body.ok
+        assert std.sys.Fs.read_text(path)? == "local edits"
+    }
+}
+
 test "preview is offline, includes native access and produces a typed starter for each package" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, OfflineAdd } {
         let app = previous_app(false)?
         let manifest = std.sys.Fs.read_text("/garden/package.blood")?
-        assert extension_catalog().len() == 49
+        assert extension_catalog().len() == 50
         for item in extension_catalog() {
             let reply = add_to(app, AddOptions { name: item.name.clone(), dry_run: true })
             std.r#test.assert_eq(render(reply), reply.body.ok, true)
@@ -80,7 +107,7 @@ test "preview is offline, includes native access and produces a typed starter fo
                 assert starter.content.contains("vamp_web.storage_key") && starter.content.contains("vamp_web.MAX_UPLOAD_BYTES")
             }
             if item.name == "icons" || item.name == "image" || item.name == "seo" || item.name == "markdown" || item.name == "daisyui" ||
-                item.name == "theme" || item.name == "job_dashboard" || item.name == "docs" {
+                item.name == "theme" || item.name == "job_dashboard" || item.name == "docs" || item.name == "transitions" {
                 assert starter.path == "app/pages/vamp_${item.name}.blood"
             }
             if item.name == "seo" {
@@ -228,7 +255,7 @@ test "setup never overwrites app work or changes the pin on an existing dependen
 test "an HTML-only extension reports the app mismatch in preview" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, OfflineAdd } {
         let app = previous_app(true)?
-        for name in ["admin", "daisyui", "markdown", "theme", "job_dashboard", "docs"] {
+        for name in ["admin", "daisyui", "markdown", "theme", "job_dashboard", "docs", "transitions"] {
             assert !add_to(app, AddOptions { name: name.clone(), dry_run: true }).body.ok
         }
         assert add_to(app, AddOptions { name: "auth", dry_run: true }).body.ok

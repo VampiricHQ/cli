@@ -5,7 +5,7 @@ priv fn extension_starter(name: str, app: str) -> Proposal {
     let place = match name {
         "admin" => "admin",
         "permissions" => "permissions",
-        "daisyui" | "markdown" | "docs" | "image" | "seo" | "icons" | "theme" | "job_dashboard" => "pages",
+        "daisyui" | "markdown" | "docs" | "transitions" | "image" | "seo" | "icons" | "theme" | "job_dashboard" => "pages",
         _ => "services",
     }
     let body = match name {
@@ -158,6 +158,18 @@ priv fn extension_icon(name: str, options: vamp_icons.Options = vamp_icons.Optio
     vamp_icons.icon(name, options)
 }
 "#,
+        "transitions" => r##"// Place ${page_transitions()} near the start of the shared HTML <head>.
+// Regular links continue to work with reduced motion or without JS.
+// Set mark to a public local image path such as /assets/logo.svg.
+// Match a card and its detail artwork with data-project-art="/work/example"
+// and data-art-name="example-image" on both elements.
+pub fn page_transitions() -> html.Html {
+    let options = vamp_transitions.Options {
+        ranks: [.{ path: "/", depth: 0 }],
+    }
+    vamp_transitions.head(options) ?? html.Html.empty()
+}
+"##,
         "seo" => return bundled_seo(app)[0].clone(),
         "llm" => r#"// Start with http.Client.Stub and vamp_web.Secrets.Memory. Keep private data out of prompts.
 // Set the model and full endpoint here, never from request data. For .Anthropic use /v1/messages.

@@ -9,7 +9,7 @@ test "Vamp installs the reviewed extension tags in independent Web applications"
         if binary.is_empty() { std.r#test.skip("Set VAMP_TEST_EXTENSION_CLI to an extracted bin/vamp with Git access") }
         let cli = std.sys.Fs.resolve(binary)?
         let names: Vec<str> = [
-            "docs", "theme", "content", "cms", "feeds", "search", "signin", "audit", "presence",
+            "transitions", "docs", "theme", "content", "cms", "feeds", "search", "signin", "audit", "presence",
             "notifications", "mail_ingress", "billing", "cart", "recurrence", "maps", "reports",
             "openapi", "graphql", "webhooks", "media", "retrieval", "flags", "analytics",
             "redis", "otel", "job_dashboard",
@@ -30,7 +30,7 @@ test "Vamp installs the reviewed extension tags in independent Web applications"
             let root = tmp.join("garden")?
             let copy = app_invoke("cp", tmp.path(), ["-R", original.clone(), root.clone()])?
             std.r#test.assert_eq(copy.stderr, copy.status, .Code(0))
-            let folder = if name == "theme" || name == "job_dashboard" || name == "docs" { "pages" } else { "services" }
+            let folder = if name == "theme" || name == "job_dashboard" || name == "docs" || name == "transitions" { "pages" } else { "services" }
             let path = "app/$folder/vamp_$name.blood"
             let pin = "github:VampiricHQ/vamp_$name@v0.0.1"
             let docs = app_invoke(cli, root, ["docs", name.clone(), "--json"])?
