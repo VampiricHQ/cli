@@ -55,16 +55,14 @@ priv fn workspace_name(name: str) -> bool {
     safe_token(name) && !name.starts_with("-") && !name.starts_with(".")
 }
 
-// Read only the outer name and source. A Git URL, revision or nested record
-// can look like a local dependency and must never be matched as one.
-priv fn workspace_dependency(text: str) -> Option<str> {
-    if !text.starts_with("Dep") || !text.ends_with("}") { return .None }
-    let i = 3u64
+// Keep the outer dependency fields separate from nested Git source fields.
+priv fn dependency_fields(text: str, prefix: str) -> Option<Map<str, str>> {
+    if !text.starts_with(prefix) || !text.ends_with("}") { return .None }
+    let i = prefix.len()
     pin_space(text, mut i)
     if !text.matches_at(i, "{") { return .None }
     i += 1
-    let name = ""
-    let source = ""
+    let fields = Map.new<str, str>()
     pin_space(text, mut i)
     while i < text.len() - 1 {
         let start = i
@@ -78,34 +76,38 @@ priv fn workspace_dependency(text: str) -> Option<str> {
         let from = i
         if !pin_value_end(text, mut i) { return .None }
         let value = text[from..i].trim_end()
-        if value.is_empty() { return .None }
-        if key == "name" {
-            if !name.is_empty() { return .None }
-            name = std.json.decode<str>(value) ?? return .None
-            if !workspace_name(name) { return .None }
-        } else if key == "source" {
-            if !source.is_empty() { return .None }
-            source = value.clone()
-        }
+        if value.is_empty() || fields.lookup(key) is .Some { return .None }
+        fields.insert(key.clone(), value.clone())
         if text.byte(i) == ',' { i += 1 }
         pin_space(text, mut i)
     }
-    if i != text.len() - 1 || name.is_empty() { return .None }
-    if source.is_empty() || source == ".Workspace" { return .Some(name) }
-    if source == ".Blood" || (source.starts_with(".Git") && source[4..source.len()].trim().starts_with("{")) {
-        return .Some("")
-    }
-    .None
+    if i != text.len() - 1 { return .None }
+    .Some(fields)
 }
 
-priv fn workspace_dependencies(text: str, mut names: Vec<str>) -> bool {
+priv fn workspace_dependency(text: str, portable: bool) -> Option<str> {
+    let fields = dependency_fields(text, "Dep") ?? return .None
+    let name = std.json.decode<str>(fields.lookup("name") ?? return .None) ?? return .None
+    if !workspace_name(name) { return .None }
+    let source = fields.lookup("source") ?? ""
+    if source.is_empty() || source == ".Workspace" { return .Some(name) }
+    if source == ".Blood" { return .Some("") }
+    if !source.starts_with(".Git") || !source[4..source.len()].trim().starts_with("{") { return .None }
+    if !portable { return .Some("") }
+    let git = dependency_fields(source, ".Git") ?? return .None
+    let url = std.json.decode<str>(git.lookup("url") ?? return .None) ?? return .None
+    if !url.starts_with("https://") && !url.starts_with("ssh://") && !url.starts_with("git@") { return .None }
+    .Some("")
+}
+
+priv fn workspace_dependencies(text: str, mut names: Vec<str>, portable: bool) -> bool {
     if !text.starts_with("[") || !text.ends_with("]") { return false }
     let i = 1u64
     pin_space(text, mut i)
     while i < text.len() - 1 {
         let from = i
         if !pin_value_end(text, mut i) { return false }
-        let name = workspace_dependency(text[from..i].trim_end()) ?? return false
+        let name = workspace_dependency(text[from..i].trim_end(), portable) ?? return false
         if !name.is_empty() && !names.contains(name) { names.push(name) }
         if text.byte(i) == ',' { i += 1 }
         pin_space(text, mut i)
@@ -113,7 +115,7 @@ priv fn workspace_dependencies(text: str, mut names: Vec<str>) -> bool {
     i == text.len() - 1
 }
 
-priv fn workspace_inventory(start: str) -> WorkspaceReport needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+priv fn workspace_inventory(start: str, portable: bool = false) -> WorkspaceReport needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
     let .Some(doc) = pin_target(start)? else {
         fail Diagnostic { code: "VAMP_NO_PROJECT", message: "Run vamp workspace inside a Blood project." }
     }
@@ -128,7 +130,7 @@ priv fn workspace_inventory(start: str) -> WorkspaceReport needs { std.sys.Fs } 
         let dir = std.path.parent(package.path) ?? fail invalid_manifest(package.path, "package directory")
         let member = WorkspaceMember { path: std.path.relative(root, dir), name: package.package_name.clone(), entry: package.entry.clone() }
         for list in package.dependency_lists {
-            if !workspace_dependencies(list, mut member.dependencies) { report.complete = false }
+            if !workspace_dependencies(list, mut member.dependencies, portable) { report.complete = false }
         }
         member.dependencies.sort_by { a, b => a.cmp(b) }
         report.members.push(member)

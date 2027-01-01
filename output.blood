@@ -39,6 +39,7 @@ priv struct Data {
     @std.Json(omit_empty) task_plan: Option<WorkspaceTaskPlan> = .None
     @std.Json(omit_empty) pkg_review: Option<PkgReview> = .None
     @std.Json(omit_empty) pkg_change: Option<PkgChange> = .None
+    @std.Json(omit_empty) rehearsal: Option<PackageRehearsal> = .None
     @std.Json(omit_empty) performance: Option<PerformanceReport> = .None
     @std.Json(omit_empty) cloud: Option<CloudReport> = .None
     @std.Json(omit_empty) schema_push: Option<SchemaPushReport> = .None

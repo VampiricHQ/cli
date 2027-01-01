@@ -1,0 +1,146 @@
+namespace vamp
+
+priv struct ConsumerSpec {
+    commit: str
+    name: str
+    pin: str
+    test_source: str
+    caps: Vec<str> = []
+}
+
+priv fn consumer_issue(message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_PKG_CONSUMER", message: message.clone() }
+}
+
+priv fn consumer_name(source: str, library: str) -> str fails { Diagnostic } {
+    let invalid = consumer_issue("Start the consumer test with a single namespace distinct from the library.")
+    for raw in source.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("//") { continue }
+        let name = (line.strip_prefix("namespace ") ?? fail invalid).trim()
+        if !safe_token(name) || name.contains("-") || name.contains(".") || std.text.is_ascii_digit(name.byte(0)) ||
+            name == "std" || name == library || library.starts_with("$name.") { fail invalid }
+        return name.clone()
+    }
+    fail invalid
+}
+
+priv fn consumer_manifest(root: str, spec: ConsumerSpec) -> str fails { Diagnostic } {
+    let invalid = consumer_issue("Use a named library, an exact Git commit and a pinned Blood toolchain.")
+    if !pkg_label(spec.name) || !vamp_distribution.valid_version(spec.pin) || !package_oid(spec.commit) { fail invalid }
+    let consumer = consumer_name(spec.test_source, spec.name)?
+    let allowed: Vec<str> = ["Fs", "Net", "Process", "Env", "Stdio", "Tty", "Clock", "Random", "Db", "Scheduler"]
+    let grants: Vec<str> = []
+    for cap in spec.caps {
+        if !allowed.contains(cap) || grants.contains(".$cap") {
+            fail consumer_issue("Grant each supported Blood capability at most once.")
+        }
+        grants.push(".$cap")
+    }
+    let access = "[${std.text.join(grants, ", ")}]"
+    let url = std.json.encode("file://$root/library.git")
+    let text = "Package {\n    name: \"$consumer\"\n    version: \"0.1.0\"\n    toolchain: \"${spec.pin}\"\n    caps: $access\n"
+    text.push("    deps: [Dep { name: \"${spec.name}\", source: .Git { url: $url, rev: \"${spec.commit}\" }, caps: $access }]\n}\n")
+    text
+}
+
+// Fetch just the selected commit. The bare repository has no checkout,
+// untracked files, inherited Git configuration or access to other protocols.
+priv fn consumer_git(root: str, args: Vec<str>) -> str needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let cmd = package_git_command(root, args)
+    let env = cmd.env ?? []
+    env.push("GIT_CONFIG_NOSYSTEM=1")
+    env.push("GIT_CONFIG_GLOBAL=/dev/null")
+    env.push("GIT_TERMINAL_PROMPT=0")
+    cmd.env = .Some(env)
+    let result = ToolRunner.run(cmd)?
+    if result.status != 0 { fail consumer_issue("Could not stage the local commit for the consumer.") }
+    result.stdout
+}
+
+priv fn consumer_blood(root: str, directory: str, pin: str, args: Vec<str>) -> ChildReport
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let cmd = blood_command("$root/$directory", args, pin)
+    let env: Vec<str> = []
+    for setting in cmd.env ?? [] {
+        if !setting.starts_with("BLOOD_PKG_CACHE=") && !setting.starts_with("BLOOD_OFFLINE=") { env.push(setting.clone()) }
+    }
+    env.push("BLOOD_PKG_CACHE=$root/packages")
+    env.push("BLOOD_OFFLINE=1")
+    env.push("BLOOD_NO_VERDICT_CACHE=1")
+    env.push("GIT_ALLOW_PROTOCOL=file")
+    env.push("GIT_CONFIG_NOSYSTEM=1")
+    env.push("GIT_CONFIG_GLOBAL=/dev/null")
+    env.push("GIT_TERMINAL_PROMPT=0")
+    cmd.env = .Some(env)
+    ToolRunner.run(cmd)?
+}
+
+@derive(std.Json, Copy)
+priv struct ConsumerTests {
+    ok: bool
+    executed: u64
+    passed: u64
+    failed: u64
+    skipped: u64
+    refused: u64
+}
+
+priv fn consumer_count(child: ChildReport) -> u64 fails { Diagnostic } {
+    let failed = consumer_issue("Run at least one passing native consumer test without skips or refusals.")
+    let result = std.json.decode<ConsumerTests>(child.stdout) ?? fail failed
+    if child.status != 0 || !result.ok || result.passed == 0 || result.executed != result.passed ||
+        result.failed != 0 || result.skipped != 0 || result.refused != 0 { fail failed }
+    result.passed
+}
+
+priv fn verify_consumer_dep(dep: PkgReview, commit: str, caps: Vec<str>) fails { Diagnostic } {
+    let mismatch = consumer_issue("Blood did not resolve the exact local library commit with the requested permissions.")
+    if dep.source.kind != "git" || dep.source.commit != commit || dep.test_only || dep.allow_ffi ||
+        !dep.allow_callbacks.is_empty() || !dep.deps.is_empty() { fail mismatch }
+    for cap in dep.caps { if !caps.contains(cap) { fail mismatch } }
+}
+
+priv fn package_consumer(repo: str, spec: ConsumerSpec) -> u64
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic } {
+    try {
+        if !std.path.is_abs(repo) { fail consumer_issue("Select a local Git checkout.") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        if find_root(root, "workspace.blood")? is .Some || root.starts_with("$repo/") {
+            fail consumer_issue("Set TMPDIR to a directory outside the workspace and checkout.")
+        }
+        let manifest = consumer_manifest(root, spec)?
+        let _ = consumer_git(root, ["init", "--bare", "--quiet", "--template=", "--initial-branch=main", "library.git"])?
+        let git = "$root/library.git"
+        let _ = consumer_git(git, ["fetch", "--quiet", "--no-tags", "--depth=1", "--no-recurse-submodules", "--",
+            repo.clone(), "${spec.commit}:refs/heads/main"])?
+
+        // Blood needs a first local fetch to populate the isolated mirror.
+        // First ask the pinned compiler about the exact root manifest without
+        // resolving dependencies. Never attempt to fetch transitive sources.
+        std.sys.Fs.create_dir("$root/review")?
+        std.sys.write_text("$root/review/package.blood", consumer_git(git, ["show", "HEAD:package.blood"])?)?
+        let info: Vec<str> = ["--json", "pkg", "info", spec.name.clone(), "--frozen"]
+        let before = pkg_report(consumer_blood(root, "review", spec.pin, info)?, "pkg info", spec.name, spec.pin)?
+        let source = before.body.data.pkg_review ?? fail pkg_invalid()
+        if source.source.kind != "workspace" || !source.deps.is_empty() {
+            fail consumer_issue("The local consumer check currently requires a self-contained library.")
+        }
+        std.sys.Fs.create_dir("$root/consumer")?
+        std.sys.write_text("$root/consumer/package.blood", manifest)?
+        std.sys.write_text("$root/consumer/consumer_tests.blood", spec.test_source)?
+        let locked = consumer_blood(root, "consumer", spec.pin, ["--json", "pkg", "lock"])?
+        let lock_error = consumer_issue("Blood could not lock the local dependency. Check the requested capabilities.")
+        let lock = std.json.decode<SetupFetchReport>(locked.stdout) ?? fail lock_error
+        if locked.status != 0 || !lock.ok || lock.command != "lock" || lock.count != .Some(1) { fail lock_error }
+        let after = pkg_report(consumer_blood(root, "consumer", spec.pin, info)?, "pkg info", spec.name, spec.pin)?
+        verify_consumer_dep(after.body.data.pkg_review ?? fail pkg_invalid(), spec.commit, spec.caps)?
+        let tests: Vec<str> = ["--json", "test", "--frozen", "--engine", "native", "consumer_tests.blood"]
+        consumer_count(consumer_blood(root, "consumer", spec.pin, tests)?)?
+    } catch {
+        std.sys.IoError { .. } => fail consumer_issue("Could not prepare a private consumer directory."),
+        _ => ?,
+    }
+}

@@ -32,6 +32,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             if (try std.sys.Fs.resolve(".")) is .Ok(start) { execute_pkg_change(start, options) }
             else { failure(options.path, Diagnostic { code: "VAMP_IO", message: "Could not resolve the current directory." }) }
         },
+        .PkgRehearse(options) => provide { ToolRunner.Local } { execute_pkg_rehearse(options) },
         .Performance(request) => provide { ToolRunner.Local } { execute_performance(request) },
         .Run(request) => provide { ToolRunner.Local } { execute_run(request, plan.json) },
         .Plugin(request) => provide { ToolRunner.Local } { execute_plugin(request) },

@@ -1,0 +1,185 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct PackageOptions {
+    base: Option<str> = .None
+    consumer: Option<str> = .None
+    caps: Option<str> = .None
+    docs: bool = false
+}
+
+@derive(std.Json, Eq)
+priv struct PackageRehearsal {
+    name: str
+    version: str
+    blood: str
+    commit: str
+    files: Vec<str>
+    license: str
+    base: str
+    base_commit: str
+    api: PackageApi
+    checked_packages: Vec<str>
+    @std.Json(omit_empty) consumer_passed: Option<u64> = .None
+}
+
+priv fn pkg_rehearse_command() -> Command {
+    Command { handler: .PkgRehearse, info: .{
+        path: "pkg rehearse", usage: "vamp pkg rehearse [--base vX.Y.Z] [--docs] [--consumer TEST.blood [--caps LIST]]",
+        description: "Review a committed library before tagging. Compare public signatures and optionally run a trusted consumer test.",
+        arguments: ["[--base vX.Y.Z]", "[--docs]", "[--consumer TEST.blood]", "[--caps LIST]"],
+        examples: ["vamp pkg rehearse --json", "vamp pkg rehearse --consumer example/consumer_tests.blood"],
+    } }
+}
+
+priv fn parse_pkg_rehearse(args: [str]) -> Action {
+    let bad = usage_error("pkg rehearse", code: "VAMP_PKG_ARGUMENTS",
+        message: "Choose a release tag, a committed consumer test and optional capability names.",
+        next: "vamp help pkg rehearse")
+    let opts = cli.parse<PackageOptions>(args.to_vec()) ?? return .Print(bad)
+    if (opts.base is .Some(tag) && !release_tag(tag)) ||
+       (opts.consumer is .Some(file) && (!safe_relative(file) || !file.ends_with(".blood") || file.starts_with("-"))) ||
+       (opts.caps is .Some(caps) && (opts.consumer is .None || !pkg_labels(caps.split(",")))) { return .Print(bad) }
+    .PkgRehearse(opts)
+}
+
+priv fn package_license(root: str, files: Vec<str>) -> str needs { std.sys.Fs } fails { Diagnostic } {
+    for path in ["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING", "COPYING.md", "COPYING.txt"] {
+        if !files.contains(path) { continue }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", 4_194_304) ?? continue
+        let text = bytes.to_str() ?? continue
+        if !text.trim().is_empty() { return path.clone() }
+    }
+    fail Diagnostic { code: "VAMP_PKG_LICENSE", message: "Commit a nonempty LICENSE or COPYING file at the library root." }
+}
+
+priv fn package_portability(root: str, files: [str], name: str) -> Vec<str>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let issue = Diagnostic { code: "VAMP_PKG_LOCAL", message: "The release depends on a local or unresolved package.",
+        hint: .Some("Use published dependencies in the library. Example packages may refer to the root library.") }
+    let graph = workspace_inventory(root, true)?
+    if graph.toolchain.is_empty() {
+        fail Diagnostic { code: "VAMP_PKG_PIN", message: "Commit a toolchain version before rehearsing a release." }
+    }
+    if !graph.complete { fail issue }
+    let packages: Vec<str> = []
+    for member in graph.members {
+        let is_root = member.path == "."
+        if is_root && (member.name != name || !member.entry.is_empty()) { fail issue }
+        for dependency in member.dependencies {
+            if is_root || dependency != name { fail issue }
+        }
+        packages.push(member.name.clone())
+    }
+    if !packages.contains(name) { fail issue }
+    for path in files {
+        if !path.ends_with("/package.blood") { continue }
+        if !graph.members.any({ member => "${member.path}/package.blood" == path }) {
+            fail Diagnostic { code: "VAMP_PKG_EXAMPLE", path: .Some(path.clone()),
+                message: "Include this package in the workspace so its sources can be checked in isolation." }
+        }
+    }
+    packages
+}
+
+@derive(std.Json)
+priv struct PackageCheck { ok: bool, packages: Vec<str> }
+
+priv fn check_package_sources(root: str, pin: str, packages: Vec<str>)
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let cmd = blood_command(root, ["--json", "check", "--frozen"], pin)
+    let env = cmd.env ?? []
+    if !env.contains("BLOOD_OFFLINE=1") { env.push("BLOOD_OFFLINE=1") }
+    cmd.env = .Some(env)
+    let child = ToolRunner.run(cmd)?
+    let invalid = Diagnostic { code: "VAMP_PKG_CHECK", message: "The committed package and examples did not pass the frozen check.",
+        hint: .Some("Run vamp setup and vamp check locally. Check for missing files and dependencies outside the repository.") }
+    let check = std.json.decode<PackageCheck>(child.stdout) ?? fail invalid
+    if child.status != 0 || !check.ok { fail invalid }
+    for name in packages { if !check.packages.contains(name) { fail invalid } }
+}
+
+priv fn package_guide(report: PackageRehearsal) -> str {
+    let text = "# ${report.name} ${report.version}\n\nCommit ${report.commit}\n"
+    for symbol in report.api.symbols {
+        text.push("\n## ${symbol.name}\n\n")
+        for line in symbol.doc.lines() { text.push("    /// $line\n") }
+        for line in symbol.sig.lines() { text.push("    $line\n") }
+    }
+    text.trim_end()
+}
+
+priv fn package_summary(report: PackageRehearsal) -> str {
+    let text = "${report.name} ${report.version}  ${report.commit}\nBlood ${report.blood}  ${report.license}  ${report.files.len()} files"
+    for path in report.files { text.push("\n  $path") }
+    text.push("\nChecked  ${std.text.join(report.checked_packages, ", ")}")
+    text.push("\nPublic API  ${report.api.symbols.len()} declarations")
+    if report.api.compared {
+        text.push("  compared with ${report.base}")
+        for item in report.api.added { text.push("\n  + $item") }
+        for item in report.api.changed { text.push("\n  ~ $item") }
+        for item in report.api.removed { text.push("\n  - $item") }
+    } else { text.push("  no earlier release tag") }
+    if report.consumer_passed is .Some(count) { text.push("\nClean consumer  $count tests passed") }
+    else { text.push("\nClean consumer  not requested") }
+    text
+}
+
+priv fn rehearse_package(start: str, options: PackageOptions) -> PackageRehearsal
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let project = tool_project(start)?
+    if !project.plain || project.name.is_empty() || !project.entry.is_empty() || project.member != "." {
+        fail Diagnostic { code: "VAMP_PKG_LIBRARY", message: "Run this command in a root Blood library without an executable entry." }
+    }
+    let repo = project.root
+    check_setup_cache(repo)?
+    let head = candidate_revision(repo)?
+    let (tag, prior) = candidate_base(repo, head, options.base)?
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let staging = std.sys.Fs.resolve(temp.path())?
+    if staging.starts_with("$repo/") || find_root(staging, "workspace.blood")? is .Some {
+        fail Diagnostic { code: "VAMP_PKG_STAGE", message: "Use a temporary directory outside the checkout and Blood workspaces." }
+    }
+    let candidate = "$staging/candidate"
+    let files = stage_package(repo, head, candidate)?
+    let license = package_license(candidate, files)?
+    let packages = package_portability(candidate, files, project.name)?
+    let pin = blood_version(candidate, project.pin)?
+    check_package_sources(candidate, pin, packages)?
+    let pkg = pkg_details(candidate, pin, project.name)?
+    let previous: Option<str> = .None
+    let previous_files: Vec<str> = []
+    if !prior.is_empty() {
+        let dir = "$staging/previous"
+        previous_files = stage_package(repo, prior, dir)?
+        previous = .Some(dir.clone())
+    }
+    let api = package_api(candidate, files, previous, previous_files, pin)?
+    let review = PackageRehearsal { name: project.name.clone(), version: pkg.version, blood: pin.clone(),
+        commit: head.clone(), files: files.clone(), license, base: tag, base_commit: prior, api, checked_packages: packages }
+    if options.consumer is .Some(path) {
+        if !files.contains(path) { fail consumer_issue("Choose a committed test file relative to the repository root.") }
+        let source = context_source(candidate, path) ?? fail consumer_issue("Cannot read the selected consumer test.")
+        let caps: Vec<str> = if options.caps is .Some(list) { list.split(",") } else { [] }
+        review.consumer_passed = .Some(package_consumer(repo, .{ commit: head.clone(), name: project.name.clone(),
+            pin: pin.clone(), test_source: source, caps })?)
+    }
+    let (base, revision) = candidate_base(repo, head, options.base)?
+    if candidate_revision(repo)? != head || base != review.base || revision != review.base_commit {
+        fail Diagnostic { code: "VAMP_PKG_STALE", message: "The release inputs changed. Rerun the rehearsal." }
+    }
+    review
+}
+
+priv fn execute_pkg_rehearse(options: PackageOptions) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, ToolRunner } {
+    try {
+        let report = rehearse_package(std.sys.Fs.resolve(".")?, options)?
+        let summary = if options.docs { package_guide(report) } else { package_summary(report) }
+        success("pkg rehearse", Data { rehearsal: .Some(report), summary })
+    } catch {
+        std.sys.IoError { .. } => failure("pkg rehearse", Diagnostic { code: "VAMP_PKG_IO", message: "Could not stage the release files." }),
+        issue => failure("pkg rehearse", issue),
+    }
+}

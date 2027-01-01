@@ -1,0 +1,117 @@
+namespace vamp
+
+// Stage the committed objects without using the developer's index, checkout
+// filters or ignored files. Never follow a symlink or recurse into a submodule.
+priv struct PackageBlob { path: str, id: str, bytes: u64 }
+
+priv fn release_tag(tag: str) -> bool {
+    tag.starts_with("v") && vamp_distribution.valid_version(tag[1..tag.len()])
+}
+
+priv fn package_oid(oid: str) -> bool {
+    if oid.len() != 40 { return false }
+    for i in 0..oid.len() {
+        if !std.text.is_ascii_hexdigit(oid.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn candidate_git_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_PKG_GIT", message: "Could not read the local release history.",
+        hint: .Some("Run inside a Git checkout with the library at its root. Fetch the required commits and tags first.") }
+}
+
+priv fn package_git_command(root: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = tool_command(root, "git", args.clone())
+    let env = cmd.env ?? []
+    env.push("GIT_NO_REPLACE_OBJECTS=1")
+    env.push("GIT_OPTIONAL_LOCKS=0")
+    env.push("GIT_NO_LAZY_FETCH=1")
+    env.push("GIT_ALLOW_PROTOCOL=file")
+    cmd.env = .Some(env)
+    cmd
+}
+
+priv fn candidate_git(root: str, args: Vec<str>) -> str needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let result = ToolRunner.run(package_git_command(root, args))?
+    if result.status != 0 { fail candidate_git_error() }
+    result.stdout
+}
+
+priv fn candidate_revision(root: str) -> str needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    if !candidate_git(root, ["rev-parse", "--show-prefix"])?.trim().is_empty() { fail candidate_git_error() }
+    let head = candidate_git(root, ["rev-parse", "--verify", "HEAD^{commit}"])?.trim()
+    if !package_oid(head) { fail candidate_git_error() }
+    if !candidate_git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"])?.is_empty() {
+        fail Diagnostic { code: "VAMP_PKG_DIRTY", message: "The release checkout has changes.",
+            hint: .Some("Review git status and commit the intended candidate or use a clean clone.") }
+    }
+    head
+}
+
+// Skip tags on HEAD when a maintainer checks an already tagged commit.
+priv fn candidate_base(root: str, head: str, requested: Option<str>) -> (str, str)
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let tag = requested.clone() ?? ""
+    if tag.is_empty() {
+        if candidate_git(root, ["rev-parse", "--is-shallow-repository"])?.trim() != "false" {
+            fail Diagnostic { code: "VAMP_PKG_HISTORY", message: "Fetch the release history or supply --base vX.Y.Z." }
+        }
+        let parents = candidate_git(root, ["rev-list", "--parents", "-n", "1", head.clone()])?.trim().split(" ")
+        if parents.len() == 1 { return ("", "") }
+        let nearest = candidate_git(root, ["describe", "--tags", "--abbrev=0", "--always", "--match", "v[0-9]*", parents[1].clone()])?.trim()
+        if !nearest.starts_with("v") { return ("", "") }
+        tag = nearest.clone()
+    }
+    if !release_tag(tag) {
+        fail Diagnostic { code: "VAMP_PKG_BASE", message: "Choose a release tag with --base vX.Y.Z." }
+    }
+    let commit = candidate_git(root, ["rev-parse", "--verify", "refs/tags/$tag^{commit}"])?.trim()
+    if !package_oid(commit) { fail candidate_git_error() }
+    (tag.clone(), commit.clone())
+}
+
+priv fn candidate_blobs(raw: str) -> Vec<PackageBlob> fails { Diagnostic } {
+    let blobs: Vec<PackageBlob> = []
+    let total = 0u64
+    let invalid = Diagnostic { code: "VAMP_PKG_TREE", message: "Expected regular files with portable relative paths. Check links, submodules and file names." }
+    if !raw.ends_with("\0") { fail invalid }
+    for row in raw.split("\0") {
+        if row.is_empty() { continue }
+        let parts = row.split_once("\t") ?? fail invalid
+        let path = parts.after
+        let meta = parts.before.split_once(" blob ") ?? fail invalid
+        let file = meta.after.split_once(" ") ?? fail invalid
+        let bytes = file.after.trim().parse_u64() ?? fail invalid
+        if (meta.before != "100644" && meta.before != "100755") || !package_oid(file.before) ||
+            !safe_relative(path) || path.starts_with("-") { fail invalid }
+        if blobs.len() >= 2048 || bytes > 4_194_304 || total + bytes > 33_554_432 {
+            fail Diagnostic { code: "VAMP_OUTPUT_LIMIT", message: "Rehearse up to 2048 files, 4 MiB per file and 32 MiB total." }
+        }
+        total += bytes
+        blobs.push(PackageBlob { path: path.clone(), id: file.before.clone(), bytes })
+    }
+    blobs
+}
+
+priv fn stage_package(root: str, revision: str, dir: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let raw = candidate_git(root, ["ls-tree", "--full-tree", "-rlz", revision.clone()])?
+    let files: Vec<str> = []
+    std.sys.Fs.make_dir_all(dir)?
+    for entry in candidate_blobs(raw)? {
+        // ToolRunner decodes text lossily. Preserve binary fixtures byte for byte.
+        let cmd = package_git_command(root, ["cat-file", "blob", entry.id.clone()])
+        let result = std.sys.run_bytes(cmd, 4_194_304)?
+        if result.status != .Code(0) || result.spawn is .Some || result.timed_out || result.truncated ||
+            result.stdout.len() != entry.bytes { fail candidate_git_error() }
+        let path = std.path.join(dir, entry.path)
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? fail candidate_git_error())?
+        std.sys.Fs.write(path, result.stdout)?
+        files.push(entry.path.clone())
+    }
+    if !files.contains("package.blood") || !files.contains("package.lock") {
+        fail Diagnostic { code: "VAMP_PKG_INPUT", message: "Commit the root package.blood and package.lock for each revision." }
+    }
+    files
+}

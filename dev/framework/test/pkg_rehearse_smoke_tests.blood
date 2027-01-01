@@ -1,0 +1,121 @@
+namespace vamp_test
+
+priv const REHEARSAL_SOURCE: str = r#"namespace almanac
+
+/// Count the days in a number of weeks.
+pub fn days(weeks: i64) -> i64 { weeks * 7 }
+
+/// Return the number of days in a week.
+pub fn week() -> i64 { 7 }
+"#
+
+priv fn rehearsal_checkout(root: str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/example")?
+    std.sys.write_text("$root/workspace.blood", "Workspace { members: [\".\", \"example\"], toolchain: \"0.0.24\" }\n")?
+    std.sys.write_text("$root/package.blood", r#"Package {
+    name: "almanac"
+    version: "0.1.0"
+    caps: []
+}
+"#)?
+    std.sys.write_text("$root/package.lock", "Lock { deps: [] }\n")?
+    std.sys.write_text("$root/LICENSE", "SPDX-License-Identifier: MIT\n")?
+    std.sys.write_text("$root/calendar.blood", r#"namespace almanac
+
+/// Return the number of days in a week.
+pub fn days() -> i64 { 7 }
+"#)?
+    std.sys.write_text("$root/example/package.blood", r#"Package {
+    name: "field_notes"
+    version: "0.1.0"
+    deps: [Dep { name: "almanac", caps: [] }]
+}
+"#)?
+    std.sys.write_text("$root/example/consumer_tests.blood", r#"namespace field_notes
+
+test "the original week" {
+    assert almanac.days() == 7
+}
+"#)?
+    fixture_git(root, ["init", "-q"])?
+    fixture_git(root, ["add", "."])?
+    fixture_git(root, ["commit", "-qm", "First almanac"])?
+    fixture_git(root, ["tag", "v0.1.0"])?
+
+    std.sys.write_text("$root/calendar.blood", REHEARSAL_SOURCE)?
+    std.sys.write_text("$root/example/consumer_tests.blood", r#"namespace field_notes
+
+test "two weeks in the candidate library" {
+    assert almanac.days(2) == 14
+    assert almanac.week() == 7
+}
+"#)?
+    fixture_git(root, ["add", "."])?
+    fixture_git(root, ["commit", "-qm", "Count multiple weeks"])?
+}
+
+@timeout(ms: 1_500_000)
+test "pkg rehearse compares a tagged API, renders docs and tests a clean consumer of the exact commit" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("almanac")?
+        rehearsal_checkout(root)?
+        let head = app_invoke("git", root, ["rev-parse", "HEAD"])?
+        assert head.status == .Code(0) && head.stdout.trim().len() == 40
+        let review: Vec<str> = ["pkg", "rehearse", "--json"]
+        let preview = app_invoke(cli, root, review)?
+        std.r#test.assert_eq("${preview.stdout}\n${preview.stderr}", preview.status, .Code(0))
+        let reply = std.json.decode<CliResponse>(preview.stdout)?
+        assert reply.ok && reply.command == "pkg rehearse"
+        let report = reply.data.get("rehearsal")?
+        assert report.get("commit")? == .Str(head.stdout.trim().clone())
+        assert report.get("name")? == .Str("almanac") && report.get("version")? == .Str("0.1.0")
+        assert report.get("base")? == .Str("v0.1.0")
+        assert (report.get("consumer_passed") ?? .Null) == .Null
+        let files = std.json.decode<Vec<str>>(std.json.encode(report.get("files")?))?
+        assert files == ["LICENSE", "calendar.blood", "example/consumer_tests.blood", "example/package.blood",
+                         "package.blood", "package.lock", "workspace.blood"]
+        let api = report.get("api")?
+        assert api.get("symbols")?.len() == 2
+        assert std.json.encode(api.get("changed")?) == r#"["almanac.days"]"#
+        assert std.json.encode(api.get("added")?) == r#"["almanac.week"]"#
+        assert api.get("removed")?.len() == 0
+
+        let docs = app_invoke(cli, root, ["pkg", "rehearse", "--base", "v0.1.0", "--docs"])?
+        std.r#test.assert_eq("${docs.stdout}\n${docs.stderr}", docs.status, .Code(0))
+        assert docs.stdout.contains("Count the days in a number of weeks.")
+        assert docs.stdout.contains("days(weeks: i64)") && docs.stdout.contains("week()")
+        assert !docs.stdout.contains("weeks * 7") && !docs.stdout.contains("two weeks in the candidate")
+
+        let run = app_invoke(cli, root, ["pkg", "rehearse", "--consumer", "example/consumer_tests.blood", "--json"])?
+        std.r#test.assert_eq("${run.stdout}\n${run.stderr}", run.status, .Code(0))
+        let checked = std.json.decode<CliResponse>(run.stdout)?
+        let result = checked.data.get("rehearsal")?
+        assert checked.ok && result.get("commit")? == report.get("commit")?
+        assert result.get("consumer_passed")?.as_u64() == .Some(1)
+        assert app_invoke("git", root, ["status", "--porcelain"])?.stdout.is_empty()
+
+        fixture_git(root, ["tag", "-d", "v0.1.0"])?
+        let initial = app_invoke(cli, root, review)?
+        std.r#test.assert_eq(initial.stdout, initial.status, .Code(0))
+        let first = std.json.decode<CliResponse>(initial.stdout)?.data.get("rehearsal")?
+        assert first.get("api")?.get("compared")? == .Bool(false)
+        fixture_git(root, ["rm", "-q", "LICENSE"])?
+        fixture_git(root, ["commit", "-qm", "Omit the license"])?
+        let missing = app_invoke(cli, root, review)?
+        assert missing.status != .Code(0)
+        assert std.json.decode<CliResponse>(missing.stdout)?.errors[0].get("code")? == .Str("VAMP_PKG_LICENSE")
+
+        let dirty = "$REHEARSAL_SOURCE\n// unpublished local change\n"
+        std.sys.write_text("$root/calendar.blood", dirty)?
+        let refused = app_invoke(cli, root, review)?
+        assert refused.status != .Code(0)
+        assert std.json.decode<CliResponse>(refused.stdout)?.errors[0].get("code")? == .Str("VAMP_PKG_DIRTY")
+        assert !refused.stdout.contains("unpublished local change")
+        assert std.sys.Fs.read_text("$root/calendar.blood")? == dirty
+        assert app_invoke("git", root, ["status", "--porcelain"])?.stdout == " M calendar.blood\n"
+    }
+}

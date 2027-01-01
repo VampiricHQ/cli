@@ -208,6 +208,11 @@ permissions and file changes before repeating the command with
 `--apply DIGEST`. To [install a tagged library](docs/pkg-change.md#install-a-tagged-library),
 use `--github OWNER/REPO --tag vX.Y.Z`. Vamp pins the resolved commit.
 
+Before tagging a library, [rehearse the release](docs/pkg-rehearse.md) with
+`vamp pkg rehearse`. Review committed files and public signature changes,
+print Markdown with `--docs`, or pass `--consumer example/consumer_tests.blood`
+to test the commit from a fresh Blood package.
+
 For a repeatable operation, declare [workspace tasks](docs/workspace-tasks.md)
 in each package’s `vamp.tasks.json`. Run `vamp tasks` to list them and
 `vamp tasks run verify --dry-run --json` to review the order. Omit
