@@ -117,6 +117,8 @@ The community trial also passed with an author's example package beside the publ
 - [ ] **Deploy from source.** Build a fresh commit from an approved repository and pin the resulting artifact to a managed release. Exercise the workflow separately for Blood Web and Vampiric Web with each project's own toolchain and lockfile.
 - [ ] **Complete hosted acceptance.** Promote a source-built release through an approved hosted project with externally reachable HTTPS. Confirm DNS ownership, certificate readiness, traffic during failure, rollback and final cleanup. See the [service checks](#in-development--vampiric-cloud).
 
+The Cloud hosting pilot is published in its own workspace. Before changing the CLI's deployed contract, run these checks against a pinned Cloud server build. Verify service selections, proposed price and cost allocations, and linked Storage access independently of the existing managed API. Revoking a Storage link must preserve the stored assets. Keep the production DNS and HTTPS gate open until a hosted rehearsal confirms it.
+
 **Milestone 9 handoff · 2027-01-01** — The pinned private deployment workflow and source approval are verified. The next steps are:
 
 1. Recheck the GitHub installation, repository and approved branch when Cloud accepts and executes a build. Cancel work when access is revoked or the approval is superseded.
