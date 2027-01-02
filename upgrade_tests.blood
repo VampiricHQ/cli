@@ -84,7 +84,7 @@ test "upgrade validates Image starter ownership before staging a release" {
         let app = managed_fixture()?
         let paths: Vec<str> = ["workspace.blood", "package.blood", "package.lock", IMAGE_RECEIPT.clone()]
         let state = snapshot(app.root, paths)?
-        assert upgrade_extensions(app, state)?.contains("image@v0.0.7")
+        assert upgrade_extensions(app, state)?.contains("image@v0.0.8")
         let record = std.json.decode<ImageReceipt>(std.sys.Fs.read_text("/garden/$IMAGE_RECEIPT")?)?
         record.starters[0].path = "app/custom.blood"
         std.sys.write_text("/garden/$IMAGE_RECEIPT", std.json.encode(record))?

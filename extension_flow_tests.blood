@@ -24,10 +24,10 @@ test "extension commands keep explicit community tags separate from reviewed pac
 test "the reviewed catalog cross-check compares the pin, owner, permissions, native libraries and setup" {
     provide { std.sys.MemFs } {
         let details = reviewed_details(find_extension("image") ?? fail std.NotFound {})
-        let good = r#"[{"name":"image","version":"v0.0.7","owner":"VampiricHQ","cli":true,"caps":["Fs","Process"],"allow_ffi":false,"native":["ImageMagick 7"],"setup":"Create app/images, tmp/bin and storage.","title":"Image"}]"#
+        let good = r#"[{"name":"image","version":"v0.0.8","owner":"VampiricHQ","cli":true,"caps":["Fs","Process"],"allow_ffi":false,"native":["ImageMagick 7"],"setup":"Create app/images, tmp/bin and storage.","title":"Image"}]"#
         std.sys.write_text("/catalog.json", good)?
         check_site_entry("/catalog.json", details)?
-        for value in ["v0.0.7", "VampiricHQ", "Process", "ImageMagick 7", "app/images"] {
+        for value in ["v0.0.8", "VampiricHQ", "Process", "ImageMagick 7", "app/images"] {
             std.sys.write_text("/catalog.json", good.replace(value, "other"))?
             assert (try check_site_entry("/catalog.json", details)) is .Err
         }

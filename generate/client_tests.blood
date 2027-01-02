@@ -63,6 +63,7 @@ test "one public API drives a separate desktop package and edits block regenerat
         }
         let manifest = std.sys.Fs.read_text("/project/clients/desktop/package.blood")?
         assert manifest.contains("vamp_public") && !manifest.contains("blog") && !manifest.contains("vamp_server")
+        assert manifest.contains("Dep { name: \"tls\", source: .Blood, caps: [.Fs] }")
         let reversal = registered_batch("/project", "blog", .{ kind: "client", record: "Post" })?
         assert reversal.resource.names.plural == "posts"
         let _ = inverse_batch("/project", reversal)?

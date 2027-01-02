@@ -97,6 +97,6 @@ The CLI owns every generator below, including aliases. Preview files, compare th
 
 Use explicit inputs such as `new NAME --yes`, a named profile or a reviewed dry run. With `--json`, read a single versioned response from stdout. Check the exit status before following any suggested commands. Success exits 0, operational failure 1, invalid input 2 and a conflict 3. Long-running commands return the final response on exit. Omit `--json` with MCP. Credentials, job arguments and session links do not belong in captured diagnostics.
 
-The development CLI targets Blood 0.0.30 and Web and Server 0.0.25. Jobs also accept the matching 0.0.20 pair. The [three verified catalog installs](release-verification.md#install-the-catalog-examples) retain their exact 0.0.19 libraries for local tutorial commands and require an explicit `BLOOD_TOOLCHAIN=0.0.24` selection. Run `vamp docs compatibility` for the current binary.
+The development CLI targets Blood 0.0.30 and Web and Server 0.0.26. Jobs also accept the matching 0.0.20 pair. The [three verified catalog installs](release-verification.md#install-the-catalog-examples) retain their exact 0.0.19 libraries for local tutorial commands and require an explicit `BLOOD_TOOLCHAIN=0.0.24` selection. Run `vamp docs compatibility` for the current binary.
 
 For other Blood packages, inspect the project or workspace pin independently of Web. Test a conflicting shell version, mismatched libraries and a missing compiler before changing files. Record the actual test host and unverified targets in the roadmap.

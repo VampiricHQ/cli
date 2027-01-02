@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: VampiricHQ/vamp_image
-          ref: 32e47f9978097df45434ccab5a16849ffda48d57 # v0.0.7
+          ref: 675bbef1e124b600665cf23a7ec1fb128d704e22 # v0.0.8
           path: image
           persist-credentials: false
 
@@ -61,7 +61,6 @@ jobs:
           mv "$work/framework/web/request_test.blood" "$work/framework/web/request_support.blood"
           mkdir -p "$work/framework/"{vamp,vamp_image,tmp/bin}
           git -C ../image archive HEAD ':(top,glob)*.blood' ':!workspace.blood' | tar -xC "$work/framework/vamp_image"
-          git -C "$work/framework/vamp_image" apply "$PWD/dev/image-0.0.7.patch"
           cp -R *.blood docs generate templates README.md "$work/framework/vamp/"
 
       - name: Verify both compiler releases

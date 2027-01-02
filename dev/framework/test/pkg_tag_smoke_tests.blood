@@ -75,12 +75,12 @@ test "a reviewed Git tag and packaged tool work in the same clean offline Blood 
         let empty = "Lock { deps: [] }\n"
         std.sys.write_text("$root/package.blood", original)?
         std.sys.write_text("$root/package.lock", empty)?
-        let commit = "32e47f9978097df45434ccab5a16849ffda48d57"
+        let commit = "675bbef1e124b600665cf23a7ec1fb128d704e22"
         let add: Vec<str> = ["pkg", "add", "vamp_image", "--github", "VampiricHQ/vamp_image",
-            "--tag", "v0.0.7", "--caps", "Fs,Process", "--offline", "--json"]
+            "--tag", "v0.0.8", "--caps", "Fs,Process", "--offline", "--json"]
         let preview = pkg_change_call(home, root, add)?
         assert preview.get("blood")? == .Str("0.0.30") && preview.get("applied")? == .Bool(false)
-        assert preview.get("tag")? == .Str("v0.0.7") && preview.get("commit")? == .Str(commit.clone())
+        assert preview.get("tag")? == .Str("v0.0.8") && preview.get("commit")? == .Str(commit.clone())
         assert std.json.encode(preview.get("after")?).contains(commit)
         assert std.sys.Fs.read_text("$root/package.blood")? == original && std.sys.Fs.read_text("$root/package.lock")? == empty
         let .Str(digest) = preview.get("approval")? else { fail std.NotFound {} }
@@ -94,9 +94,9 @@ test "a reviewed Git tag and packaged tool work in the same clean offline Blood 
         pkg_tag_home(moved, store, mirrors)?
         stage_cli("$moved/vamp")?
         let mirror = "$moved/.cache/blood/v1/pkgs/git/$PKG_TAG_IMAGE"
-        let _ = offline_blood(moved, "/usr/bin/git", mirror, ["update-ref", "refs/tags/v0.0.7", "$commit^"])?
+        let _ = offline_blood(moved, "/usr/bin/git", mirror, ["update-ref", "refs/tags/v0.0.8", "$commit^"])?
         let changed = pkg_change_call(moved, root, add)?
-        assert changed.get("commit")? == .Str("19a281178be95ea69a4130f81c6987ab7c44a0e2")
+        assert changed.get("commit")? == .Str("f6aec7b5ddf54fdd5bd8eb9592bcf63d58ad2c26")
         assert changed.get("approval")? != preview.get("approval")?
         assert pkg_change_call(moved, root, apply, 3)?.get("code")? == .Str("VAMP_PKG_STALE")
         assert std.sys.Fs.read_text("$root/package.blood")? == original && std.sys.Fs.read_text("$root/package.lock")? == empty
@@ -105,7 +105,7 @@ test "a reviewed Git tag and packaged tool work in the same clean offline Blood 
         let manifest = std.sys.Fs.read_text("$root/package.blood")?
         let lock = std.sys.Fs.read_text("$root/package.lock")?
         assert manifest.contains("rev: \"$commit\"") && !manifest.contains("tag:")
-        assert lock.contains("commit: \"$commit\"") && !lock.contains("refs/tags/v0.0.7")
+        assert lock.contains("commit: \"$commit\"") && !lock.contains("refs/tags/v0.0.8")
         let replay = pkg_change_call(home, root, add)?
         assert replay.get("approval")? == .Str("") && replay.get("applied")? == .Bool(false)
         assert replay.get("before")?.len() == 0 && replay.get("after")?.len() == 0

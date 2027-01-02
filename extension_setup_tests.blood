@@ -187,6 +187,6 @@ priv fn managed_fixture() -> Project needs { std.sys.Fs, std.sys.Env.TestControl
     let reply = provide { ToolRunner.ImageInstall("ok") } { add_to(app, .{ name: "image", no_setup: true }, true) }
     std.r#test.assert_eq(render(reply), reply.body.ok, true)
     let lock = std.sys.Fs.read_text("/garden/package.lock")?
-    std.sys.write_text("/garden/package.lock", "$lock\n      commit: \"32e47f9978097df45434ccab5a16849ffda48d57\"")?
+    std.sys.write_text("/garden/package.lock", "$lock\n      commit: \"675bbef1e124b600665cf23a7ec1fb128d704e22\"")?
     app
 }

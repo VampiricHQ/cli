@@ -271,7 +271,7 @@ published covers and gallery images. Stills require ImageMagick 7. Still AVIF
 sources keep their format and need `avifdec` and `avifenc` on the build host.
 Other sources produce WebP. The Blood processor preserves animated WebP timing,
 loop count and transparency. Display dimensions account for orientation.
-See the [image limits](https://github.com/VampiricHQ/vamp_image/tree/v0.0.7#build-contract).
+See the [image limits](https://github.com/VampiricHQ/vamp_image/tree/v0.0.8#build-contract).
 
 In another terminal, pass the
 printed database address to your exporter. For example, if it reported

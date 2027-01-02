@@ -66,7 +66,7 @@ priv fn record_image(state: Snapshot, item: Extension, starters: [Proposal], mut
 }
 
 priv fn image_change(app: Project, item: Extension, removing: bool) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
-    if app.member != "." || app.pin != VAMP_BLOOD || item.name != "image" || extension_pin(item) != "v0.0.7" {
+    if app.member != "." || app.pin != VAMP_BLOOD || item.name != "image" || extension_pin(item) != "v0.0.8" {
         fail plan_problem("workspace.blood", "Expected the reviewed Image release and Blood $VAMP_BLOOD")
     }
     let files = image_files(app.name)
@@ -88,7 +88,7 @@ priv fn image_change(app: Project, item: Extension, removing: bool) -> Prepared 
     if raw is .Some(text) {
         let receipt = std.json.decode<ImageReceipt>(text) ?? fail plan_problem(IMAGE_RECEIPT, "Invalid installation receipt")
         if receipt.schema != 1 || receipt.package != "vamp_image" || receipt.blood != VAMP_BLOOD ||
-           receipt.grants != item.caps || (receipt.pin != "v0.0.6" && receipt.pin != extension_pin(item)) ||
+           receipt.grants != item.caps || (receipt.pin != "v0.0.6" && receipt.pin != "v0.0.7" && receipt.pin != extension_pin(item)) ||
            receipt.starters.len() != files.len() {
             fail plan_problem(IMAGE_RECEIPT, "Unrecognized installation or grants")
         }
@@ -96,6 +96,7 @@ priv fn image_change(app: Project, item: Extension, removing: bool) -> Prepared 
             if receipt.starters[i].path != files[i].path { fail plan_problem(IMAGE_RECEIPT, "Unexpected starter path") }
         }
         if receipt.pin == "v0.0.6" { installed.version = "0.0.6" }
+        else if receipt.pin == "v0.0.7" { installed.version = "0.0.7" }
         prior = .Some(receipt)
     } else {
         if removing { fail plan_problem(IMAGE_RECEIPT, "Manual installations have no owned files to remove") }
@@ -107,7 +108,8 @@ priv fn image_change(app: Project, item: Extension, removing: bool) -> Prepared 
         fail plan_problem("package.blood", "Install Image first with vamp add image")
     }
     let commit = if installed.version == "0.0.6" { "19a281178be95ea69a4130f81c6987ab7c44a0e2" }
-                 else { "32e47f9978097df45434ccab5a16849ffda48d57" }
+                 else if installed.version == "0.0.7" { "32e47f9978097df45434ccab5a16849ffda48d57" }
+                 else { "675bbef1e124b600665cf23a7ec1fb128d704e22" }
     if !lock.contains("ref: \"refs/tags/${extension_pin(installed)}\"\n      commit: \"$commit\"") {
         fail plan_problem("package.lock", "Image must resolve to its reviewed commit")
     }

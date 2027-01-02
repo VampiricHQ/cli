@@ -6,7 +6,7 @@ index e7153ec..d91baa1 100644
  Package {
      name: "vamp_server"
 -    version: "0.0.19"
-+    version: "0.0.25"
++    version: "0.0.26"
      caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
      deps: [
          Dep { name: "vamp_web", caps: [] },
@@ -18,7 +18,7 @@ index 3897287..66471fa 100644
  Package {
      name: "vamp_web"
 -    version: "0.0.19"
-+    version: "0.0.25"
++    version: "0.0.26"
      caps: []
      deps: [Dep { name: "html", source: .Blood }]
      // vamp:begin workspace tests
@@ -31,7 +31,7 @@ index 2c20000..50abd89 100644
 
  /// Version shared by the framework and both executables.
 -pub fn version() -> str { "0.0.19" }
-+pub fn version() -> str { "0.0.25" }
++pub fn version() -> str { "0.0.26" }
 diff --git i/framework/web/version_tests.blood w/framework/web/version_tests.blood
 index af021ef..5e1cda3 100644
 --- i/framework/web/version_tests.blood
@@ -41,5 +41,5 @@ index af021ef..5e1cda3 100644
 
  test "the framework reports its release" {
 -    assert version() == "0.0.19"
-+    assert version() == "0.0.25"
++    assert version() == "0.0.26"
  }

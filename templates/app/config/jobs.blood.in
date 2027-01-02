@@ -16,7 +16,9 @@ priv fn app_jobs() -> Vec<vamp_web.JobKind> {
 }
 
 priv fn perform_job(tx: sql.Tx, id: i64, kind: str, data: vamp_web.RecordJob) -> vamp_web.JobResult
-    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, MailSpool } fails { sql.Error } {
+    needs { sql.Db, MailSpool } fails { sql.Error } {
+    // Only this attempt's staged letters belong to its post-commit flush.
+    let _ = MailSpool.take()
     if tx.scalar_opt<i64>(sql"SELECT id FROM vamp_jobs WHERE id = $id AND kind = $kind AND state = 'running'")? is .None {
         return .Missing
     }
@@ -34,7 +36,7 @@ priv fn run_job_handler(lease: vamp_server.JobLease) -> vamp_web.JobResult
     needs {
         // vamp:begin handler_needs
         // vamp:end handler_needs
-        sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, MailSpool } fails { sql.Error } {
+        sql.Db, std.sys.Clock, MailSpool } fails { sql.Error } {
     let data = lease.record(app_jobs()) ?? return .Unconfigured
     // External handlers recheck ownership and use their own short transactions.
     // vamp:begin external_jobs
@@ -60,7 +62,7 @@ priv fn work_once(queue: str) -> bool
     needs {
         // vamp:begin once_needs
         // vamp:end once_needs
-        sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, MailSpool } fails { sql.Error, LostJob } {
+        sql.Db, std.sys.Clock, std.sys.Random, MailSpool } fails { sql.Error, LostJob } {
     // Only deliveries from a committed job and finished lease reach the shared spool.
     let _ = MailSpool.take()
     if app_jobs().is_empty() { return false }
@@ -87,7 +89,7 @@ priv fn run_jobs(queue: str) -> vamp_web.JobReport
     needs {
         // vamp:begin work_needs
         // vamp:end work_needs
-        sql.Db, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Fs, MailSpool } fails { sql.Error, LostJob, std.sys.IoError } {
+        sql.Db, std.sys.Clock, std.sys.Random, std.sys.Signals, MailSpool } fails { sql.Error, LostJob, std.sys.IoError } {
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer { let _ = try signals.close() }
     let attempted = 0u64
@@ -102,11 +104,12 @@ priv fn run_jobs(queue: str) -> vamp_web.JobReport
 priv fn dispatch_jobs(args: [str]) -> u8
     needs {
         vamp_web.QueueOperator,
+        sql.Db,
         MailSpool,
         // vamp:begin dispatch_needs
         // vamp:end dispatch_needs
         // vamp:hemocortex
-        sql.Db, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Signals } fails { std.sys.IoError } {
+        std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { std.sys.IoError } {
         // vamp:otherwise
         std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { std.sys.IoError } {
         // vamp:end-provider
@@ -114,51 +117,43 @@ priv fn dispatch_jobs(args: [str]) -> u8
     let operation = args[1]
     // vamp:sqlite
     let path = args[2]
+    if !std.sys.Fs.exists(path)? { return task_error(1, "prepare")? }
     // vamp:end-provider
     let queue = args[3]
-    // vamp:hemocortex
     let report = try {
-    // vamp:otherwise
-    if !std.sys.Fs.exists(path)? { return task_error(1, "prepare")? }
-    let report = try {
-        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } {
-            // vamp:end-provider -4
-            if !schema_ready()? { return task_error(1, "prepare")? }
-            let result = vamp_web.JobReport {}
-            if operation == "tick" {
-                provide { vamp_web.Events.Disabled } {
-                    result = vamp_server.tick_jobs(app_jobs(), app_schedules(), job_now())
-                        ?? return task_error(1, "schedule")?
+        if !schema_ready()? { return task_error(1, "prepare")? }
+        let result = vamp_web.JobReport {}
+        if operation == "tick" {
+            provide { vamp_web.Events.Disabled } {
+                result = vamp_server.tick_jobs(app_jobs(), app_schedules(), job_now())
+                    ?? return task_error(1, "schedule")?
+            }
+        } else if operation == "list" {
+            if !app_jobs().is_empty() { result.jobs = vamp_server.list_jobs(queue)? }
+        } else if operation == "status" {
+            if app_jobs().is_empty() { return task_error(1, "prepare")? }
+            let stats = vamp_server.queue_stats(queue, job_now())?
+            std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(stats)}\n")?
+            return 0
+        } else if operation == "pause" || operation == "resume" || operation == "cancel" {
+            if app_jobs().is_empty() { return task_error(1, "prepare")? }
+            let changed = if operation == "pause" { vamp_server.pause_queue(queue, job_now())? }
+                else if operation == "resume" { vamp_server.resume_queue(queue, job_now())? }
+                else {
+                    let id = args[4].parse_i64() ?? return task_error(2, "usage")?
+                    vamp_server.cancel_job(id, job_now())?
                 }
-            } else if operation == "list" {
-                if !app_jobs().is_empty() { result.jobs = vamp_server.list_jobs(queue)? }
-            } else if operation == "status" {
-                if app_jobs().is_empty() { return task_error(1, "prepare")? }
-                let stats = vamp_server.queue_stats(queue, job_now())?
-                std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(stats)}\n")?
-                return 0
-            } else if operation == "pause" || operation == "resume" || operation == "cancel" {
-                if app_jobs().is_empty() { return task_error(1, "prepare")? }
-                let changed = if operation == "pause" { vamp_server.pause_queue(queue, job_now())? }
-                    else if operation == "resume" { vamp_server.resume_queue(queue, job_now())? }
-                    else {
-                        let id = args[4].parse_i64() ?? return task_error(2, "usage")?
-                        vamp_server.cancel_job(id, job_now())?
-                    }
-                if !changed { return task_error(1, "queue_control")? }
-            } else if operation == "retry" {
-                let id = args[4].parse_i64() ?? return task_error(2, "usage")?
-                if app_jobs().is_empty() || !vamp_server.retry_job(id, job_now())? { return task_error(1, "not_parked")? }
-                result.retried = 1
-            } else if operation == "once" {
-                if work_once(queue)? { result.attempted = 1 }
-            } else if operation == "work" {
-                result = run_jobs(queue)?
-            } else { return task_error(2, "usage")? }
-            result
-            // vamp:sqlite
-        }
-        // vamp:end-provider
+            if !changed { return task_error(1, "queue_control")? }
+        } else if operation == "retry" {
+            let id = args[4].parse_i64() ?? return task_error(2, "usage")?
+            if app_jobs().is_empty() || !vamp_server.retry_job(id, job_now())? { return task_error(1, "not_parked")? }
+            result.retried = 1
+        } else if operation == "once" {
+            if work_once(queue)? { result.attempted = 1 }
+        } else if operation == "work" {
+            result = run_jobs(queue)?
+        } else { return task_error(2, "usage")? }
+        result
     } catch {
         LostJob {} => return task_error(1, "lost")?,
         std.sys.IoError { .. } => return task_error(1, "worker")?,
@@ -167,3 +162,4 @@ priv fn dispatch_jobs(args: [str]) -> u8
     std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n")?
     0
 }
+
