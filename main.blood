@@ -20,6 +20,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_cloud_command(request, plan.json) },
         .DbService(name) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live } { run_db_service(name) },
+        .DbServiceReset(confirm) => provide { ToolRunner.Local } { execute_service_reset(confirm) },
         .Blood(request) => provide { ToolRunner.Local } { execute_blood(request) },
         .ProjectSetup(options) => provide { ToolRunner.Local } { execute_project_setup(options) },
         .Trial(options) => provide { ToolRunner.Local } { execute_trial(options) },

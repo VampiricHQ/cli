@@ -1,0 +1,177 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct ServiceResetOptions {
+    confirm: Option<str>
+}
+
+priv const RESET_DEV_VERB: str = "db reset-development"
+
+priv fn reset_dev_fail(message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_RESET_FAILED", message: message.clone() }
+}
+
+// Pure target resolution for the managed development .hcx journal. Never creates
+// directories or opens the target, so preview has zero filesystem side effects.
+priv fn service_reset_target(root: str) -> str needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let settings = load_example_targets(root)?
+    let fallback = if settings is .Some(example) { example.development.clone() } else { "storage/databases/development.hcx" }
+    let chosen = if fallback == "storage/databases/development.hcx" { development_file(root, "development.hcx")? } else { fallback }
+    if chosen.starts_with("hc://") || !chosen.ends_with(".hcx") {
+        fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Reset-development requires a local .hcx development journal." }
+    }
+    let path = std.path.normalize(std.path.join(root, chosen))
+    if settings is .Some(example) && (path == example.testing || path == std.path.normalize(std.path.join(root, example.testing))) {
+        fail Diagnostic { code: "VAMP_DATABASE_ENVIRONMENT", message: "The example's test database is reserved for vamp db reset." }
+    }
+    if std.sys.Fs.exists(path)? {
+        if std.sys.Fs.lstat(path)?.kind != .File || std.sys.Fs.resolve(path)? != path {
+            fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct .hcx file path without symbolic links." }
+        }
+    } else if std.sys.Fs.exists("${path}.head")? {
+        fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Found ${path}.head without its journal file." }
+    }
+    path
+}
+
+// One staged migration/seed step run by the built application on the staged journal.
+// Never echoes child output (which can contain row data); checks report and migration states.
+priv fn reset_dev_step(exe: str, app_root: str, group: vamp_web.DatabaseGroup, stage: str, verb: str)
+    -> vamp_web.DatabaseReport needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let problem = reset_dev_fail("The staged db $verb failed. The original database was not replaced.")
+    let child = try { ToolRunner.run(tool_command(app_root, exe, database_args(verb, stage, group)))? } catch {
+        _ => fail problem,
+    }
+    if child.status != 0 { fail problem }
+    let report = std.json.decode<vamp_web.DatabaseReport>(child.stdout) ?? fail problem
+    if !report.error.is_empty() || !report.exists { fail problem }
+    for entry in report.migrations { if entry.state != "applied" { fail problem } }
+    report
+}
+
+// Move a closed staged .hcx (+ .head) pair into path, retaining any displaced
+// original pair at backup_file. Restores displaced pair on placement failure.
+priv fn swap_staged_pair(path: str, stage: str, backup_file: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let files = Vec.new<str>()
+    let has_original = std.sys.Fs.exists(path)?
+    let stage_has_head = std.sys.Fs.exists("${stage}.head")?
+    if has_original {
+        if std.sys.Fs.exists("${path}.head")? {
+            std.sys.Fs.rename("${path}.head", "${backup_file}.head")?
+        }
+        std.sys.Fs.rename(path, backup_file)?
+        files.push(backup_file.clone())
+        if std.sys.Fs.exists("${backup_file}.head")? { files.push("${backup_file}.head") }
+    }
+    try {
+        if stage_has_head { std.sys.Fs.rename("${stage}.head", "${path}.head")? }
+        std.sys.Fs.rename(stage, path)?
+    } catch {
+        _ => {
+            if has_original && (std.sys.Fs.exists(backup_file) ?? false) {
+                match try std.sys.Fs.rename(backup_file, path) { .Ok(_) => {}, .Err(_) => {} }
+                if std.sys.Fs.exists("${backup_file}.head") ?? false {
+                    match try std.sys.Fs.rename("${backup_file}.head", "${path}.head") { .Ok(_) => {}, .Err(_) => {} }
+                }
+            }
+            fail reset_dev_fail("Could not publish the staged journal. Previous files were restored where possible.")
+        }
+    }
+    files
+}
+
+// Replay migrations and seeds into a fresh staged .hcx and swap the closed pair
+// into place, keeping the displaced .hcx + .hcx.head pair in a retained backup dir.
+priv fn rebuild_service_journal(app: Project, exe: str, group: vamp_web.DatabaseGroup, path: str)
+    -> (vamp_web.DatabaseReport, Vec<str>) needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let work = std.r#test.TempDir.new_in("${app.root}/tmp", "vamp-hc-reset")?
+    let retained = false
+    defer { if retained { let _ = work.keep() } else { work.close_quiet() } }
+    let stage = work.join("staged.hcx")?
+    let prepared = reset_dev_step(exe, app.root, group, stage, "prepare")?
+    let st_info = std.sys.Fs.lstat(stage)?
+    if st_info.kind != .File || st_info.len == 0 {
+        fail reset_dev_fail("The staged Hemocortex journal was not created.")
+    }
+    let seeded = reset_dev_step(exe, app.root, group, stage, "seed")?
+    if prepared.migrations != seeded.migrations {
+        fail reset_dev_fail("Staged migration sets changed during seed. The original database was not replaced.")
+    }
+    let parent = std.path.parent(path) ?? app.root
+    if !std.sys.Fs.exists(parent)? { std.sys.Fs.make_dir_all(parent)? }
+    let backup_file = work.join("previous.hcx")?
+    let files = swap_staged_pair(path, stage, backup_file)?
+    if !files.is_empty() { retained = true }
+    (seeded, files)
+}
+
+priv fn apply_locked_reset(app: Project, path: str)
+    -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let build = build_app(app)?
+    if !build.body.ok {
+        let built_reply = build
+        built_reply.body.command = RESET_DEV_VERB.clone()
+        return built_reply
+    }
+    let exe = "${app.root}/${build.body.data.binary}"
+    let group = database_group_for(app, exe, "primary")?
+    let (report, files) = rebuild_service_journal(app, exe, group, path)?
+    let data = Data { environment: "development", database_path: path.clone(), database: .Some(report),
+        summary: "Rebuilt and seeded $path from migrations and seeds." }
+    data.files = files.clone()
+    if !files.is_empty() { data.summary.push("\nPrevious backup  ${files[0]}") }
+    data.summary.push("\nRun vamp db start to launch the rebuilt development database.")
+    success(RESET_DEV_VERB, data)
+}
+
+priv fn service_reset_at(root: str, confirm: Option<str>)
+    -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let path = service_reset_target(root)?
+    let sdir = "$root/$DB_SERVICE"
+    if inspect_path(root, DB_SERVICE, true)? && service_owned(sdir)? {
+        fail Diagnostic { code: "VAMP_DB_RUNNING", message: "The project's managed database service is running. Run vamp db stop before resetting development data." }
+    }
+    if confirm is .None {
+        let quoted = path.replace("'", "'\\''")
+        let next = "vamp db reset-development --confirm '$quoted'"
+        let reply = success(RESET_DEV_VERB, Data {
+            database_path: path.clone(), environment: "development",
+            summary: "Preview  Rebuild and seed $path from migrations and seeds. Keep the previous journal and .head pair as a retained backup.\n$next",
+        })
+        reply.body.next = [next]
+        return reply
+    }
+    if confirm != .Some(path.clone()) {
+        return usage_error(RESET_DEV_VERB, code: "VAMP_RESET_CONFIRM",
+            message: "Confirm the exact development database path from the preview.",
+            next: "vamp db reset-development --json")
+    }
+
+    if !inspect_path(root, "tmp", true)? { std.sys.Fs.create_dir_mode("$root/tmp", 448)? }
+    let app = locate_project(root)?
+    let has_original = std.sys.Fs.exists(path)?
+    // Hold the exact engine journal lock (.hcx fd ExclusiveNonBlocking, engine/format.blood)
+    // throughout staging and swap so no server can open the file mid-reset.
+    if has_original {
+        let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) is .Err(_) {
+            fail Diagnostic { code: "VAMP_DB_BUSY", message: "The development journal is open or locked by another process. Close all servers and retry." }
+        }
+        return apply_locked_reset(app, path)?
+    }
+    apply_locked_reset(app, path)?
+}
+
+priv fn execute_service_reset(confirm: Option<str>)
+    -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
+    try {
+        let cwd = std.sys.Fs.resolve(".")?
+        let root = find_root(cwd, "package.blood")? ?? cwd
+        service_reset_at(root, confirm)?
+    } catch {
+        std.sys.IoError { .. } => failure(RESET_DEV_VERB, Diagnostic {
+            code: "VAMP_DB_IO", message: "Cannot access the local development journal or staging directory." }),
+        diagnostic => failure(RESET_DEV_VERB, diagnostic),
+    }
+}

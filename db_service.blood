@@ -15,6 +15,12 @@ priv fn db_service_commands() -> Vec<Command> {
             mutating: verb == "start" || verb == "stop", examples: ["vamp db $verb", "vamp db $verb --json"],
         } })
     }
+    commands.push(Command { handler: .DbServiceReset, info: CommandInfo {
+        path: "db reset-development", usage: "vamp db reset-development [--confirm ABSOLUTE_PATH]",
+        description: "Preview or apply a confirmed reset of the stopped local Hemocortex development journal by replaying migrations and seeds while retaining a backup.",
+        requires_app: true, mutating: true, arguments: ["[--confirm ABSOLUTE_PATH]"],
+        examples: ["vamp db reset-development", "vamp db reset-development --confirm /abs/project/storage/databases/development.hcx"],
+    } })
     commands
 }
 
