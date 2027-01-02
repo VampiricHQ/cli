@@ -18,5 +18,5 @@ blood run dev/tools/language_policy/main.blood -- .
 ## Working on the CLI
 
 - Read `README.md` and `docs/architecture.md` for build and test layout. The repository root holds the `vamp` package sources; CI stages them into a workspace built from `dev/framework/`, pinned Web sources (`dev/web-version.patch`) and the reviewed `vamp_image` pin.
-- Follow `ROADMAP.md`: when completing a roadmap feature, implement and test it thoroughly, mark the item `[x]` with its verification evidence, and open a pull request, merge it after checks pass, and publish a release.
+- Follow `ROADMAP.md` for open items and `FEATURES.md` for completed, implemented features: when completing a roadmap feature, implement and test it thoroughly, remove the item from `ROADMAP.md` and add it to the matching section in `FEATURES.md` with its verification evidence, and open a pull request, merge it after checks pass, and publish a release. `ROADMAP.md` stays free of completed `[x]` items.
 - Use Blood 0.0.30 for current development. Never commit secrets or tokens, and never force-push shared branches.

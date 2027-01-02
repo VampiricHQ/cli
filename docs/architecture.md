@@ -1,6 +1,6 @@
 # CLI command coverage
 
-This inventory follows the [registry](../commands.blood) into [dispatch](../main.blood). Run `vamp commands --json` on the executable you plan to use. The development tree includes commands that the public archive may lack. The [roadmap log](../ROADMAP.md#verification-log--linux-x64-development-build) distinguishes executable checks from plans.
+This inventory follows the [registry](../commands.blood) into [dispatch](../main.blood). Run `vamp commands --json` on the executable you plan to use. The development tree includes commands that the public archive may lack. The [feature verification log](../FEATURES.md#verification-log--linux-x64-development-build) distinguishes executable checks from plans.
 
 ## Command families
 
