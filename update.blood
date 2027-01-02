@@ -138,24 +138,21 @@ priv fn update_command(name: str) -> Command {
 // Local workspace packages declared outside the standard app folders (such as
 // hc_schema) must be staged too: staged workspace.blood still lists them as
 // members, so omitting their directory fails the staged frozen check.
-priv fn upgrade_workspace_directories(root: str) -> Vec<str> needs { std.sys.Fs } {
+priv fn upgrade_workspace_directories(root: str) -> Vec<str>
+    needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
     let directories: Vec<str> = ["app", "config", "test", "database", "framework", "vendor", "lib", "shared", "clients"]
     let config = "${root}/workspace.blood"
-    if !(std.sys.Fs.exists(config) ?? false) { return directories }
-    let members = try {
-        let source = manifest_text(config)?
-        let value = manifest_field(source, config, "members")?
-        std.json.decode<Vec<str>>(value) ?? []
-    } catch {
-        _ => { Vec.new<str>() }
-    }
+    if !(std.sys.Fs.exists(config)?) { return directories }
+    let source = manifest_text(config)?
+    let value = manifest_field(source, config, "members")?
+    let members = std.json.decode<Vec<str>>(value) ?? []
     for name in members {
         if name.is_empty() || name == "." || name.starts_with("/") { continue }
         let parts = name.split("/")
         if parts.is_empty() { continue }
         let top = parts[0].clone()
         if !safe_relative(top) || directories.contains(top) { continue }
-        if (std.sys.Fs.exists("${root}/${top}") ?? false) { directories.push(top) }
+        if std.sys.Fs.exists("${root}/${top}")? { directories.push(top) }
     }
     directories
 }
@@ -164,7 +161,7 @@ priv fn upgrade_workspace_directories(root: str) -> Vec<str> needs { std.sys.Fs 
 // files or cached builds into the generated workspace.
 priv fn upgrade_inputs(root: str, dir: str, mut files: Vec<ReleaseFile>)
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
-    let directories = upgrade_workspace_directories(root)
+    let directories = upgrade_workspace_directories(root)?
     upgrade_inputs_in(root, dir, directories, mut files)?
 }
 
