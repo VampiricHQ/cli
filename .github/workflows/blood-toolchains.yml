@@ -85,7 +85,7 @@ jobs:
         working-directory: cli
         run: |
           blood run --frozen dev/tools/language_policy/main.blood
-          blood test --frozen --engine native dev/tools/language_policy/main_tests.blood
+          (cd dev/tools/language_policy && blood test --frozen --engine native)
 
       - name: Build and test compiler selection, pins and project setup offline
         working-directory: ${{ runner.temp }}/work/framework
