@@ -204,6 +204,93 @@ digest over Blood source and the lockfile. The binary and asset digests are
 separate. `built` is false for a checked static export. `cloud_contacted`,
 `remote_verified` and `deployed` remain false.
 
+## Review services and quote offline
+
+Use `vamp cloud review` to review Cloud's five managed services independently
+before linking a remote project or signing in. It needs no Cloud login, no
+provider account and no local app checkout; it never contacts Cloud and never
+deploys, bills or verifies a remote target.
+
+Select services with repeatable `--service PLAN`:
+
+| Family | Plans | Write model |
+| --- | --- | --- |
+| Hosting (choose at most one) | `static`, `starter`, `production`, `performance` | `static` serves a verified build with no resident app process; server tiers run HTTP, SSR or API processes. |
+| Database (choose at most one) | `embedded`, `backend` | `embedded` (Embedded DB) accepts writes only from Studio and serves published read-only revisions to apps. Client writes are refused. `backend` (Server backend) lets authorized app clients read and write under policy. |
+| Storage (standalone or linked) | `storage` | Vampiric Storage works on its own for an external site or links to a hosting service. Internal build artifacts and database backups are not billed again as Storage. |
+
+Each service can be reviewed on its own (`--service storage`,
+`--service embedded`, `--service starter`) or combined across families
+(`static` + `embedded`, `starter` + `backend` + `storage`, and so on). Choosing
+two hosting plans or two database plans for the same review is refused with
+`VAMP_CLOUD_SERVICE_CHOICE`.
+
+Links (`--link KIND`, each at most once, scoped by `--environment
+preview|staging|production`):
+
+- `storage-pin` pins approved Storage asset versions into a selected hosting
+  build with no runtime bearer. Works for static and server hosting.
+- `storage-read` and `storage-write` grant a server app private read or scoped
+  upload access to Storage. They require server hosting; static browser
+  bundles cannot hold private bearer keys (`VAMP_CLOUD_STORAGE_LINK`).
+- `db-read` links a selected hosting service to read a selected database
+  (`published-read` revisions for Embedded DB; policy reads for Server backend).
+- `db-write` links authorized app writes to Server backend under policy. It is
+  refused for Embedded DB (`VAMP_CLOUD_EMBEDDED_WRITE`) because Embedded DB
+  accepts writes only from Studio.
+
+Every link row explains revocation. Revoking a Storage link stops future
+requests and releases reserved capacity; stored files and accepted upload
+receipts stay in the owner's library, and restoring a trashed file or rolling
+back a release never reactivates the link. The report also separates
+**release rollback** (switching the app back to a retained healthy release
+build; database rows, schema and stored assets stay unchanged) from **data
+recovery** (restoring database checkpoints or Storage object versions through
+Cloud's separate reviewed recovery workflow).
+
+### Read the reviewed quote
+
+`data.cloud_services` contains `services` and `quote`. Prices and cost formulas
+follow Cloud's published proposed catalog (`docs/business.md` and
+`tools/hosting_costs/plans.blood` in Vampiric Cloud): proposed monthly USD at
+the proposed primary placement **TOR1** (Toronto), with billing disabled.
+
+- `quote.price_cents` is the customer price (**You pay**): the sum of selected
+  list prices. List prices are never silently recalculated.
+- `quote.digital_ocean_cents` is the DigitalOcean cost allocation: each plan's
+  direct VM/volume cost plus its share of the common pool ($12 control/router +
+  $5 Spaces + optional `--pool-extra-cents`, default 10 paid service units via
+  `--pool-units N`). Pool rounding difference is disclosed separately in
+  `pool_rounding_cents`.
+- `quote.stripe_cents` is the estimated Stripe fee (card, Billing and Tax Basic)
+  charged **once on the combined monthly invoice** at an illustrative CA$1.36
+  per US$1. Per-service rows also show `standalone_stripe_cents` and
+  `standalone_platform_cents` for a standalone subscription comparison.
+- `quote.platform_cents` is **Cloud markup · Vampiric Platform & Operations**
+  (`price - DigitalOcean - Stripe`). It funds support, security, recovery,
+  development and overhead before any net profit. At low pool occupancy it can
+  be negative; the shortfall is reported rather than clamped.
+
+```text
+You pay = DigitalOcean + estimated Stripe fees + Vampiric Platform & Operations
+```
+
+Cloud manages all servers, providers and infrastructure. Vamp never prompts
+for a DigitalOcean account, token or server login, and rejects credential
+arguments such as `--token` or `--do-token` without echoing their values.
+Service and link behavior and catalog figures were cross-checked against a
+pinned Cloud pilot server build (`20393348`) and its `hosting_costs`,
+`storage_link`, `storage_write`, `app_router` and access policy suites. Live
+hosted acceptance, public DNS and externally reachable production TLS remain
+tracked separately below.
+
+```sh
+vamp cloud review --project assets --service storage --json
+vamp cloud review --project garden --service static --service embedded --link db-read
+vamp cloud review --project shop --service starter --service backend --service storage \
+  --link storage-write --link db-write --pool-units 10 --json
+```
+
 ## Follow a local Cloud check
 
 [Sign in to a disposable loopback editor](../README.md#connect-a-local-cloud-editor).

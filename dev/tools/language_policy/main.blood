@@ -1,0 +1,89 @@
+namespace language_policy
+
+// Enforces the repository Blood-only scripting rule on tracked files.
+// Data and documentation formats (YAML, Markdown, JSON, lockfiles, patches,
+// images) are allowed. Scripting must be Blood (.blood, plus templates/*.in).
+// Run from the CLI checkout root: blood run dev/tools/language_policy/main.blood -- .
+
+fn forbidden_basename(name: str) -> bool {
+    name == "Makefile" || name == "Rakefile" || name == "Gemfile" ||
+        name == "pyproject.toml" || name == "requirements.txt"
+}
+
+fn forbidden_extension(ext: str) -> bool {
+    ext == "py" || ext == "pyw" || ext == "rb" || ext == "rake" || ext == "gemspec" ||
+        ext == "sh" || ext == "bash" || ext == "zsh" || ext == "fish" ||
+        ext == "js" || ext == "mjs" || ext == "cjs" || ext == "jsx" ||
+        ext == "ts" || ext == "tsx" || ext == "pl" || ext == "pm" ||
+        ext == "lua" || ext == "php"
+}
+
+fn allowed_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("../") { return false }
+    for part in path.split("/") {
+        if forbidden_basename(part) { return false }
+    }
+    let parts = path.split("/")
+    let base = parts[parts.len() - 1]
+    if base == "LICENSE" { return true }
+    if path.ends_with(".in") { return path.starts_with("templates/") }
+    if base.starts_with(".") { return base == ".gitignore" }
+    let dots = base.split(".")
+    if dots.len() < 2 { return false }
+    let ext = dots[dots.len() - 1]
+    if forbidden_extension(ext) { return false }
+    if ext == "blood" { return true }
+    if ext == "md" || ext == "yml" || ext == "yaml" || ext == "json" { return true }
+    if ext == "svg" || ext == "png" || ext == "patch" || ext == "lock" { return true }
+    false
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let root = "."
+    if args.len() == 1 { root = args[0].clone() }
+    else if args.len() > 1 {
+        std.sys.Stdio.eprintln("Usage: language_policy.main [ROOT]")
+        return 2
+    }
+
+    let cmd = std.sys.command("git")
+    cmd.cwd = root.clone()
+    cmd.args = ["ls-files", "-z"]
+    cmd.timeout_ns = 30_000_000_000
+    let listed = std.sys.Process.run_status(cmd)?
+    if listed.status != .Code(0) {
+        std.sys.Stdio.eprintln("language_policy: git ls-files failed in $root")
+        return 1
+    }
+    let bad: Vec<str> = []
+    let count = 0u64
+    for item in listed.stdout.split("\0") {
+        if item.is_empty() { continue }
+        count += 1
+        if !allowed_path(item) { bad.push(item.clone()) }
+    }
+    if !bad.is_empty() {
+        std.sys.Stdio.eprintln("Blood-only scripting policy violation in Vamp CLI repository:")
+        for path in bad { std.sys.Stdio.eprintln("  forbidden tracked script/file: $path") }
+        std.sys.Stdio.eprintln("All CLI scripting, build, test, packaging and automation must be Blood (.blood). YAML, Markdown and JSON data/docs are allowed.")
+        return 1
+    }
+
+    let agents = std.sys.Fs.read_text("$root/AGENTS.md") ?? ""
+    if !agents.contains("Blood") || !agents.contains("YAML") || !agents.contains("Markdown") || !agents.contains("JSON") {
+        std.sys.Stdio.eprintln("language_policy: AGENTS.md is missing the Blood-only scripting rule.")
+        return 1
+    }
+
+    let wf = std.sys.Fs.read_text("$root/.github/workflows/blood-toolchains.yml") ?? ""
+    for marker in ["python ", "python3 ", "ruby ", "bundle exec", "rake ", "node ", "npm "] {
+        if wf.contains(marker) {
+            std.sys.Stdio.eprintln("language_policy: workflow contains non-Blood scripting invocation")
+            return 1
+        }
+    }
+
+    std.sys.Stdio.eprintln("Blood-only scripting policy OK: $count tracked files checked.")
+    0
+}

@@ -1,0 +1,243 @@
+namespace vamp
+
+priv fn cs_words(extra: Vec<str>) -> Vec<str> {
+    let words: Vec<str> = ["cloud", "review", "--project", "garden"]
+    for item in extra { words.push(item.clone()) }
+    words
+}
+
+priv fn cs_reply(extra: Vec<str>) -> Reply fails { std.NotFound } {
+    let plan = dispatch(cs_words(extra))
+    let .Print(reply) = plan.action else { fail std.NotFound {} }
+    reply.json = plan.json
+    reply
+}
+
+priv fn cs_ok(extra: Vec<str>) -> CloudServiceReview fails { std.NotFound } {
+    let reply = cs_reply(extra)?
+    assert reply.body.ok && exit_code(reply.status) == 0 && reply.body.command == "cloud review"
+    let .Some(report) = reply.body.data.cloud_services else { fail std.NotFound {} }
+    report
+}
+
+priv fn cs_err(extra: Vec<str>, code: str) -> Reply fails { std.NotFound } {
+    let reply = cs_reply(extra)?
+    assert !reply.body.ok && exit_code(reply.status) == 2 && reply.body.errors.len() == 1
+    assert reply.body.errors[0].code == code
+    assert reply.body.data.cloud_services is .None
+    reply
+}
+
+priv fn cs_item(report: CloudServiceReview, plan: str) -> CloudServiceItem fails { std.NotFound } {
+    for item in report.services {
+        if item.plan == plan { return item.clone() }
+    }
+    fail std.NotFound {}
+}
+
+test "each Cloud service can be reviewed alone with complete offline boundaries" {
+    let plans: Vec<str> = ["static", "starter", "production", "performance", "embedded", "backend", "storage"]
+    let prices: Vec<u64> = [700, 1500, 2500, 3900, 1200, 3500, 700]
+    for i in 0..plans.len() {
+        let report = cs_ok(["--service", plans[i].clone()])?
+        assert report.services.len() == 1 && report.services[0].plan == plans[i]
+        assert report.quote.price_cents == prices[i]
+        assert report.services[0].price_cents == prices[i]
+        assert report.services[0].digital_ocean_cents == report.services[0].direct_cents + report.services[0].pool_share_cents
+        assert report.services[0].standalone_platform_cents == report.services[0].price_cents.to_i64() -
+            report.services[0].digital_ocean_cents.to_i64() - report.services[0].standalone_stripe_cents.to_i64()
+        assert report.quote.platform_cents == report.quote.price_cents.to_i64() - report.quote.digital_ocean_cents.to_i64() - report.quote.stripe_cents.to_i64()
+        assert report.links.is_empty()
+        assert report.dry_run && report.offline && !report.cloud_contacted && !report.deployed
+        assert !report.remote_verified && !report.billing_enabled
+        assert !report.provider_account_required && report.server_management_in_cloud
+        assert report.project == "garden" && report.environment == "preview"
+        assert report.quote.currency == "USD" && report.quote.primary_region == "TOR1"
+        assert report.quote.formula.contains("You pay = DigitalOcean") && report.quote.formula.contains("Vampiric Platform & Operations")
+    }
+}
+
+test "standalone per-service costs match Cloud pinned hosting_costs plans output at 10 and 5 pool units" {
+    let plans: Vec<str> = ["static", "starter", "production", "performance", "embedded", "backend", "storage"]
+    // Captured from `blood run --frozen hosting_costs.main -- plans` on Cloud pilot 20393348 (10 units).
+    let price10: Vec<u64> = [700, 1500, 2500, 3900, 1200, 3500, 700]
+    let do10: Vec<u64> = [170, 770, 1370, 1970, 220, 1570, 170]
+    let fee10: Vec<u64> = [51, 85, 126, 182, 71, 167, 51]
+    let plat10: Vec<i64> = [479, 645, 1004, 1748, 909, 1763, 479]
+    // Captured from `blood run --frozen hosting_costs.main -- plans 5` (5 units).
+    let do5: Vec<u64> = [340, 940, 1540, 2140, 390, 1740, 340]
+    let plat5: Vec<i64> = [309, 475, 834, 1578, 739, 1593, 309]
+
+    for i in 0..plans.len() {
+        let r10 = cs_ok(["--service", plans[i].clone()])?
+        let item10 = cs_item(r10, plans[i].clone())?
+        assert item10.price_cents == price10[i] && item10.digital_ocean_cents == do10[i]
+        assert item10.standalone_stripe_cents == fee10[i] && item10.standalone_platform_cents == plat10[i]
+        assert r10.quote.stripe_cents == fee10[i] && r10.quote.platform_cents == plat10[i]
+
+        let r5 = cs_ok(["--service", plans[i].clone(), "--pool-units", "5"])?
+        let item5 = cs_item(r5, plans[i].clone())?
+        assert item5.digital_ocean_cents == do5[i] && item5.standalone_platform_cents == plat5[i]
+        assert r5.quote.platform_cents == plat5[i] && r5.quote.pool_share_cents == 340
+    }
+}
+
+test "combined one-invoice quotes reproduce every Cloud business.md bundle example to the penny" {
+    // Rows from Cloud docs/business.md "Examples at ten units" on pilot 20393348:
+    // (You pay, DigitalOcean, Stripe, Vampiric Platform & Operations) in cents.
+    let cases: Vec<(Vec<str>, u64, u64, u64, i64)> = [
+        (["--service", "static", "--service", "embedded"], 1900, 390, 100, 1410),
+        (["--service", "static", "--service", "backend"], 4200, 1740, 194, 2266),
+        (["--service", "starter", "--service", "backend"], 5000, 2340, 227, 2433),
+        (["--service", "starter", "--service", "backend", "--service", "storage"], 5700, 2510, 256, 2934),
+        (["--service", "production", "--service", "backend", "--service", "storage"], 6700, 3110, 297, 3293),
+    ]
+    for (flags, price, do_cents, stripe, platform) in cases {
+        let report = cs_ok(flags)?
+        assert report.quote.price_cents == price
+        assert report.quote.digital_ocean_cents == do_cents
+        assert report.quote.stripe_cents == stripe
+        assert report.quote.platform_cents == platform
+        assert report.quote.pool_share_cents == 170 && report.quote.pool_rounding_cents == 0
+        let sum_price = 0u64
+        let sum_do = 0u64
+        for item in report.services {
+            sum_price += item.price_cents
+            sum_do += item.digital_ocean_cents
+        }
+        assert sum_price == report.quote.price_cents && sum_do == report.quote.digital_ocean_cents
+        assert report.quote.price_cents.to_i64() == report.quote.digital_ocean_cents.to_i64() +
+            report.quote.stripe_cents.to_i64() + report.quote.platform_cents
+    }
+}
+
+test "pool occupancy sensitivity, extra shared cost and rounding are disclosed and reconcile" {
+    let report = cs_ok(["--service", "static", "--service", "embedded", "--pool-units", "3"])?
+    assert report.quote.pool_total_cents == 1700 && report.quote.pool_share_cents == 567
+    assert report.quote.pool_rounding_cents == -1
+    assert (cs_item(report, "static")?).digital_ocean_cents == 567
+    assert (cs_item(report, "embedded")?).digital_ocean_cents == 617
+
+    let extra = cs_ok(["--service", "storage", "--pool-units", "10", "--pool-extra-cents", "1300"])?
+    assert extra.quote.pool_total_cents == 3000 && extra.quote.pool_share_cents == 300
+    assert (cs_item(extra, "storage")?).digital_ocean_cents == 300
+
+    let low = cs_ok(["--service", "static", "--pool-units", "1"])?
+    assert low.quote.digital_ocean_cents == 1700
+    assert low.quote.platform_cents == -1051
+    assert low.quote.price_cents.to_i64() - low.quote.digital_ocean_cents.to_i64() - low.quote.stripe_cents.to_i64() == low.quote.platform_cents
+    assert render(cs_reply(["--service", "static", "--pool-units", "1"])?).contains("-$10.51")
+}
+
+test "Embedded DB refuses client writes while Server backend links follow policy" {
+    let pub_read = cs_ok(["--service", "static", "--service", "embedded", "--link", "db-read"])?
+    assert pub_read.links.len() == 1
+    assert pub_read.links[0].mode == "published-read" && !pub_read.links[0].write
+    assert pub_read.links[0].detail.contains("published") && pub_read.database_policy.contains("Studio")
+    assert !pub_read.links[0].revocation.contains("deleted")
+
+    let w1 = cs_err(["--service", "static", "--service", "embedded", "--link", "db-write"], "VAMP_CLOUD_EMBEDDED_WRITE")?
+    assert w1.body.errors[0].message.contains("Studio")
+    cs_err(["--service", "starter", "--service", "embedded", "--link", "db-read", "--link", "db-write"], "VAMP_CLOUD_EMBEDDED_WRITE")?
+    cs_err(["--service", "embedded", "--link", "db-write"], "VAMP_CLOUD_SERVICE_CHOICE")?
+
+    for host in ["starter", "static"] {
+        let report = cs_ok(["--service", host.clone(), "--service", "backend", "--link", "db-write"])?
+        assert report.links.len() == 1 && report.links[0].write && report.links[0].mode == "policy-write"
+        assert report.links[0].detail.contains("Server backend")
+        assert report.database_policy.contains("policy")
+    }
+}
+
+test "Storage works alone, pins on static and restricts private bearer links to server apps" {
+    let alone = cs_ok(["--service", "storage"])?
+    assert alone.services.len() == 1 && alone.services[0].family == "storage"
+    assert alone.database_policy.contains("No database service selected")
+
+    let pinned = cs_ok(["--service", "storage", "--service", "static", "--link", "storage-pin"])?
+    assert pinned.links.len() == 1 && pinned.links[0].mode == "pinned-version" && !pinned.links[0].write
+    assert pinned.links[0].revocation.contains("Stored files") && pinned.links[0].revocation.contains("never reactivates")
+
+    cs_err(["--service", "storage", "--service", "static", "--link", "storage-read"], "VAMP_CLOUD_STORAGE_LINK")?
+    cs_err(["--service", "storage", "--service", "static", "--link", "storage-write"], "VAMP_CLOUD_STORAGE_LINK")?
+    cs_err(["--service", "static", "--link", "storage-pin"], "VAMP_CLOUD_SERVICE_CHOICE")?
+    cs_err(["--service", "storage", "--link", "storage-pin"], "VAMP_CLOUD_SERVICE_CHOICE")?
+    cs_err(["--service", "starter", "--link", "storage-read"], "VAMP_CLOUD_SERVICE_CHOICE")?
+
+    let server_links = cs_ok(["--service", "production", "--service", "storage",
+        "--link", "storage-write", "--link", "storage-read", "--environment", "staging"])?
+    assert server_links.environment == "staging"
+    assert server_links.links.len() == 2
+    assert server_links.links[0].kind == "storage-read" && !server_links.links[0].write
+    assert server_links.links[1].kind == "storage-write" && server_links.links[1].write
+    for link in server_links.links {
+        assert link.environment == "staging" && link.target == "production"
+        assert link.revocation.contains("stay in the owner's library")
+    }
+}
+
+test "release rollback and data recovery are distinct and revocation preserves assets" {
+    let report = cs_ok(["--service", "starter", "--service", "backend", "--service", "storage",
+        "--link", "storage-write", "--link", "db-write"])?
+    assert !report.recovery.rollback_changes_data && !report.recovery.rollback_reactivates_links
+    assert report.recovery.release_rollback.contains("release") && report.recovery.release_rollback.contains("unchanged")
+    assert report.recovery.data_recovery.contains("checkpoint") && report.recovery.data_recovery.contains("separate recovery")
+    assert report.recovery.release_rollback != report.recovery.data_recovery
+
+    let text = render(cs_reply(["--service", "starter", "--service", "backend", "--service", "storage", "--link", "storage-write"])?)
+    assert text.contains("DigitalOcean cost allocation") && text.contains("Cloud markup")
+    assert text.contains("Vampiric Platform & Operations") && text.contains("Estimated Stripe fees")
+    assert text.contains("Release rollback") && text.contains("Data recovery")
+    assert text.contains("No provider account, DigitalOcean token or server login is requested")
+}
+
+test "deterministic ordering and stable versioned JSON schema" {
+    let a = cs_ok(["--service", "storage", "--service", "embedded", "--service", "static",
+        "--link", "storage-pin", "--link", "db-read"])?
+    let b = cs_ok(["--service", "static", "--link", "db-read", "--service", "storage", "--service", "embedded", "--link", "storage-pin"])?
+    assert a == b
+    assert a.services[0].family == "hosting" && a.services[1].family == "database" && a.services[2].family == "storage"
+    assert a.links[0].kind == "storage-pin" && a.links[1].kind == "db-read"
+
+    let reply = cs_reply(["--service", "static", "--service", "embedded", "--link", "db-read", "--json"])?
+    assert reply.json
+    let raw = render(reply)
+    let envelope = std.json.decode<Envelope>(raw)?
+    assert envelope.v == 1 && envelope.ok && envelope.command == "cloud review"
+    let decoded = envelope.data.cloud_services ?? fail std.NotFound {}
+    assert decoded == cs_ok(["--service", "static", "--service", "embedded", "--link", "db-read"])?
+    assert raw.contains("\"cloud_services\":") && raw.contains("\"quote\":") && raw.contains("\"digital_ocean_cents\":")
+}
+
+test "invalid combinations, secret flags and provider credential arguments are refused without echo" {
+    cs_err([], "VAMP_CLOUD_OPTIONS")?
+    cs_err(["--service", "static", "--service", "static"], "VAMP_CLOUD_OPTIONS")?
+    cs_err(["--service", "static", "--service", "starter"], "VAMP_CLOUD_SERVICE_CHOICE")?
+    cs_err(["--service", "starter", "--service", "performance"], "VAMP_CLOUD_SERVICE_CHOICE")?
+    cs_err(["--service", "embedded", "--service", "backend"], "VAMP_CLOUD_SERVICE_CHOICE")?
+    cs_err(["--service", "unknown"], "VAMP_CLOUD_SERVICE_CHOICE")?
+    cs_err(["--service", "static", "--environment", "live"], "VAMP_CLOUD_OPTIONS")?
+    cs_err(["--service", "static", "--pool-units", "0"], "VAMP_CLOUD_OPTIONS")?
+    cs_err(["--service", "static", "--pool-units", "010"], "VAMP_CLOUD_OPTIONS")?
+    cs_err(["--service", "static", "--pool-units", "100001"], "VAMP_CLOUD_OPTIONS")?
+    cs_err(["--service", "static", "--pool-extra-cents", "100000001"], "VAMP_CLOUD_OPTIONS")?
+    cs_err(["--service", "static", "--pool-units", "5", "--pool-units", "6"], "VAMP_CLOUD_OPTIONS")?
+    cs_err(["--service", "storage", "--link", "storage-pin", "--link", "storage-pin"], "VAMP_CLOUD_OPTIONS")?
+    cs_err(["--service", "storage", "--link", "unknown-link"], "VAMP_CLOUD_OPTIONS")?
+    cs_err(["--service", "embedded", "--link", "db-read"], "VAMP_CLOUD_SERVICE_CHOICE")?
+    cs_err(["--service", "static", "--service", "embedded", "--link", "storage-read"], "VAMP_CLOUD_SERVICE_CHOICE")?
+    cs_err(["--service", "storage", "--link", "db-read"], "VAMP_CLOUD_SERVICE_CHOICE")?
+
+    for bad_slug in ["BAD", "-bad", "bad_", ""] {
+        let reply = cs_reply(["--service", "static", "--project", bad_slug.clone()])?
+        assert !reply.body.ok && exit_code(reply.status) == 2
+    }
+    for flag in ["--token", "--origin", "--do-token", "--digitalocean-token", "--code"] {
+        let reply = cs_err(["--service", "static", flag.clone(), "secret-do-not-echo-123"], "VAMP_CLOUD_OPTIONS")?
+        assert !render(reply).contains("secret-do-not-echo-123")
+    }
+    let dangling = cs_reply(["--service", "static", "--link"])?
+    assert !dangling.body.ok && exit_code(dangling.status) == 2
+    let positional = cs_err(["--service", "static", "secret-positional-value"], "VAMP_CLOUD_OPTIONS")?
+    assert !render(positional).contains("secret-positional-value")
+}

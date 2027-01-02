@@ -60,6 +60,7 @@ priv struct Data {
     @std.Json(omit_empty) cloud_follow: Option<CloudFollow> = .None
     @std.Json(omit_empty) cloud_domain: Option<CloudDomain> = .None
     @std.Json(omit_empty) cloud_source: Option<CloudSource> = .None
+    @std.Json(omit_empty) cloud_services: Option<CloudServiceReview> = .None
     @std.Json(omit_empty) backend: Option<CloudBackendReport> = .None
     @std.Json(omit_empty) backend_context: Option<BackendContext> = .None
     @std.Json(omit_empty) backend_environment: Option<ManagedBackendReport> = .None

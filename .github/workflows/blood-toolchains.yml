@@ -81,6 +81,12 @@ jobs:
           blood pkg fetch
           cmp package.lock "$GITHUB_WORKSPACE/cli/dev/framework/package.lock"
 
+      - name: Enforce Blood-only scripting policy
+        working-directory: cli
+        run: |
+          blood run --frozen dev/tools/language_policy/main.blood
+          blood test --frozen --engine native dev/tools/language_policy/main_tests.blood
+
       - name: Build and test compiler selection, pins and project setup offline
         working-directory: ${{ runner.temp }}/work/framework
         env:
@@ -92,7 +98,8 @@ jobs:
             vamp/tool_project_tests.blood vamp/project_setup_tests.blood vamp/setup_restore_tests.blood \
             vamp/deployment_tests.blood vamp/publication_plan_tests.blood vamp_image vamp/generate/examples_tests.blood \
             vamp/canvas_release_tests.blood vamp/canvas_mcp_tests.blood vamp/cloud_follow_tests.blood \
-            vamp/cloud_activity_tests.blood vamp/cloud_targets_tests.blood vamp/cloud_domains_tests.blood vamp/cloud_source_tests.blood
+            vamp/cloud_activity_tests.blood vamp/cloud_targets_tests.blood vamp/cloud_domains_tests.blood vamp/cloud_source_tests.blood \
+            vamp/cloud_services_tests.blood vamp/commands_tests.blood
           # Check the exact paired runtime offline. The second factory test needs a fresh real app.
           blood test --frozen --engine native vamp/factory_tests.blood -k 'factory recognizes only' | tee "$TMPDIR/factory.log"
           grep -F 'picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0' "$TMPDIR/factory.log"
@@ -102,8 +109,8 @@ jobs:
           blood test --frozen --engine native vamp/mail_inbox_tests.blood | tee "$TMPDIR/mail.log"
           grep -F 'picked=11 executed=11 passed=11 failed=0 skipped=0 refused=0' "$TMPDIR/mail.log"
           blood test --frozen --engine native test/canvas_smoke_tests.blood test/cloud_follow_smoke_tests.blood \
-            test/cloud_runtime_smoke_tests.blood | tee "$TMPDIR/cloud.log"
-          grep -F 'picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0' "$TMPDIR/cloud.log"
+            test/cloud_runtime_smoke_tests.blood test/cloud_services_smoke_tests.blood | tee "$TMPDIR/cloud.log"
+          grep -F 'picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0' "$TMPDIR/cloud.log"
 
       - name: Exercise interrupted downloads, concurrent installs and online setup on manual runs
         if: github.event_name == 'workflow_dispatch'

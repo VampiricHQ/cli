@@ -1,0 +1,22 @@
+namespace language_policy
+
+test "language policy allows Blood scripting and YAML Markdown JSON data files" {
+    for good in ["cloud_services.blood", "dev/tools/language_policy/main.blood",
+                 "templates/app/main.blood.in", "README.md", "docs/guide.md", "AGENTS.md", "LICENSE", ".gitignore",
+                 ".github/workflows/blood-toolchains.yml", ".github/dependabot.yml", "config/compose.yaml",
+                 "package.json", "config/app.json", ".vamp/generators/new.json", "package.lock",
+                 "templates/icon.svg", "dev/web-version.patch"] {
+        assert allowed_path(good)
+    }
+}
+
+test "language policy refuses Python Ruby shell JS TS and task-runner scripting" {
+    let bad: Vec<str> = [
+        "build.py", "scripts/release.py", "tools/x.pyw", "script.rb", "db/seed.rake", "vamp.gemspec",
+        "build.sh", "release.bash", "hook.zsh", "setup.fish", "web/main.js", "src/app.ts",
+        "script.mjs", "run.cjs", "view.tsx", "tool.jsx", "run.pl", "script.lua", "index.php",
+        "Makefile", "tools/Makefile", "Rakefile", "Gemfile", "templates/build.sh",
+        "../outside.blood", "/abs/path.blood", "",
+    ]
+    for path in bad { assert !allowed_path(path) }
+}
