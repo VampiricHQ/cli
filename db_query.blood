@@ -3,6 +3,7 @@ namespace vamp
 @derive(cli.Command)
 priv struct DbQueryOptions {
     ca: Option<str>
+    managed: Option<str> = .None
     from_env: bool = false
     origin: Option<str>
     project: Option<u64>
@@ -17,10 +18,12 @@ priv struct DbQueryOptions {
 priv fn db_query_command() -> Command {
     Command { handler: .DbQuery, info: CommandInfo {
         path: "db query",
-        usage: "vamp db query (--from-env | --origin URL --project ID --client ID --app-origin URL) --table NAME [--count | --row ID] [--query FILTERS] [--ca PATH]",
-        description: "Read public rows, one row or a count using an app registration without credentials. Use URL-encoded filters without a leading ? for lists and counts. Paging applies to lists only.",
-        arguments: ["--from-env | --origin URL --project ID --client ID --app-origin URL", "--table NAME", "[--count | --row ID]", "[--query FILTERS]", "[--ca PATH]"],
-        examples: ["vamp db query --from-env --table notes --query 'field=score&gte=-2&lt=10'",
+        usage: "vamp db query (--from-env | --origin URL --project ID --client ID --app-origin URL | --managed staging|production --project ID --client ID) --table NAME [--count | --row ID] [--query FILTERS] [--ca PATH]",
+        description: "Read public rows, one row or a count using an app registration without credentials. Use URL-encoded filters without a leading ? for lists and counts. Paging applies to lists only. --managed uses the matching entered environment and its saved CA. Omit --ca and --app-origin.",
+        arguments: ["--from-env | --origin URL --project ID --client ID --app-origin URL | --managed staging|production --project ID --client ID", "--table NAME", "[--count | --row ID]", "[--query FILTERS]", "[--ca PATH]"],
+        examples: ["vamp db query --managed staging --project 2 --client 1 --table posts --count",
+                   "vamp db query --from-env --table notes --query 'field=score&gte=-2&lt=10'",
+                   "vamp db query --from-env --table notes --count --query 'field=done&equals=false&field2=score&gte2=10'",
                    "vamp db query --from-env --table notes --count --query 'field=done&is_null=true' --json",
                    "vamp db query --origin http://127.0.0.1:4181 --project 2 --client 1 --app-origin http://localhost:3000 --table notes --row 42"],
     } }
@@ -52,6 +55,7 @@ priv fn db_query_filters(raw: str, count: bool) -> bool {
     for (key, value) in pairs {
         match key {
             "title" | "field" | "equals" | "is_null" | "gt" | "gte" | "lt" | "lte" => (),
+            "field2" | "equals2" | "is_null2" | "gt2" | "gte2" | "lt2" | "lte2" => (),
             "after" | "limit" | "order" => { if count { return false } },
             _ => return false,
         }

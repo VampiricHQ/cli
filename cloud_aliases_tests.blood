@@ -72,7 +72,7 @@ test "Cloud short forms never accept hosted credentials, hidden payloads or mixe
 }
 
 test "short and long Cloud account commands share the same private session and revocation" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}) } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
         let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "alias-account")?
         defer temp.close_quiet()
         let root = temp.path()

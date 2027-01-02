@@ -154,6 +154,7 @@ priv enum Action {
     Trial(TrialOptions),
     Canvas(CanvasOptions),
     CanvasRelease(CanvasReleaseRequest),
+    BackendRuntime(BackendRuntimeRequest),
     NativeBlood(Vec<str>), CiReview(CiOptions), PkgRehearse(PackageOptions), Upgrade(UpgradeOptions),
     ReleaseRehearsal(ReleaseOptions), PkgPublish(PublishOptions), StandaloneTool(StandaloneRequest),
     Workspace(WorkspaceOptions), PkgReview(PkgReviewOptions), PkgChange(PkgChangeOptions), Performance(PerformanceRequest),

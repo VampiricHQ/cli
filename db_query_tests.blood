@@ -71,7 +71,9 @@ test "db query refuses unsafe registrations, paths and incompatible modes before
 
 test "db query checks encoded filters, duplicate decoded keys and list-only paging" {
     for filter in ["field=done&is_null=false", "field=score&gt=-4&lte=10", "field=label&equals=",
-        "field=label&equals=%E2%98%80%26%3D%25", "title=Maple+leaf", "title=A%20B"] {
+        "field=label&equals=%E2%98%80%26%3D%25", "title=Maple+leaf", "title=A%20B",
+        "field=done&equals=false&field2=score&gte2=0&lt2=10", "field=score&gt=0&field2=label&equals2=",
+        "field=label&is_null=false&field2=done&is_null2=true"] {
         assert db_query_filters(filter, false) && db_query_filters(filter, true)
     }
     for paging in ["limit=1", "after=2", "order=desc"] {
@@ -80,7 +82,7 @@ test "db query checks encoded filters, duplicate decoded keys and list-only pagi
     for bad in ["", "?title=x", "title=x#y", "title=é", "title=two words", "title=/path", "title=a\\b", "title=one=two",
         "title=x\r\n", "title=x%0D", "title=x%0a", "title=%00", "title=%ff", "title=%a", "title=%xz", "title=%",
         "title", "title=x&", "&title=x", "title=x&&limit=1", "title=x&title=y", "title=x&%74itle=y", "token=x",
-        "unknown=1", "limit=1&limit=2", "title=${std.text.repeat("a", 2299)}"] {
+        "unknown=1", "limit=1&limit=2", "field2=done&%66ield2=score", "title=${std.text.repeat("a", 2299)}"] {
         assert !db_query_filters(bad, false)
     }
     assert db_query_filters("title=${std.text.repeat("a", 2298)}", false)

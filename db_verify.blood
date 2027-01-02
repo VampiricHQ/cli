@@ -3,7 +3,9 @@ namespace vamp
 @derive(cli.Command)
 priv struct DbVerifyOptions {
     ca: Option<str> = .None
+    managed: Option<str> = .None
     from_env: bool = false
+    check_env: bool = false
     origin: Option<str> = .None
     project: Option<u64> = .None
     client: Option<u64> = .None
@@ -24,6 +26,7 @@ priv struct ClientVerification {
     tables: u64
     fields: u64
     definitions: str
+    environment_checked: bool = false
     sandbox: bool = false
     private_notes: bool = false
     user_isolation: bool = false
@@ -33,11 +36,12 @@ priv struct ClientVerification {
 priv fn db_verify_command() -> Command {
     Command { handler: .DbVerify, info: CommandInfo {
         path: "db client verify", mutating: true,
-        usage: "vamp db client verify (--sandbox | (--from-env | --origin URL --project ID --client ID --app-origin URL) [--sdk blood|javascript|nextjs|rails] [--check PATH | --output PATH] [--ca PATH])",
-        description: "Check registration and the visible schema. Compare generated types or save a new file. Use .blood for typed rows or .json for a Blood schema. --sandbox tests private notes in a fresh local Studio with test sign-in.",
-        arguments: ["--sandbox | --from-env | --origin URL --project ID --client ID --app-origin URL",
-                    "[--sdk blood|javascript|nextjs|rails]", "[--check PATH | --output PATH]", "[--ca PATH]"],
-        examples: ["vamp db client verify --from-env --sdk rails", "vamp db client verify --from-env --sdk blood --check rows.blood",
+        usage: "vamp db client verify (--sandbox | (--from-env | --origin URL --project ID --client ID --app-origin URL | --managed staging|production --project ID --client ID) [--check-env] [--sdk blood|javascript|nextjs|rails] [--check PATH | --output PATH] [--ca PATH])",
+        description: "Check registration and the visible schema. Compare generated types or save a new file. Use .blood for typed rows or .json for a Blood schema. --sandbox tests private notes in a fresh local Studio with test sign-in. --managed uses the matching entered environment and its saved CA. Omit --ca and --app-origin. Add --check-env to --managed or --origin to compare the three exported app settings before contacting the app API. Vamp does not load dotenv files.",
+        arguments: ["--sandbox | --from-env | --origin URL --project ID --client ID --app-origin URL | --managed staging|production --project ID --client ID",
+                    "[--check-env]", "[--sdk blood|javascript|nextjs|rails]", "[--check PATH | --output PATH]", "[--ca PATH]"],
+        examples: ["vamp db client verify --managed staging --project 2 --client 1 --sdk rails --check-env",
+                   "vamp db client verify --from-env --sdk rails", "vamp db client verify --from-env --sdk blood --check rows.blood",
                    "vamp db client verify --sandbox --json"],
     } }
 }
@@ -117,11 +121,12 @@ priv fn verified_client(target: DbConnectTarget, file: hc_schema.Document, args:
         else { backend_schema_types(file, if sdk == "rails" { "ruby" } else { "typescript" }) }
     let report = ClientVerification { sdk: sdk.clone(), project: target.project, client: target.client,
         app_origin: target.app_origin.clone(), schema_sha256: std.enc.hex_str(std.crypto.sha256(canonical)),
-        tables: file.tables.len(), fields: 0, definitions: "registration" }
+        tables: file.tables.len(), fields: 0, definitions: "registration", environment_checked: args.check_env }
     for table in file.tables { report.fields += table.columns.len() }
     let tables = if report.tables == 1 { "table" } else { "tables" }
     let fields = if report.fields == 1 { "field" } else { "fields" }
     let text = "Verified $sdk registration for project ${report.project}, client ${report.client}, ${report.app_origin}. App schema has ${report.tables} $tables and ${report.fields} exposed $fields."
+    if args.check_env { text.push("\nExported app settings match.") }
     let paths: Vec<str> = []
     if args.output is .Some(path) {
         save_backend_file(path, "$types\n") ?? fail client_verify_error("Choose an unused filename in an existing app directory.")
@@ -152,8 +157,23 @@ priv fn verified_client(target: DbConnectTarget, file: hc_schema.Document, args:
     Data { summary: text, files: paths, verification: .Some(report) }
 }
 
+// Compare against exactly what db connect would print. Never send a request
+// to a URL taken from the app environment or repeat its values on failure.
+priv fn verify_exported_settings(target: DbConnectTarget) needs { std.sys.Env } fails { Diagnostic } {
+    for line in connect_settings(target).split("\n") {
+        let field = line.split_once("=") ?? fail client_verify_error("Invalid connection settings.")
+        if std.sys.Env.var(field.before) != .Some(field.after.clone()) {
+            fail Diagnostic { code: "VAMP_ENV_DRIFT",
+                message: "${field.before} is missing or differs from the selected registration. Review the three settings from vamp db connect and export them together." }
+        }
+    }
+}
+
 priv fn run_db_verify(args: DbVerifyOptions) -> Reply needs { std.sys.Fs, std.sys.Process, std.sys.Env, http.Client } {
     let name = "db client verify"
+    if args.check_env && (args.from_env || args.sandbox) {
+        return spec_error(name, "--check-env", "Compare exported settings to an independent --managed or --origin destination")
+    }
     if args.sandbox {
         if args.from_env || args.origin is .Some || args.project is .Some || args.client is .Some ||
             args.app_origin is .Some || args.ca is .Some || args.sdk is .Some || args.output is .Some || args.check is .Some {
@@ -172,6 +192,7 @@ priv fn run_db_verify(args: DbVerifyOptions) -> Reply needs { std.sys.Fs, std.sy
     }
     let target = client_target(args) ?? return spec_error(name, "--from-env", "Supply all four registration flags or a complete app environment. Use HTTPS or loopback HTTP")
     try {
+        if args.check_env { verify_exported_settings(target)? }
         let schema = verify_registration(target, false)?
         success(name, verified_client(target, schema, args)?)
     } catch {

@@ -1,0 +1,52 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct BackendVerification {
+    project: u64
+    environment: str
+    checkpoint: str
+    status: str
+}
+
+priv fn backend_verification_reply(request: BackendRuntimeRequest, raw: [u8]) -> Reply fails { Diagnostic } {
+    let report = std.json.decode_bytes<BackendVerification>(raw) ?? fail backend_runtime_invalid()
+    if request.operation != "verify" || report.status != "verified" || report.project != request.project ||
+        !schema_hex(report.environment) || !schema_hex(report.checkpoint) || report.checkpoint != request.checkpoint_id {
+        fail backend_runtime_invalid()
+    }
+    let summary = "Verified checkpoint for backend #${report.project}\nSource environment  ${report.environment}\nCheckpoint ID  ${report.checkpoint}"
+    success("cloud backend verify", Data { summary, backend_verification: .Some(report) })
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct BackendRecoveryReport {
+    backend: BackendRuntimeReport
+    checkpoint: str
+    source: str
+}
+
+priv fn backend_recovery_reply(request: BackendRuntimeRequest, raw: [u8]) -> Reply fails { Diagnostic } {
+    let report = std.json.decode_bytes<BackendRecoveryReport>(raw) ?? fail backend_runtime_invalid()
+    let backend = report.backend
+    if !backend_report_matches(request, backend) || !schema_hex(report.checkpoint) || !schema_hex(report.source) {
+        fail backend_runtime_invalid()
+    }
+    let restoring = request.operation == "restore"
+    if restoring {
+        if backend.state != "restored" || backend.clients != 0 || report.checkpoint != request.checkpoint_id ||
+            backend.environment == report.source { fail backend_runtime_invalid() }
+    } else if request.operation != "backup" || backend.state != "backed_up" || backend.environment != report.source {
+        fail backend_runtime_invalid()
+    }
+    let action = if restoring { "Restored" } else { "Backed up" }
+    let summary = "$action backend #${backend.project}  ${std.json.encode(backend.name)}\nSource environment  ${report.source}\nCheckpoint ID  ${report.checkpoint}\n"
+    summary.push("Tables ${backend.tables} · Rows ${backend.rows} · App users ${backend.users} · Files ${backend.files} · Bytes ${backend.bytes}\n")
+    if restoring {
+        summary.push("New environment  ${backend.environment}\nKeep the new owner.key private. Previous sessions, client registrations and project grants do not carry over.")
+    } else {
+        summary.push("Save the checkpoint ID independently of the checkpoint directory. You need the saved ID and original owner address to restore.")
+    }
+    success("cloud backend ${request.operation}", Data { summary, backend_recovery: .Some(report) })
+}

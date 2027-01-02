@@ -1,0 +1,157 @@
+namespace vamp
+
+// Keep both grants under one lock and one atomic replacement. Only the manager
+// stores trust. The one-use handoff and child account details are never saved.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct EnteredBackend {
+    project: u64
+    environment: str
+    origin: str
+    actor: u64
+    token: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackendHandoff {
+    project: u64
+    environment: str
+    origin: str
+    code: str
+    expires: i64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackendEntryGrant {
+    actor: u64
+    email: str
+    expires: i64
+    token: str
+}
+
+// This is the only context record exposed through human or machine output.
+@derive(std.Json, Eq)
+priv struct BackendContext {
+    project: u64
+    environment: str
+    origin: str
+    state: str
+}
+
+priv fn backend_context(child: EnteredBackend, state: str) -> BackendContext {
+    BackendContext { project: child.project, environment: child.environment.clone(), origin: child.origin.clone(), state: state.clone() }
+}
+
+priv fn backend_child_origin(parent: CloudSession, origin: str) -> bool {
+    parent.origin.starts_with("https://") && origin != parent.origin &&
+        origin.starts_with("https://") && backend_editor_origin(origin)
+}
+
+priv fn valid_entered_backend(parent: CloudSession, child: EnteredBackend) -> bool {
+    child.project > 0 && child.project <= 9223372036854775807u64 && managed_backend_slot(child.environment) &&
+        backend_child_origin(parent, child.origin) && child.actor > 0 && child.actor <= 9223372036854775807u64 &&
+        schema_hex(child.token) && child.token != parent.token
+}
+
+priv fn backend_grant_revoked(origin: str, token: str) -> bool needs { http.Client } {
+    let result = try cloud_call(origin, token, .Post, "backends/logout")
+    result is .Ok(_) || result is .Err(Diagnostic { code: "VAMP_CLOUD_DENIED", .. })
+}
+
+priv fn entered_backend_command(request: CloudRequest, parent: CloudSession, child: EnteredBackend) -> Reply
+    needs { http.Client } fails { Diagnostic } {
+    let verb = request.backend.operation
+    if verb != "list" && ((verb != "show" && verb != "register" && verb != "revoke") || request.project != child.project) {
+        fail cloud_problem("CONTEXT", "Inside ${child.environment} for project #${child.project}. Run vamp cloud backend leave before managing another destination.")
+    }
+    let session = CloudSession { origin: child.origin.clone(), actor: child.actor, token: child.token.clone(), ca_pem: parent.ca_pem.clone() }
+    let reply = try { cloud_backend_execute(request, session)? } catch {
+        Diagnostic { code: "VAMP_CLOUD_DENIED", .. } => fail cloud_problem("DENIED", "The environment session is inactive. Run vamp cloud backend leave to return to management."),
+        _ => ?,
+    }
+    let report = reply.body.data.backend ?? fail cloud_invalid()
+    if verb == "list" {
+        if report.next != 0 || (request.after >= child.project && !report.projects.is_empty()) ||
+            (request.after < child.project && (report.projects.len() != 1 || report.projects[0].id != child.project)) {
+            fail cloud_invalid()
+        }
+    }
+    if std.json.encode(report).contains(parent.token) { fail cloud_invalid() }
+    reply.body.data.summary = "Environment ${child.environment} · Project #${child.project} · ${child.origin}"
+    reply.body.data.backend_context = .Some(backend_context(child, "entered"))
+    reply.body.next = cloud_backend_next(child.origin, report, child.environment)
+    reply
+}
+
+priv fn backend_enter(request: CloudRequest, file: str, parent: CloudSession) -> Reply
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { Diagnostic } {
+    if !parent.origin.starts_with("https://") || !backend_editor_origin(parent.origin) || !backend_public_ca(parent.ca_pem) {
+        fail cloud_problem("HTTPS", "Sign in to the shared HTTPS editor with vamp cloud backend login before entering an environment.")
+    }
+    let route = "backends/${request.project}/environments/${request.environment}/enter"
+    let raw = cloud_call(parent.origin, parent.token, .Post, route)?
+    let ticket = std.json.decode<BackendHandoff>(raw) ?? fail cloud_invalid()
+    if ticket.project != request.project || ticket.environment != request.environment ||
+        !backend_child_origin(parent, ticket.origin) || !schema_hex(ticket.code) || ticket.code == parent.token ||
+        ticket.expires <= std.sys.Clock.wall().ns / 1_000_000_000 { fail cloud_invalid() }
+    let response = cloud_call(ticket.origin, ticket.code, .Post, "backends/enter")?
+    let grant = std.json.decode<BackendEntryGrant>(response) ?? fail cloud_invalid()
+    if !schema_hex(grant.token) || grant.token == parent.token || grant.token == ticket.code { fail cloud_invalid() }
+    let child = EnteredBackend { project: ticket.project, environment: ticket.environment.clone(),
+        origin: ticket.origin.clone(), actor: grant.actor, token: grant.token.clone() }
+    try {
+        if !valid_entered_backend(parent, child) || !cloud_backend_name(grant.email, 254) ||
+            grant.expires <= std.sys.Clock.wall().ns / 1_000_000_000 { fail cloud_invalid() }
+        // A dedicated grant must see exactly the selected project before it
+        // can become the target of a later register or revoke command.
+        let list = CloudRequest { name: "cloud backend list", backend: .{ operation: "list" } }
+        let _ = entered_backend_command(list, parent, child)?
+        let saved = parent.clone()
+        saved.entered = .Some(child.clone())
+        cloud_save(file, std.json.encode(saved)) ?? fail cloud_storage()
+    } catch {
+        issue => {
+            if !backend_grant_revoked(child.origin, child.token) {
+                fail cloud_problem("LOGOUT", "Kept the management session. Environment revocation was not confirmed. Revoke CLI access in the environment's Account page.")
+            }
+            fail issue
+        },
+    }
+    let next = "vamp cloud backend show --project ${child.project}"
+    let reply = success(request.name, Data { backend_context: .Some(backend_context(child, "entered")),
+        summary: "Entered ${child.environment} for project #${child.project} · ${child.origin}\n$next\nUse vamp cloud backend leave to return to management." })
+    reply.body.next = [next]
+    reply
+}
+
+priv fn backend_context_exchange(request: CloudRequest, file: str, parent: CloudSession) -> Reply
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { Diagnostic, std.sys.IoError } {
+    let .Some(child) = parent.entered else {
+        if request.backend.operation == "enter" { return backend_enter(request, file, parent)? }
+        fail cloud_problem("CONTEXT", "No environment is entered. Run vamp cloud backend list to check the management session.")
+    }
+    let logout = request.backend.operation == "logout"
+    if !logout && request.backend.operation != "leave" { return entered_backend_command(request, parent, child)? }
+    let revoked = backend_grant_revoked(child.origin, child.token)
+    if logout {
+        // Always attempt both revocations, including when the child is offline.
+        let manager_revoked = backend_grant_revoked(parent.origin, parent.token)
+        std.sys.Fs.remove(file)?
+        if !revoked || !manager_revoked {
+            fail cloud_problem("LOGOUT", "Removed both local sessions. Server revocation was not confirmed for both. Revoke CLI access in Account.")
+        }
+        return success(request.name, Data { summary: "Signed out of the environment and backend management." })
+    }
+    let saved = parent.clone()
+    saved.entered = .None
+    cloud_save(file, std.json.encode(saved))?
+    if !revoked {
+        fail cloud_problem("LOGOUT", "Returned to backend management. Environment revocation was not confirmed. Revoke CLI access in the environment's Account page.")
+    }
+    let reply = success(request.name, Data { backend_context: .Some(backend_context(child, "left")),
+        summary: "Left ${child.environment} for project #${child.project}. Returned to backend management · ${parent.origin}" })
+    reply.body.next = ["vamp cloud backend list"]
+    reply
+}

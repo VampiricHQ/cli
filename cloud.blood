@@ -3,6 +3,7 @@ namespace vamp
 priv struct CloudRequest {
     name: str
     origin: str = ""
+    ca: Option<str> = .None
     package: str = ""
     project: u64 = 0
     replace: bool = false
@@ -20,12 +21,21 @@ priv struct CloudRequest {
     confirm_production: bool = false
     destination: u64 = 0
     target_environment: str = ""
+    after: u64 = 0
+    backend: BackendChange = .{}
+    environment: str = ""
+    checkpoint_status: bool = false
 }
 
 priv fn cloud_commands() -> Vec<Command> {
-    let commands: Vec<Command> = []
+    let commands = cloud_backend_commands()
+    let examples: Vec<str> = []
+    for item in commands { examples.push(item.info.examples[0].clone()) }
     for command in move domain_commands() { commands.push(command) }
     for command in move source_commands() { commands.push(command) }
+    commands.push(.{ handler: .Cloud, info: .{ path: "cloud backend", usage: "vamp cloud backend [COMMAND]",
+        description: "Run one backend with a trusted local runtime or manage projects and app registrations in a local Cloud editor.",
+        arguments: ["[COMMAND]"], examples } })
     commands.push(.{ handler: .Cloud, info: .{ path: "cloud verify",
         usage: "vamp cloud verify --project SLUG --package NAME --mode static|server [OPTIONS]",
         description: "Check a local export or build and probe a trusted stateless Blood server on loopback. No credentials, upload or deployment.",
@@ -104,6 +114,13 @@ priv fn parse_cloud(name: str, args: Vec<str>) -> Action {
     if name.starts_with("cloud domains ") { return parse_domain(name, args) }
     if target_command(name) { return parse_cloud_target(name, args) }
     if name == "cloud verify" { return parse_deploy_plan(name, args) }
+    if name == "cloud backend" {
+        if !args.is_empty() {
+            return .Print(usage_error(name, code: "VAMP_UNKNOWN_COMMAND", message: "Unknown backend command.", next: "vamp $name"))
+        }
+        return .Print(success(name, Data { summary: "Local Cloud backends", commands: discovery(cloud_backend_commands()) }))
+    }
+    if name.starts_with("cloud backend ") { return parse_cloud_backend(name, args) }
     let request = CloudRequest { name: name.clone() }
     if name == "cloud login" {
         if args.len() != 2 || args[0] != "--origin" || !cloud_origin(args[1]) { return cloud_options_error(name) }
@@ -212,7 +229,13 @@ priv struct CloudReport {
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct CloudSession { origin: str, actor: u64, token: str }
+priv struct CloudSession {
+    origin: str
+    actor: u64
+    token: str
+    @std.Json(omit_empty) ca_pem: str = ""
+    @std.Json(omit_empty) entered: Option<EnteredBackend> = .None
+}
 
 @derive(std.Json)
 priv struct CloudGrant { token: str }
@@ -237,8 +260,9 @@ priv fn cloud_storage() -> Diagnostic {
     cloud_problem("STORAGE", "Check the private Vamp configuration directory, file permissions and other running Cloud commands.")
 }
 
-priv fn cloud_signed_out() -> Diagnostic {
-    cloud_problem("LOGIN", "Sign in with vamp cloud login first.")
+priv fn cloud_signed_out(backend: bool) -> Diagnostic {
+    let command = if backend { "vamp cloud backend login" } else { "vamp cloud login" }
+    cloud_problem("LOGIN", "Sign in with $command first.")
 }
 
 priv fn cloud_save(path: str, raw: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -250,18 +274,27 @@ priv fn cloud_save(path: str, raw: str) needs { std.sys.Fs } fails { std.sys.IoE
     file.commit()?
 }
 
-priv fn cloud_session(file: str) -> CloudSession needs { std.sys.Fs } fails { Diagnostic } {
-    let info = std.sys.Fs.lstat(file) ?? fail cloud_signed_out()
+priv fn cloud_session(file: str, backend: bool) -> CloudSession needs { std.sys.Fs } fails { Diagnostic } {
+    let info = std.sys.Fs.lstat(file) ?? fail cloud_signed_out(backend)
     if info.kind != .File || info.nlink != 1 || (info.mode & 63) != 0 { fail cloud_storage() }
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 4096) ?? fail cloud_storage()
+    // Leave space for the JSON-escaped public CA in HTTPS backend sessions.
+    let limit = if backend { 135_168u64 } else { 4_096u64 }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, limit) ?? fail cloud_storage()
     let session = std.json.decode_bytes<CloudSession>(bytes) ?? fail cloud_storage()
-    if !cloud_origin(session.origin) || !schema_hex(session.token) || session.actor == 0 { fail cloud_storage() }
+    if !schema_hex(session.token) || session.actor == 0 { fail cloud_storage() }
+    if backend {
+        if !backend_editor_origin(session.origin) { fail cloud_storage() }
+    } else if !cloud_origin(session.origin) { fail cloud_storage() }
+    if backend && session.origin.starts_with("https://") {
+        if !backend_public_ca(session.ca_pem) { fail cloud_storage() }
+    } else if !session.ca_pem.is_empty() || bytes.len() > 4096 { fail cloud_storage() }
+    if session.entered is .Some(child) && (!backend || !valid_entered_backend(session, child)) { fail cloud_storage() }
     session
 }
 
 priv fn cloud_call(origin: str, credential: str, method: http.Method, route: str, body: str = "", timeout_ms: u64 = 10_000) -> str
     needs { http.Client } fails { Diagnostic } {
-    if !cloud_origin(origin) { fail cloud_storage() }
+    if !cloud_origin(origin) && !backend_editor_origin(origin) { fail cloud_storage() }
     let url = "$origin/cli/v1/$route"
     let req = if method == .Get { http.ClientRequest.get(url) } else { http.ClientRequest.post(url) }
     if !body.is_empty() { req = req.with_json_body(body) }
@@ -273,12 +306,28 @@ priv fn cloud_call(origin: str, credential: str, method: http.Method, route: str
         (response.status == 502 || response.status == 503 || response.status == 504) {
         fail cloud_problem("CONNECT", "Cloud is temporarily unavailable.")
     }
+    if route == "backends" || route.starts_with("backends/") {
+        if route.ends_with("/checkpoint") {
+            if response.status == 404 {
+                fail cloud_problem("PROJECT", "Check project ownership and the selected environment. The operator must enable checkpoints before requesting one.")
+            }
+            if response.status == 409 {
+                fail cloud_problem("CONFLICT", "Check --status first. A pending or completed checkpoint can prevent another one. Confirm the environment is suspended before reviewing again.")
+            }
+            if response.status == 422 {
+                fail cloud_problem("BACKEND", "Check the checkpoint request and review the suspended environment again.")
+            }
+        }
+        if response.status == 404 { fail cloud_problem("PROJECT", "The backend or client is unavailable. Check the IDs and project ownership.") }
+        if response.status == 409 { fail cloud_problem("CONFLICT", "Review again. Check for a changed backend, duplicate project or client name, or an origin already registered.") }
+        if response.status == 422 { fail cloud_problem("BACKEND", "Check the backend and client names, app origin and project limits.") }
+    }
     if response.status == 404 { fail cloud_problem("PROJECT", "The hosting project is unavailable. Check the project ID and ownership.") }
     if response.status == 409 { fail cloud_problem("CONFLICT", "The release or review changed. Check status and review again.") }
     if response.status != 200 { fail cloud_problem("SERVICE", "Cloud returned HTTP ${response.status}.") }
     let text = response.text() ?? fail cloud_invalid()
     if text.contains(credential) { fail cloud_invalid() }
-    if route == "logout" && text.trim() != "{}" { fail cloud_invalid() }
+    if (route == "logout" || route == "backends/logout") && text.trim() != "{}" { fail cloud_invalid() }
     text
 }
 
@@ -294,22 +343,31 @@ priv fn cloud_account(name: str, raw: str, session: CloudSession) -> Reply fails
     success(name, Data { summary: "Cloud account ${std.json.encode(who.email)} · ${session.origin}", cloud: .Some(account) })
 }
 
-priv fn cloud_login(request: CloudRequest, file: str) -> Reply
+priv fn cloud_login(request: CloudRequest, file: str, backend: bool, ca_pem: str) -> Reply
     needs { std.sys.Fs, std.sys.Env, http.Client } fails { Diagnostic } {
     if (try std.sys.Fs.lstat(file)) is .Ok(_) {
+        if backend { fail cloud_problem("SIGNED_IN", "Check vamp cloud backend list or run vamp cloud backend logout before switching accounts.") }
         fail cloud_problem("SIGNED_IN", "Check vamp cloud whoami or sign out with vamp cloud logout before switching accounts.")
     }
+    let prefix = if backend { "backends/" } else { "" }
     let code = std.sys.Env.var("VAMP_CLOUD_CODE") ?? ""
-    if !schema_hex(code) { fail cloud_problem("CODE", "Create a one-use code on the Cloud Account page and set VAMP_CLOUD_CODE.") }
-    let raw = cloud_call(request.origin, code, .Post, "login")?
+    if !schema_hex(code) {
+        let kind = if backend { "backend sign-in code in the local editor’s Account page" } else { "one-use code on the Cloud Account page" }
+        fail cloud_problem("CODE", "Create a $kind and set VAMP_CLOUD_CODE.")
+    }
+    let raw = cloud_call(request.origin, code, .Post, "${prefix}login")?
     let grant = std.json.decode<CloudGrant>(raw) ?? fail cloud_invalid()
     let token = grant.token
     let who = std.json.decode<CloudReport>(raw) ?? fail cloud_invalid()
     if !schema_hex(token) || who.actor == 0 || std.json.encode(who).contains(code) { fail cloud_invalid() }
-    let session = CloudSession { origin: request.origin.clone(), actor: who.actor, token: token.clone() }
+    let session = CloudSession { origin: request.origin.clone(), actor: who.actor, token: token.clone(), ca_pem: ca_pem.clone() }
     let reply = cloud_account(request.name, raw, session)?
+    if backend {
+        reply.body.data.summary = "Signed in to backend management as ${std.json.encode(who.email)} · ${session.origin}\nRun vamp cloud backend list to see your backends."
+        reply.body.next = ["vamp cloud backend list"]
+    }
     if (try cloud_save(file, std.json.encode(session))) is .Err(_) {
-        if (try cloud_call(session.origin, token, .Post, "logout")) is .Err(_) {
+        if (try cloud_call(session.origin, token, .Post, "${prefix}logout")) is .Err(_) {
             fail cloud_problem("STORAGE", "Could not save the session or confirm logout. Revoke CLI access from Account.")
         }
         fail cloud_storage()
@@ -417,45 +475,78 @@ priv fn cloud_select_release(mut report: CloudReport, id: u64) fails { Diagnosti
     report.history = found
 }
 
-priv fn cloud_execute(request: CloudRequest, mut poll: CloudPoll) -> Reply
-    needs { std.sys.Fs, std.sys.Env, http.Client } fails { Diagnostic, std.sys.IoError } {
-    let name = request.name
+priv fn cloud_profile_directory(login: bool, backend: bool) -> str
+    needs { std.sys.Fs, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
     let dir = settings_directory() ?? fail cloud_storage()
-    if name == "cloud login" { std.sys.Fs.make_dir_all(dir)? }
-    else if !std.sys.Fs.exists(dir)? { fail cloud_signed_out() }
+    if login { std.sys.Fs.make_dir_all(dir)? }
+    else if !std.sys.Fs.exists(dir)? { fail cloud_signed_out(backend) }
     if std.sys.Fs.resolve(dir)? != dir || std.sys.Fs.lstat(dir)?.kind != .Dir { fail cloud_storage() }
-    let guard = std.sys.Fs.try_lock_path("$dir/cloud.lock")? ?? fail cloud_storage()
+    dir
+}
+
+priv fn cloud_execute(request: CloudRequest, mut poll: CloudPoll) -> Reply
+    needs { std.sys.Fs, std.sys.Env, CloudTransport } fails { Diagnostic, std.sys.IoError } {
+    let name = request.name
+    let backend = name.starts_with("cloud backend ")
+    let login = name == "cloud login" || name == "cloud backend login"
+    let scope = if backend { "cloud-backend" } else { "cloud" }
+    let dir = cloud_profile_directory(login, backend)?
+    let guard = std.sys.Fs.try_lock_path("$dir/$scope.lock")? ?? fail cloud_storage()
     defer guard.release()
-    let file = "$dir/cloud.json"
-    if name == "cloud login" { return cloud_login(request, file)? }
-    let session = cloud_session(file)?
+    let file = "$dir/$scope.json"
+    let session = if login {
+        let pem = if backend && request.ca is .Some(path) { backend_load_ca(path)? } else { "" }
+        CloudSession { origin: request.origin.clone(), token: "", actor: 0, ca_pem: pem }
+    } else { cloud_session(file, backend)? }
+    CloudTransport.exchange(request, file, session, mut poll)?
+}
+
+priv fn cloud_exchange(request: CloudRequest, file: str, session: CloudSession, mut poll: CloudPoll) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client } fails { Diagnostic, std.sys.IoError } {
+    let name = request.name
+    let backend = name.starts_with("cloud backend ")
+    if name == "cloud login" || name == "cloud backend login" {
+        return cloud_login(request, file, backend, session.ca_pem)?
+    }
+    // A denied child request must never erase or silently reactivate the manager.
+    if backend && (session.entered is .Some || name == "cloud backend enter" || name == "cloud backend leave") {
+        return backend_context_exchange(request, file, session)?
+    }
+    let logout = name == "cloud logout" || name == "cloud backend logout"
     try {
         if name == "cloud whoami" {
             let raw = cloud_call(session.origin, session.token, .Get, "account")?
             return cloud_account(name, raw, session)?
         }
-        if name == "cloud logout" {
-            let _ = cloud_call(session.origin, session.token, .Post, "logout")?
+        if logout {
+            let route = if backend { "backends/logout" } else { "logout" }
+            if (try cloud_call(session.origin, session.token, .Post, route)) is .Err(issue) {
+                if !backend || issue.code == "VAMP_CLOUD_DENIED" { fail issue }
+                std.sys.Fs.remove(file)?
+                fail cloud_problem("LOGOUT", "Removed the local backend session. Server revocation was not confirmed. Revoke CLI access in Account.")
+            }
             std.sys.Fs.remove(file)?
+            if backend { return success(name, Data { summary: "Signed out of backend management." }) }
             return success(name, Data { summary: "Signed out of Cloud." })
         }
+        if backend { return cloud_backend_execute(request, session)? }
         cloud_project(request, session, mut poll)?
     } catch {
         Diagnostic { code: "VAMP_CLOUD_DENIED", .. } => {
             std.sys.Fs.remove(file)?
-            if name == "cloud logout" { return success(name, Data { summary: "Removed the inactive local session." }) }
+            if logout { return success(name, Data { summary: "Removed the inactive local session." }) }
             fail cloud_problem("DENIED", "The session expired or was revoked. Create a new code in Account.")
         },
         _ => ?,
     }
 }
 
-priv fn run_cloud(request: CloudRequest) -> Reply needs { std.sys.Fs, std.sys.Env, http.Client } {
+priv fn run_cloud(request: CloudRequest) -> Reply needs { std.sys.Fs, std.sys.Env, CloudTransport } {
     let poll = CloudPoll {}
     cloud_step(request, mut poll)
 }
 
-priv fn cloud_step(request: CloudRequest, mut poll: CloudPoll) -> Reply needs { std.sys.Fs, std.sys.Env, http.Client } {
+priv fn cloud_step(request: CloudRequest, mut poll: CloudPoll) -> Reply needs { std.sys.Fs, std.sys.Env, CloudTransport } {
     try { cloud_execute(request, mut poll)? } catch {
         std.sys.IoError { .. } => failure(request.name, cloud_storage()),
         issue => failure(request.name, issue),

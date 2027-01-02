@@ -7,6 +7,14 @@ and restore its locked dependencies first. Run `vamp workspace` to see the
 members. Generated Vampiric Web apps keep their [existing deployment
 plan](../README.md#preview-a-deployment) without `--package` or `--mode`.
 
+The [Cloud roadmap](../ROADMAP.md#in-development--vampiric-cloud) separates
+Static site hosting for exports from Server hosting for running apps.
+Either can use Embedded DB for read-only snapshots published from Hemocortex
+Studio or Server backend for policy-controlled writes. Vampiric Storage will
+hold web assets independently or link to either service family. Cloud will
+manage all five services on DigitalOcean. Developers won’t need a server or
+infrastructure account. Local verification leaves these resources unchanged.
+
 ## Static sites
 
 For a Blood Web exporter named `landing`, plan the build and then check the
@@ -30,6 +38,10 @@ header rules separately. Keep credentials, source, databases and symlinks
 outside public directories. Review all files before sharing an export.
 
 ## Review a Canvas export
+
+Canvas is the visual builder in Voxel Sites, a Voxel North product.
+The commands below retain the original `cloud canvas` spelling and inventory
+format. Check `vamp commands --json` for support in your build.
 
 Unpack the public files from a reviewed Canvas release into `dist/`, or
 use the output from its local renderer. Keep the private Build JSON and
@@ -76,7 +88,8 @@ Use a development build of Vamp and a **trusted loopback Voxel Sites editor**
 with site MCP support. [Voxel Sites](https://voxelsites.com/) owns Canvas,
 Site and Site + CMS. The `vamp cloud canvas` command names are retained
 for existing scripts and compatible local editors. Applying a review
-changes the site's local release.
+changes the site's local release; it doesn't upload a directory, write a
+CMS draft or switch a public domain.
 
 1. In the editor, open the site's **Settings → MCP agents**. Create an
    **Edit and publish** grant for that site. Supply the key privately as

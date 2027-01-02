@@ -1,0 +1,104 @@
+namespace vamp
+
+// The editor owns placement, startup and storage. Project and slot are
+// bound to the route. Only these two fields can enter a mutation body.
+@derive(std.Json)
+priv struct ManagedBackendChange {
+    operation: str
+    approval: str
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct ManagedBackendReport {
+    actor: u64
+    project: u64
+    name: str
+    environment: str
+    operation: str
+    state: str
+    status: str
+    desired: str
+    revision: u64
+    url: str
+    approval: str
+}
+
+priv fn managed_backend_verb(verb: str) -> bool {
+    verb == "environment" || verb == "provision" || verb == "suspend" || verb == "resume" || verb == "checkpoint"
+}
+
+priv fn managed_backend_slot(value: str) -> bool {
+    value == "staging" || value == "production"
+}
+
+priv fn managed_backend_status(report: ManagedBackendReport) -> bool {
+    if report.status == "absent" {
+        return report.revision == 0 && report.desired.is_empty() && report.url.is_empty()
+    }
+    if report.revision == 0 || (report.desired != "running" && report.desired != "stopped") { return false }
+    if report.status == "ready" {
+        let origin = report.url.strip_suffix("/api/v1/${report.project}") ?? return false
+        return report.desired == "running" && origin.starts_with("https://") && backend_editor_origin(origin)
+    }
+    report.url.is_empty() && (report.status == "pending" || report.status == "failed" ||
+                             (report.status == "suspended" && report.desired == "stopped"))
+}
+
+priv fn managed_backend_matches(request: CloudRequest, session: CloudSession, report: ManagedBackendReport) -> bool {
+    if report.actor == 0 || report.actor != session.actor || report.project == 0 || report.project != request.project ||
+        report.environment != request.environment || report.operation != request.backend.operation ||
+        !cloud_backend_name(report.name, 80) || !managed_backend_status(report) { return false }
+    if report.operation == "environment" { return report.state == "current" && report.approval.is_empty() }
+    // A review describes the current environment, before the requested change.
+    if request.backend.approval.is_empty() { return report.state == "review" && schema_hex(report.approval) }
+    let desired = if report.operation == "suspend" { "stopped" } else { "running" }
+    if !report.approval.is_empty() || report.desired != desired { return false }
+    (report.state == "queued" && report.status == "pending") || report.state == "replayed"
+}
+
+priv fn managed_backend_execute(request: CloudRequest, session: CloudSession) -> Reply
+    needs { http.Client } fails { Diagnostic } {
+    if !session.origin.starts_with("https://") || !backend_editor_origin(session.origin) {
+        fail cloud_problem("HTTPS", "Sign in to the local HTTPS editor with vamp cloud backend login before managing environments.")
+    }
+    let operation = request.backend.operation
+    let slot = request.environment
+    let id = request.project
+    let checkpoint = operation == "checkpoint"
+    let route = "backends/$id/environments/$slot"
+    if checkpoint { route.push("/checkpoint") }
+    let raw = if operation == "environment" || request.checkpoint_status {
+        cloud_call(session.origin, session.token, .Get, route)?
+    } else {
+        let change = ManagedBackendChange { operation: operation.clone(), approval: request.backend.approval.clone() }
+        cloud_call(session.origin, session.token, .Post, route, std.json.encode(change))?
+    }
+    if checkpoint { return managed_checkpoint_reply(request, session, raw)? }
+    let report = std.json.decode<ManagedBackendReport>(raw) ?? fail cloud_invalid()
+    if !managed_backend_matches(request, session, report) || std.json.encode(report).contains(session.token) {
+        fail cloud_invalid()
+    }
+    let reply = success(request.name, Data { backend_environment: .Some(report) })
+    if operation != "environment" {
+        reply.body.next = ["vamp cloud backend environment --project $id --environment $slot"]
+    }
+    reply
+}
+
+priv fn render_managed_backend(report: ManagedBackendReport, next: [str]) -> str {
+    let text = "Backend #${report.project} ${std.json.encode(report.name)} · ${report.environment}\n"
+    text.push("Status  ${report.status} · Revision ${report.revision}")
+    if !report.desired.is_empty() { text.push(" · Desired ${report.desired}") }
+    text.push("\n")
+    if !report.url.is_empty() { text.push("API  ${report.url}\n") }
+    if report.state == "review" {
+        text.push("Review ${report.operation} for this project and environment. To confirm, repeat the command with --apply ${report.approval}\n")
+    } else if report.state == "queued" {
+        text.push("Queued ${report.operation}. Check status with the command below.\n")
+    } else if report.state == "replayed" {
+        text.push("Already accepted ${report.operation}. No new work was queued.\n")
+    }
+    for command in next { text.push("$command\n") }
+    text
+}

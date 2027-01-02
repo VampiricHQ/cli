@@ -18,6 +18,12 @@ priv fn db_protection_commands() -> Vec<Command> {
             "Review the local originals needed at an exact branch time using protection_branch=1."),
         ("branch-hold", "STATE BRANCH UTC_NS APPROVAL", "state draft 1798783500000000000 APPROVAL",
             "Hold the reviewed local object versions for this branch until explicit release."),
+        ("branch-lease-plan", "STATE BRANCH UTC_NS EXPIRES_AT", "state draft 1798783500000000000 1799388300",
+            "Review a timed hold. Select a publication in UTC nanoseconds and an absolute expiry in UTC seconds."),
+        ("branch-lease", "STATE BRANCH UTC_NS EXPIRES_AT APPROVAL", "state draft 1798783500000000000 1799388300 APPROVAL",
+            "Hold originals for managed local readers until the approved deadline."),
+        ("branch-reap", "STATE", "state",
+            "Release expired timed holds after local readers drain. Original files stay in place."),
         ("branch-list", "STATE", "state", "List active local branch holds for one protection schedule."),
         ("branch-release-plan", "STATE BRANCH", "state draft",
             "Review a hold before releasing the branch's local originals."),
@@ -332,8 +338,9 @@ priv fn protection_command(program: str, args: Vec<str>) -> std.sys.Command need
         "original-space" | "original-group-space" |
         "original-group-plan" | "original-group-preview" | "original-group-collect" | "schedule-plan" | "schedule-retire" =>
             db_backup_process(program, args, BackupAliases { originals: true, receipts: true }),
-        "branch-release-plan" | "branch-release" => branch_release_process(program,args),
-        "branch-plan" | "branch-hold" | "replicate" | "replica-init" | "replica-list" | "replica-preview" |
+        "branch-release-plan" | "branch-release" | "branch-reap" => branch_release_process(program,args),
+        "branch-plan" | "branch-hold" | "branch-lease-plan" | "branch-lease" |
+        "replicate" | "replica-init" | "replica-list" | "replica-preview" |
         "replica-plan" | "replica-expire" | "replica-space" =>
             db_backup_process(program, args, BackupAliases { originals: true }),
         "cleanup" => db_backup_process(program, args, BackupAliases { receipts: true }),
@@ -361,6 +368,8 @@ priv fn protection_probe(verb: str) -> (str, str, u64) {
             ("--schedule-version", "protection_schedule=1", SCHEDULE_REPORT_BYTES + 1),
         "branch-plan" | "branch-hold" | "branch-list" | "branch-release-plan" | "branch-release" =>
             ("--branch-version", "protection_branch=1", BRANCH_REPORT_BYTES + 1),
+        "branch-lease-plan" | "branch-lease" | "branch-reap" =>
+            ("--branch-lease-version", "protection_branch_lease=1", BRANCH_REPORT_BYTES + 1),
         "original-preview" | "original-group-preview" =>
             ("--original-preview-version", "protection_original_preview=1", ORIGINAL_GROUP_BYTES + 1),
         "original-group-plan" | "original-group-collect" =>

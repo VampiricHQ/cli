@@ -1,0 +1,139 @@
+namespace vamp
+
+test "backend tls accepts just the trusted executable and a fresh directory without a project" {
+    let info = immediate(["cloud", "backend", "tls", "--help", "--json"]).body.data.commands[0]
+    assert info.mutating && !info.requires_app
+    assert info.usage == "vamp cloud backend tls --runtime PATH --directory NEW_DIR"
+    let bad: Vec<Vec<str>> = [
+        ["--runtime", "editor"], ["--directory", "secret-dir"], ["--runtime", "editor", "--directory", ""],
+        ["--runtime", "editor", "--directory", "secret-dir", "--project", "7"],
+        ["--runtime", "editor", "--directory", "secret-dir", "--directory", "other"],
+        ["--runtime", "editor", "--directory", "secret-dir", "--ttl", "300"],
+        ["--runtime", "editor", "--directory", "secret-dir", "--tls-key", "secret-file"],
+    ]
+    for args in bad {
+        let blocked = parse_backend_runtime("tls", args)
+        let .Print(error) = blocked else { fail std.NotFound {} }
+        assert error.status is .Usage && error.body.errors[0].code == "VAMP_BACKEND_OPTIONS"
+        assert !std.json.encode(error.body).contains("secret-")
+    }
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-tls")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let binary = std.sys.Fs.resolve("/proc/self/exe")?
+        let plan = dispatch(["cloud", "backend", "tls", "--runtime", binary.clone(), "--directory", "./Local TLS", "--json"])
+        let .BackendRuntime(request) = plan.action else { fail std.NotFound {} }
+        let cmd = backend_runtime_command(root, request)?
+        assert plan.json && request.project == 0
+        assert cmd.program == binary && cmd.cwd == root && cmd.env == .Some([])
+        assert cmd.args == ["backend-tls", "--directory", "$root/Local TLS"]
+        assert cmd.timeout_ns == 40_000_000_000 && !std.sys.Fs.exists("$root/Local TLS")?
+        std.sys.Fs.create_dir("$root/Local TLS")?
+        assert (try backend_runtime_command(root, request)) is .Err(Diagnostic { code: "VAMP_BACKEND_DIRECTORY", .. })
+        assert std.sys.Fs.list("$root/Local TLS")?.is_empty()
+    }
+}
+
+test "backend tls accepts only a one-day numeric loopback identity and discloses no runtime paths" {
+    let raw = r#"{"host":"127.0.0.1","valid_for_seconds":86400}"#
+    let result = backend_tls_reply(std.bytes.of_str(raw))?
+    let report = result.body.data.backend_tls ?? fail std.NotFound {}
+    assert result.body.ok && result.body.command == "cloud backend tls"
+    assert std.json.encode(report) == raw
+    assert !std.json.encode(result.body).contains(".pem") && result.body.data.files.is_empty()
+    for invalid in ["{}", raw.replace("127.0.0.1", "localhost"), raw.replace("86400", "0"),
+                    raw.replace("86400", "86401"), raw.replace("86400", "\"86400\""),
+                    raw.replace("}", ",\"host\":\"127.0.0.1\"}"), raw.replace("}", ",\"key\":\"secret-file\"}"),
+                    raw.replace("}", ",\"directory\":\"secret-dir\"}"), "$raw{}"] {
+        assert (try backend_tls_reply(std.bytes.of_str(invalid))) is .Err(Diagnostic { code: "VAMP_BACKEND_RESPONSE", .. })
+    }
+    assert backend_service_timeout("tls").code == "VAMP_BACKEND_TIMEOUT"
+}
+
+test "serve and start forward the TLS pair as absolute paths without reading either file" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("VAMP_BACKEND_STORE", "/private/Backend pool")
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-https")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cwd = "$root/studio"
+        std.sys.Fs.make_dir_all("$cwd/tools")?
+        std.sys.Fs.create_dir("$root/Field Notes")?
+        std.sys.Fs.symlink(std.sys.Fs.resolve("/proc/self/exe")?, "$cwd/tools/editor")?
+        for verb in ["start", "serve"] {
+            let help = immediate(["cloud", "backend", verb.clone(), "--help"])
+            assert help.body.data.commands[0].usage.contains("[--tls-cert FILE --tls-key FILE]")
+            let request = backend_runtime_fixture(verb, ["--tls-key", "$root/Local TLS/./key.pem",
+                "--port", "443", "--tls-cert", "../Local TLS/cert.pem", "--editor"])?
+            let cmd = backend_runtime_command(cwd, request)?
+            assert cmd.env == .Some([]) && cmd.args == ["backend-$verb", "--directory", "$root/Field Notes",
+                "--project", "7", "--port", "443", "--editor", "--tls-cert", "$root/Local TLS/cert.pem",
+                "--tls-key", "$root/Local TLS/key.pem"]
+        }
+        assert !std.sys.Fs.exists("$root/Local TLS")?
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["serve", "--tls-cert", "secret-file"], ["start", "--tls-key", "secret-file"],
+        ["start", "--tls-cert", "cert", "--tls-key", "key", "--tls-cert", "secret-file"],
+        ["serve", "--tls-key", "key", "--tls-cert", "cert", "--tls-key", "secret-file"],
+        ["serve", "--tls-key", "", "--tls-cert", "cert"], ["status", "--tls-key", "secret-file", "--tls-cert", "cert"],
+        ["inspect", "--tls-key", "secret-file", "--tls-cert", "cert"], ["stop", "--tls-key", "key", "--tls-cert", "cert"],
+    ]
+    for args in invalid {
+        let words: Vec<str> = ["cloud", "backend", args[0].clone(), "--runtime", "editor", "--directory", "data", "--project", "7"]
+        for arg in args.slice(1, args.len()) { words.push(arg.clone()) }
+        let error = immediate(words)
+        assert error.status is .Usage && !std.json.encode(error.body).contains("secret-file")
+    }
+}
+
+test "foreground readiness and background startup pin the requested scheme and canonical numeric loopback port" {
+    let inspect = backend_runtime_fixture("inspect", [])?
+    for secure in [false, true] {
+        let files: Vec<str> = if secure { ["--tls-cert", "cert.pem", "--tls-key", "key.pem"] } else { [] }
+        let serve = backend_runtime_fixture("serve", files)?
+        let start = backend_runtime_fixture("start", files)?
+        for (port, plain, encrypted) in [(80u16, "http://127.0.0.1", "https://127.0.0.1:80"),
+                                        (443u16, "http://127.0.0.1:443", "https://127.0.0.1"),
+                                        (4182u16, "http://127.0.0.1:4182", "https://127.0.0.1:4182")] {
+            let origin = if secure { encrypted.clone() } else { plain.clone() }
+            let wrong = if secure { plain.clone() } else { encrypted.clone() }
+            let ready = BackendRuntimeReady { event: "ready", url: "$origin/api/v1/7", project: 7,
+                port, environment: std.text.repeat("d", 64), editor: false }
+            let live = BackendServiceReport { project: 7, environment: ready.environment.clone(), state: "running",
+                port, url: ready.url.clone(), editor: false, realtime: false, ttl_seconds: 0, expires_at: 0 }
+            assert backend_runtime_ready(serve, std.bytes.of_str(std.json.encode(ready))) is .Some
+            assert backend_service_matches(start, live) && backend_service_matches(inspect, live)
+            ready.url = "$wrong/api/v1/7"
+            live.url = ready.url.clone()
+            assert backend_runtime_ready(serve, std.bytes.of_str(std.json.encode(ready))) is .None
+            assert !backend_service_matches(start, live) && backend_service_matches(inspect, live)
+            for bad in ["https://localhost", "https://127.0.0.1:443", "http://127.0.0.1:80",
+                        "https://127.0.0.1/private", "https://app.test"] {
+                live.url = "$bad/api/v1/7"
+                assert !backend_service_matches(inspect, live)
+            }
+        }
+    }
+}
+
+test "db connect discovers a trusted HTTPS client origin and rejects CA settings for HTTP" {
+    let plan = dispatch(["db", "connect", "--runtime", "editor", "--directory", "data", "--project", "7",
+        "--client", "1", "--app-origin", "http://localhost:3000", "--ca", "public/ca.pem"])
+    let .DbConnect(args) = plan.action else { fail std.NotFound {} }
+    let request = connect_inspection(args) ?? fail std.NotFound {}
+    let report = backend_service_sample()
+    for (port, origin, secure) in [(443u16, "https://127.0.0.1", true), (4182u16, "https://127.0.0.1:4182", true),
+                                  (4182u16, "http://127.0.0.1:4182", false)] {
+        report.port = port
+        report.url = "$origin/api/v1/7"
+        let reply = backend_service_reply(request, std.bytes.of_str(std.json.encode(report)))?
+        let target = provide { std.sys.Env.Test } {
+            connect_target(args, reply.body.data.backend_service)
+        } ?? fail std.NotFound {}
+        assert connect_origin(target.origin) && target.origin == origin
+        assert args.ca == .Some("public/ca.pem") && db_ca_valid(target.origin, args.ca) == secure
+        assert !connect_settings(target).contains("ca.pem")
+    }
+}

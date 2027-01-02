@@ -158,7 +158,7 @@ priv fn cloud_outcome(mut read: CloudRequest, report: CloudReport) -> str fails 
 }
 
 priv fn run_cloud_command(request: CloudRequest, json: bool) -> Reply
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Client } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, CloudTransport } {
     if !request.follow { return run_cloud(request) }
     let seconds = if request.timeout == 0 { 300u64 } else { request.timeout }
     let limit = if request.limit == 0 { 12u64 } else { request.limit }

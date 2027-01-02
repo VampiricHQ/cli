@@ -6,6 +6,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
     let width: Option<u64> = if color {
         provide { std.sys.Tty.Live, std.os.Libc } { .Some(terminal_columns()) }
     } else { .None }
+    // Managed targets need the selected environment's saved CA. Explicit
+    // destinations and app settings continue to use their own trust source.
+    if managed_db_source(plan.action) is .Some(source) {
+        let selected = provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+            execute_managed_db(plan.action, source)
+        }
+        plan.action = .Print(selected)
+    }
     let reply = match plan.action {
         .NativeBlood(args) => match try native_blood(args) {
             .Ok(status) => return status,
@@ -16,9 +24,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .Deploy(request) => provide { tls.Unaudited, ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
             std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { execute_deploy_plan(request) },
-        .Cloud(request) => provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
-            std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-            http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_cloud_command(request, plan.json) },
+        .Cloud(request) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.Random.Live, std.sys.Dns.Live, LocalCloudTransport } { run_cloud_command(request, plan.json) },
         .DbService(name) => provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live } { run_db_service(name) },
         .Blood(request) => provide { ToolRunner.Local } { execute_blood(request) },
         .ProjectSetup(options) => provide { ToolRunner.Local } { execute_project_setup(options) },
@@ -97,6 +104,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             std.sys.Random.Live, std.sys.Dns.Live, DatabaseRoots(options.ca.clone()), http.DnsLookup,
             http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run_db_query(options) },
         .Studio(options) => provide { std.sys.Signals.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } { run_studio(options, plan.json) },
+        .BackendRuntime(request) => provide { std.sys.Signals.Live } { run_backend_runtime(request, plan.json) },
         .Database(request) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Random.Live } { execute_database(request) },
         .DbBackup(name, args) => run_db_backup(name, args),
         .DbRecovery(name, args) => run_db_recovery(name, args),

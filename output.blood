@@ -60,6 +60,16 @@ priv struct Data {
     @std.Json(omit_empty) cloud_follow: Option<CloudFollow> = .None
     @std.Json(omit_empty) cloud_domain: Option<CloudDomain> = .None
     @std.Json(omit_empty) cloud_source: Option<CloudSource> = .None
+    @std.Json(omit_empty) backend: Option<CloudBackendReport> = .None
+    @std.Json(omit_empty) backend_context: Option<BackendContext> = .None
+    @std.Json(omit_empty) backend_environment: Option<ManagedBackendReport> = .None
+    @std.Json(omit_empty) backend_checkpoint: Option<ManagedCheckpointReport> = .None
+    @std.Json(omit_empty) backend_runtime: Option<BackendRuntimeReport> = .None
+    @std.Json(omit_empty) backend_tls: Option<BackendTlsReport> = .None
+    @std.Json(omit_empty) backend_recovery: Option<BackendRecoveryReport> = .None
+    @std.Json(omit_empty) backend_verification: Option<BackendVerification> = .None
+    @std.Json(omit_empty) backend_server: Option<BackendRuntimeStopped> = .None
+    @std.Json(omit_empty) backend_service: Option<BackendServiceReport> = .None
     @std.Json(omit_empty) schema_push: Option<SchemaPushReport> = .None
     @std.Json(omit_empty) access_push: Option<AccessPushReport> = .None
     @std.Json(omit_empty) connection: Option<DbConnection> = .None
@@ -205,6 +215,9 @@ priv fn render_terminal(reply: Reply, color: bool) -> str {
     }
     if !body.data.version.is_empty() { text.push("${tint(color, LILAC, "vamp")} ${tint(color, PINK, body.data.version)}\n") }
     if !body.data.summary.is_empty() { text.push("${body.data.summary}\n") }
+    if body.data.backend is .Some(report) { text.push(render_cloud_backend(report, body.next)) }
+    if body.data.backend_environment is .Some(report) { text.push(render_managed_backend(report, body.next)) }
+    if body.data.backend_checkpoint is .Some(report) { text.push(render_managed_checkpoint(report, body.next)) }
     if body.data.access_push is .Some(report) { text.push(render_access_push(report)) }
     if body.data.query is .Some(value) { text.push("${std.json.encode(value)}\n") }
     if body.data.trace is .Some(trace) { text.push(render_request_trace(trace, body.next)) }

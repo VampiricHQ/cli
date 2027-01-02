@@ -1,0 +1,327 @@
+namespace vamp
+
+priv fn backend_cli_request(args: [str]) -> CloudRequest fails { std.NotFound } {
+    let words: Vec<str> = ["cloud", "backend"]
+    for arg in args { words.push(arg.clone()) }
+    let .Cloud(request) = dispatch(words).action else { fail std.NotFound {} }
+    request
+}
+
+priv fn backend_cli_session() -> CloudSession {
+    CloudSession { origin: CLI_ORIGIN.clone(), actor: 11, token: std.text.repeat("b", 64) }
+}
+
+priv fn backend_cli_report(verb: str, state: str) -> CloudBackendReport {
+    CloudBackendReport { actor: 11, operation: verb.clone(), state: state.clone(), project: 0, name: "", url: "",
+        tables: 0, rows: 0, users: 0, files: 0, bytes: 0, client: 0, client_name: "", origin: "", clients: [],
+        projects: [], next: 0, approval: if state == "review" { std.text.repeat("c", 64) } else { "" } }
+}
+
+priv fn backend_cli_example(verb: str, state: str) -> CloudBackendReport {
+    let report = backend_cli_report(verb, state)
+    report.name = "Field Notes"
+    report.project = 2
+    report.url = "$CLI_ORIGIN/api/v1/2"
+    report.tables = 1
+    report.rows = 3
+    report.users = 2
+    report.files = 1
+    report.bytes = 128
+    report.clients.push(.{ id: 7, name: "Web", origin: "http://localhost:3000" })
+    report
+}
+
+test "backend discovery and group help expose every operation without an app or a session" {
+    let group = immediate(["cloud", "backend"])
+    let help = immediate(["cloud", "backend", "--help"])
+    assert group.body.ok && group.body.data.commands.len() == 24
+    assert help.body.ok && help.body == immediate(["help", "cloud", "backend"]).body
+    for verb in ["init", "status", "tls", "serve", "start", "inspect", "stop", "backup", "verify", "restore",
+                 "login", "logout", "list", "show", "create", "register", "revoke",
+                 "provision", "environment", "suspend", "resume", "checkpoint", "enter", "leave"] {
+        assert render(group).contains("vamp cloud backend $verb")
+        assert render(help).contains("vamp cloud backend $verb")
+    }
+    let bad = immediate(["cloud", "backend", "private-fixture"])
+    assert bad.status is .Usage && !render(bad).contains("private-fixture")
+}
+
+test "backend commands need no app and reject ambiguous fields, invalid origins and credentials in arguments" {
+    for verb in ["login", "logout", "list", "show", "create", "register", "revoke"] {
+        let help = immediate(["cloud", "backend", verb.clone(), "--help", "--json"])
+        assert help.body.ok && !help.body.data.commands[0].requires_app
+        assert help.body.data.commands[0].mutating == (verb != "show" && verb != "list")
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["login", "--origin", "http://localhost:4100"], ["login", "--origin", "https://127.0.0.1:4100"],
+        ["login", "--origin", CLI_ORIGIN.clone(), "--code", "private-fixture"], ["logout", "--apply", "private-fixture"],
+        ["list", "--after", "0"], ["list", "--after", "01"], ["list", "--after", "2", "--after", "3"],
+        ["show"], ["show", "--project", "9223372036854775808"], ["show", "--project", "2", "--client", "3"],
+        ["create", "--name", " Name"], ["create", "--name", "Bad\nName"], ["create", "--name", std.text.repeat("a", 81)],
+        ["create", "--name", "A", "--name", "B"], ["create", "--name", "A", "--client-name", "Web"],
+        ["create", "--name", "A", "--app-origin", "http://localhost:3000"], ["create", "--name", "A", "--apply", "private-fixture"],
+        ["create", "--name", "A", "--client-name", "Web", "--app-origin", "http://web.test"],
+        ["register", "--project", "2", "--client-name", "Web", "--app-origin", "http://web.test"],
+        ["register", "--project", "2", "--client-name", "Web", "--app-origin", "http://localhost:3000/"],
+        ["register", "--project", "2", "--client-name", std.text.repeat("a", 65), "--app-origin", "http://localhost:3000"],
+        ["revoke", "--project", "2"], ["revoke", "--project", "2", "--client", "-1"],
+    ]
+    for args in invalid {
+        let words: Vec<str> = ["cloud", "backend"]
+        for arg in args { words.push(arg.clone()) }
+        let failed = immediate(words)
+        assert failed.status is .Usage && failed.body.errors[0].code == "VAMP_CLOUD_OPTIONS"
+        assert !std.json.encode(failed.body).contains("private-fixture")
+    }
+}
+
+test "a backend login, logout and expired grant leave a concurrent hosting session intact" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
+        let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-account")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        let list = backend_cli_request(["list"])?
+        let missing = run_cloud(list)
+        assert !missing.body.ok && render(missing).contains("vamp cloud backend login")
+        assert !std.sys.Fs.exists("$root/vamp")?
+        std.sys.Fs.create_dir("$root/vamp")?
+        let hosting = "$root/vamp/cloud.json"
+        let file = "$root/vamp/cloud-backend.json"
+        let host = std.json.encode(CloudSession { origin: CLI_ORIGIN.clone(), actor: 8, token: std.text.repeat("e", 64) })
+        cloud_save(hosting, host)?
+        assert !run_cloud(list).body.ok && http.ClientStubCtrl.request_count() == 0
+        let login = backend_cli_request(["login", "--origin", CLI_ORIGIN.clone()])?
+        assert run_cloud(login).body.errors[0].code == "VAMP_CLOUD_CODE"
+        let code = std.text.repeat("a", 64)
+        let session = backend_cli_session()
+        std.sys.Env.Test.set("VAMP_CLOUD_CODE", code)
+        let grant = "{\"actor\":11,\"email\":\"owner@field.test\",\"expires\":123,\"token\":\"${session.token}\"}"
+        http.ClientStubCtrl.on_post("/cli/v1/backends/login", 200, grant)
+        http.ClientStubCtrl.on_post("/cli/v1/backends/logout", 200, "{}")
+        let signed = run_cloud(login)
+        assert signed.body.ok && !std.json.encode(signed.body).contains(session.token) && !std.json.encode(signed.body).contains(code)
+        assert signed.body.next == ["vamp cloud backend list"]
+        assert std.sys.Fs.read_text(file)? == std.json.encode(session) && (std.sys.Fs.stat(file)?.mode & 511) == 384
+        assert run_cloud(login).body.errors[0].code == "VAMP_CLOUD_SIGNED_IN"
+        let logout = backend_cli_request(["logout"])?
+        assert run_cloud(logout).body.ok && !std.sys.Fs.exists(file)?
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 2 && calls[0].body is .Empty && calls[1].body is .Empty
+        assert calls[0].headers.get("Authorization") == .Some("Bearer $code")
+        assert calls[1].headers.get("Authorization") == .Some("Bearer ${session.token}")
+        assert std.sys.Fs.read_text(hosting)? == host
+        cloud_save(file, std.json.encode(session))?
+        http.ClientStubCtrl.on_get("/cli/v1/backends", 403, "private notice")
+        let expired = run_cloud(list)
+        assert expired.body.errors[0].code == "VAMP_CLOUD_DENIED" && !render(expired).contains("private notice")
+        assert !std.sys.Fs.exists(file)? && std.sys.Fs.read_text(hosting)? == host
+    }
+}
+
+test "backend listing preserves the owner and cursor and show emits only verified connection commands" {
+    provide { http.Client.Stub(.{}) } {
+        let session = backend_cli_session()
+        let request = backend_cli_request(["list", "--after", "2"])?
+        let page = backend_cli_report("list", "list")
+        for number in 3u64..53u64 { page.projects.push(.{ id: number, name: "Garden $number" }) }
+        page.next = 52
+        http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends/page/2", 200, page.clone())
+        let listed = cloud_backend_execute(request, session)?
+        assert listed.body.data.backend == .Some(page.clone()) && listed.body.next == ["vamp cloud backend list --after 52"]
+        assert render(listed).contains("Garden 52")
+        page.next = 53
+        assert !cloud_backend_matches(request, session, page)
+        page.next = 52
+        page.projects[0].id = 2
+        assert !cloud_backend_matches(request, session, page)
+        let show = backend_cli_request(["show", "--project", "2"])?
+        let project = backend_cli_example("show", "current")
+        project.name = "Old\nName"
+        http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends/2", 200, project.clone())
+        let details = cloud_backend_execute(show, session)?
+        let connect = "vamp db connect --origin $CLI_ORIGIN --project 2 --client 7 --app-origin http://localhost:3000"
+        assert details.body.next == [connect.clone()] && render(details).contains(connect)
+        assert render(details).contains("Old\\nName") && !render(details).contains("Old\nName")
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 2 && calls[0].body is .Empty && calls[1].body is .Empty
+        assert calls[1].headers.get("Authorization") == .Some("Bearer ${session.token}")
+        for defect in ["actor", "id", "url", "origin", "duplicate", "state", "approval", "operation"] {
+            let bad = project.clone()
+            match defect {
+                "actor" => { bad.actor = 12 },
+                "id" => { bad.project = 4 },
+                "url" => { bad.url = "$CLI_ORIGIN/api/v1/3" },
+                "origin" => { bad.clients[0].origin = "http://localhost:3000;echo" },
+                "duplicate" => { bad.clients.push(project.clients[0].clone()) },
+                "state" => { bad.state = "applied" },
+                "approval" => { bad.approval = std.text.repeat("a", 64) },
+                _ => { bad.operation = "register" },
+            }
+            assert !cloud_backend_matches(show, session, bad)
+        }
+    }
+}
+
+test "Studio registrations may share origins and use external HTTPS while connection suggestions remain local" {
+    provide { http.Client.Stub(.{}) } {
+        let session = backend_cli_session()
+        let project = backend_cli_example("show", "current")
+        project.clients.push(.{ id: 8, name: "Mobile", origin: "http://localhost:3000" })
+        project.clients.push(.{ id: 9, name: "Public app", origin: "https://app.test" })
+        let show = backend_cli_request(["show", "--project", "2"])?
+        http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends/2", 200, project.clone())
+        let result = cloud_backend_execute(show, session)?
+        assert render(result).contains("Public app") && render(result).contains("https://app.test")
+        assert result.body.next.len() == 2 && !std.json.encode(result.body.next).contains("app.test")
+        assert result.body.next[0].contains("--client 7 ") && result.body.next[1].contains("--client 8 ")
+        let invalid = project.clone()
+        invalid.clients[1].id = 7
+        assert !cloud_backend_matches(show, session, invalid)
+        invalid.clients[1].id = 8
+        invalid.clients[1].name = "Web"
+        assert !cloud_backend_matches(show, session, invalid)
+        for bad in ["http://app.test", "https://app.test/path", "https://app.test/", "https://a@app.test"] {
+            let malformed = project.clone()
+            malformed.clients[2].origin = bad.clone()
+            assert !cloud_backend_matches(show, session, malformed)
+        }
+        let revoke = backend_cli_request(["revoke", "--project", "2", "--client", "9"])?
+        let removal = backend_cli_example("revoke", "review")
+        removal.clients = project.clients.clone()
+        removal.client = 9
+        removal.client_name = "Public app"
+        removal.origin = "https://app.test"
+        assert cloud_backend_matches(revoke, session, removal)
+        assert render_cloud_backend(removal, []).contains("Revoke client #9")
+        let confirmed = revoke.clone()
+        confirmed.backend.approval = removal.approval.clone()
+        removal.state = "applied"
+        removal.approval = ""
+        removal.clients = project.clients.slice(0, 2)
+        assert cloud_backend_matches(confirmed, session, removal)
+        removal.origin = "http://app.test"
+        assert !cloud_backend_matches(confirmed, session, removal)
+    }
+}
+
+test "backend creation confirms the exact name and optional first client before accepting an applied or replayed project" {
+    provide { http.Client.Stub(.{}) } {
+        let session = backend_cli_session()
+        let create = backend_cli_request(["create", "--name", "Field Notes", "--client-name", "Web", "--app-origin", "http://localhost:3000"])?
+        let review = backend_cli_report("create", "review")
+        review.name = "Field Notes"
+        review.client_name = "Web"
+        review.origin = "http://localhost:3000"
+        http.ClientStubCtrl.on_json(.Post, "/cli/v1/backends", 200, review.clone())
+        let reviewed = cloud_backend_execute(create, session)?
+        assert reviewed.body.next.is_empty() && render(reviewed).contains("--apply ${review.approval}")
+        let calls = http.ClientStubCtrl.requests()
+        let .Json { data } = calls[0].body else { fail std.NotFound {} }
+        assert data == r#"{"operation":"create","name":"Field Notes","client_name":"Web","origin":"http://localhost:3000","client":0,"approval":""}"#
+        let apply = backend_cli_request(["create", "--name", "Field Notes", "--client-name", "Web", "--app-origin",
+                                        "http://localhost:3000", "--apply", review.approval.clone()])?
+        assert !cloud_backend_matches(apply, session, review)
+        review.actor = 9
+        assert !cloud_backend_matches(create, session, review)
+        for state in ["applied", "replayed"] {
+            http.ClientStubCtrl.clear_routes()
+            let result = backend_cli_example("create", state)
+            result.client_name = "Web"
+            result.client = 7
+            result.origin = "http://localhost:3000"
+            http.ClientStubCtrl.on_json(.Post, "/cli/v1/backends", 200, result.clone())
+            let created = cloud_backend_execute(apply, session)?
+            assert created.body.next.len() == 1 && !std.json.encode(created.body).contains(review.approval)
+            assert !cloud_backend_matches(create, session, result)
+            result.client = 8
+            assert !cloud_backend_matches(apply, session, result)
+        }
+        let bare = backend_cli_request(["create", "--name", "Garden"])?
+        let empty = backend_cli_report("create", "review")
+        empty.name = "Garden"
+        assert cloud_backend_matches(bare, session, empty)
+        empty.name = "Other"
+        assert !cloud_backend_matches(bare, session, empty)
+    }
+}
+
+test "backend register and revoke bind the project, current registration and reviewed client" {
+    provide { http.Client.Stub(.{}) } {
+        let session = backend_cli_session()
+        let add = backend_cli_request(["register", "--project", "2", "--client-name", "Rails", "--app-origin", "https://127.0.0.1:3443"])?
+        let preview = backend_cli_example("register", "review")
+        preview.client_name = "Rails"
+        preview.origin = "https://127.0.0.1:3443"
+        preview.clients.push(.{ id: 10, name: "Mobile", origin: "http://localhost:3000" })
+        preview.clients.push(.{ id: 11, name: "Public app", origin: "https://app.test" })
+        http.ClientStubCtrl.on_json(.Post, "/cli/v1/backends/2", 200, preview.clone())
+        let reviewed = cloud_backend_execute(add, session)?
+        assert reviewed.body.next.is_empty() && render(reviewed).contains("Rails")
+        let register = add.clone()
+        register.backend.approval = preview.approval.clone()
+        let added = preview.clone()
+        added.state = "applied"
+        added.approval = ""
+        added.client = 8
+        added.clients.push(.{ id: 8, name: "Rails", origin: "https://127.0.0.1:3443" })
+        assert cloud_backend_matches(register, session, added)
+        assert cloud_backend_next(CLI_ORIGIN, added).len() == 1
+        assert cloud_backend_next(CLI_ORIGIN, added)[0].contains("--client 8 --app-origin https://127.0.0.1:3443")
+        added.clients[0].origin = added.origin.clone()
+        assert !cloud_backend_matches(register, session, added)
+        preview.clients[0].origin = preview.origin.clone()
+        assert !cloud_backend_matches(add, session, preview)
+        preview.clients[0].origin = "http://localhost:3000"
+        preview.clients[0].name = "Rails"
+        assert !cloud_backend_matches(add, session, preview)
+        let revoke = backend_cli_request(["revoke", "--project", "2", "--client", "7"])?
+        let removal = backend_cli_example("revoke", "review")
+        removal.client_name = "Web"
+        removal.origin = "http://localhost:3000"
+        removal.client = 7
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_json(.Post, "/cli/v1/backends/2", 200, removal.clone())
+        let warning = cloud_backend_execute(revoke, session)?
+        assert render(warning).contains("sessions") && render(warning).contains("pending sign-ins")
+        let apply = revoke.clone()
+        apply.backend.approval = removal.approval.clone()
+        removal.state = "applied"
+        removal.approval = ""
+        assert !cloud_backend_matches(apply, session, removal)
+        removal.clients = []
+        assert cloud_backend_matches(apply, session, removal)
+        removal.state = "replayed"
+        removal.client_name = ""
+        removal.origin = ""
+        assert cloud_backend_matches(apply, session, removal)
+        removal.client = 8
+        assert !cloud_backend_matches(apply, session, removal)
+    }
+}
+
+test "backend management refuses unexpected responses and never forwards a redirect or prints private error bodies" {
+    provide { http.Client.Stub(.{}) } {
+        let session = backend_cli_session()
+        let request = backend_cli_request(["show", "--project", "2"])?
+        let path = "/cli/v1/backends/2"
+        let report = backend_cli_example("show", "current")
+        let raw = std.json.encode(report)
+        for body in ["{}", raw.replace("\"project\":2", "\"project\":3"),
+                     raw.replace("\"actor\":11", "\"actor\":11,\"unexpected\":true"),
+                     raw.replace("Field Notes", session.token)] {
+            http.ClientStubCtrl.on_get(path, 200, body)
+            assert (try cloud_backend_execute(request, session)) is .Err(Diagnostic { code: "VAMP_CLOUD_RESPONSE", .. })
+            http.ClientStubCtrl.clear_routes()
+        }
+        for (status, code) in [(404u16, "PROJECT"), (409u16, "CONFLICT"), (422u16, "BACKEND"), (307u16, "SERVICE")] {
+            let headers = http.ClientHeaders.new()
+            headers.append("Location", "https://other.test/private")?
+            http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, status, headers, std.bytes.of_str("private-fixture")))
+            let .Err(error) = try cloud_backend_execute(request, session) else { fail std.NotFound {} }
+            assert error.code == "VAMP_CLOUD_$code" && !error.message.contains("private-fixture")
+            http.ClientStubCtrl.clear_routes()
+        }
+        assert http.ClientStubCtrl.request_count() == 8
+    }
+}

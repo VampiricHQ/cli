@@ -1,0 +1,396 @@
+namespace vamp
+
+// A local runtime operates on an explicit directory and never uses a CLI session.
+priv struct BackendRuntimeRequest {
+    operation: str
+    runtime: str = ""
+    maintenance: str = ""
+    directory: str = ""
+    checkpoint: str = ""
+    checkpoint_id: str = ""
+    project: u64 = 0
+    name: str = ""
+    owner: str = ""
+    schema: str = ""
+    access: str = ""
+    client_name: str = ""
+    app_origin: str = ""
+    tls_cert: str = ""
+    tls_key: str = ""
+    port: u16 = 0
+    editor: bool = false
+    realtime: Option<str> = .None
+    ttl: u64 = 0
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct BackendRuntimeReport {
+    format: str
+    version: u64
+    project: u64
+    name: str
+    environment: str
+    state: str
+    tables: u64
+    rows: u64
+    users: u64
+    clients: u64
+    files: u64
+    bytes: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackendRuntimeReady {
+    event: str
+    project: u64
+    url: str
+    editor: bool
+    environment: str
+    port: u16
+}
+
+@derive(std.Json, Eq)
+priv struct BackendRuntimeStopped {
+    state: str = "stopped"
+    project: u64
+    editor: bool
+    environment: str
+    port: u16
+}
+
+priv fn backend_owner_email(email: str) -> bool {
+    if email.len() > 120 { return false }
+    let parts = email.split("@")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].len() < 6 || !parts[1].ends_with(".test") { return false }
+    for i in 0..email.len() {
+        let b = email.byte(i)
+        if !(b >= 'a' && b <= 'z') && !(b >= '0' && b <= '9') &&
+            b != '@' && b != '.' && b != '-' && b != '_' && b != '+' { return false }
+    }
+    true
+}
+
+priv fn backend_runtime_usage(operation: str) -> Action {
+    let name = "cloud backend $operation"
+    let message = if operation == "init" {
+        "Supply a trusted runtime, new directory, positive project ID, name and fictional .test owner address. Use --access with --schema and pair --client-name with a loopback --app-origin."
+    } else if operation == "tls" {
+        "Supply only a trusted --runtime and a new --directory for the local TLS identity."
+    } else if operation == "start" || operation == "serve" {
+        let lifetime = if operation == "start" { " Use --ttl once with 1 to 604800 seconds, or omit it for no time limit." } else { "" }
+        "Supply a trusted runtime, existing directory and positive project ID. Pair --tls-cert with --tls-key for HTTPS.$lifetime"
+    } else if operation == "backup" {
+        "Supply trusted --runtime and --maintenance executables, a stopped backend directory, project ID and new checkpoint directory."
+    } else if operation == "verify" {
+        "Supply --runtime and --maintenance executables, original project ID, checkpoint directory, independently saved 64-character lowercase hex checkpoint ID and original .test owner. Omit --directory."
+    } else if operation == "restore" {
+        "Supply --runtime and --maintenance executables, a new directory, original project ID, checkpoint directory, independently saved 64-character lowercase hex checkpoint ID and original .test owner."
+    } else { "Check the runtime and directory paths, positive project ID and options for $operation. No login or key is required." }
+    .Print(usage_error(name, code: "VAMP_BACKEND_OPTIONS", message: message,
+        next: "vamp help $name"))
+}
+
+priv fn parse_backend_runtime(operation: str, args: [str]) -> Action {
+    let request = BackendRuntimeRequest { operation: operation.clone() }
+    let init = operation == "init"
+    let tls = operation == "tls"
+    let serve = operation == "serve" || operation == "start"
+    let verify = operation == "verify"
+    let pinned = verify || operation == "restore"
+    let recovery = pinned || operation == "backup"
+    let port_set = false
+    let i = 0u64
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--editor" && serve && !request.editor {
+            request.editor = true
+            continue
+        }
+        if i >= args.len() { return backend_runtime_usage(operation) }
+        let value = args[i]
+        i += 1
+        if value.is_empty() || value.trim() != value || value.starts_with("--") { return backend_runtime_usage(operation) }
+        if flag == "--runtime" && request.runtime.is_empty() { request.runtime = value.clone() }
+        else if flag == "--maintenance" && recovery && request.maintenance.is_empty() { request.maintenance = value.clone() }
+        else if flag == "--directory" && !verify && request.directory.is_empty() { request.directory = value.clone() }
+        else if flag == "--project" && !tls && request.project == 0 {
+            request.project = cloud_backend_id(value) ?? return backend_runtime_usage(operation)
+        } else if flag == "--name" && init && request.name.is_empty() && cloud_backend_name(value, 80) {
+            request.name = value.clone()
+        } else if flag == "--schema" && init && request.schema.is_empty() {
+            request.schema = value.clone()
+        } else if flag == "--access" && init && request.access.is_empty() {
+            request.access = value.clone()
+        } else if flag == "--client-name" && init && request.client_name.is_empty() && cloud_backend_name(value, 64) {
+            request.client_name = value.clone()
+        } else if flag == "--app-origin" && init && request.app_origin.is_empty() && studio_app_origin(value) {
+            request.app_origin = value.clone()
+        } else if flag == "--checkpoint" && recovery && request.checkpoint.is_empty() {
+            request.checkpoint = value.clone()
+        } else if flag == "--checkpoint-id" && pinned && request.checkpoint_id.is_empty() && schema_hex(value) {
+            request.checkpoint_id = value.clone()
+        } else if flag == "--owner" && (init || pinned) && request.owner.is_empty() {
+            request.owner = value.lower()
+            if !backend_owner_email(request.owner) { return backend_runtime_usage(operation) }
+        } else if flag == "--tls-cert" && serve && request.tls_cert.is_empty() {
+            request.tls_cert = value.clone()
+        } else if flag == "--tls-key" && serve && request.tls_key.is_empty() {
+            request.tls_key = value.clone()
+        } else if flag == "--port" && serve && !port_set {
+            request.port = std.num.parse_u16(value) ?? return backend_runtime_usage(operation)
+            if value != "${request.port}" { return backend_runtime_usage(operation) }
+            port_set = true
+        } else if flag == "--realtime" && serve && request.realtime is .None && (value == "sse" || value == "off") {
+            request.realtime = .Some(value.clone())
+        } else if flag == "--ttl" && operation == "start" && request.ttl == 0 {
+            request.ttl = connect_id(value) ?? return backend_runtime_usage(operation)
+            if request.ttl > BACKEND_SERVICE_MAX_TTL { return backend_runtime_usage(operation) }
+        } else { return backend_runtime_usage(operation) }
+    }
+    if (!request.access.is_empty() && request.schema.is_empty()) || request.client_name.is_empty() != request.app_origin.is_empty() {
+        return backend_runtime_usage(operation)
+    }
+    if request.tls_cert.is_empty() != request.tls_key.is_empty() { return backend_runtime_usage(operation) }
+    if request.runtime.is_empty() || (!verify && request.directory.is_empty()) || (!tls && request.project == 0) ||
+       (init && request.name.is_empty()) || ((init || pinned) && request.owner.is_empty()) ||
+       (recovery && (request.checkpoint.is_empty() || request.maintenance.is_empty())) || (pinned && request.checkpoint_id.is_empty()) {
+        return backend_runtime_usage(operation)
+    }
+    .BackendRuntime(request)
+}
+
+priv fn local_backend_directory(cwd: str, value: str, fresh: bool, flag: str) -> str
+    needs { std.sys.Fs } fails { Diagnostic } {
+    let message = if fresh { "Choose a new directory under an existing parent for $flag." }
+        else { "Choose an existing local directory for $flag." }
+    let invalid = Diagnostic { code: "VAMP_BACKEND_DIRECTORY", message }
+    let path = std.path.join(cwd, value)
+    let directory = std.sys.Fs.resolve(path) ?? fail invalid
+    if fresh {
+        let parent = std.path.parent(directory) ?? fail invalid
+        if (std.sys.Fs.lstat(parent) ?? fail invalid).kind != .Dir || (try std.sys.Fs.lstat(path)) is .Ok(_) ||
+            (try std.sys.Fs.lstat(directory)) is .Ok(_) { fail invalid }
+    } else if (std.sys.Fs.lstat(directory) ?? fail invalid).kind != .Dir { fail invalid }
+    directory
+}
+
+priv fn backend_executable(cwd: str, path: str, flag: str) -> str
+    needs { std.sys.Env, std.sys.Fs } fails { Diagnostic } {
+    let missing = Diagnostic { code: "VAMP_BACKEND_RUNTIME", message: "Choose a trusted local executable file for $flag." }
+    let resolved = std.sys.Fs.resolve(std.path.join(cwd, path)) ?? fail missing
+    std.sys.which(resolved, .BinaryOnly) ?? fail missing
+}
+
+priv fn backend_runtime_command(cwd: str, request: BackendRuntimeRequest) -> std.sys.Command
+    needs { std.sys.Env, std.sys.Fs } fails { Diagnostic } {
+    let program = backend_executable(cwd, request.runtime, "--runtime")?
+    let restore = request.operation == "restore"
+    let verify = request.operation == "verify"
+    let cmd = std.sys.command(program)
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some([])
+    let tls = request.operation == "tls"
+    cmd.timeout_ns = if tls || backend_service_verb(request.operation) { 40_000_000_000u64 } else { 0u64 }
+    cmd.args = ["backend-${request.operation}"]
+    let directory = ""
+    if !verify {
+        directory = local_backend_directory(cwd, request.directory, tls || request.operation == "init" || restore, "--directory")?
+        cmd.args.push("--directory")
+        cmd.args.push(directory.clone())
+    }
+    if tls { return cmd }
+    cmd.args.push("--project")
+    cmd.args.push("${request.project}")
+    if request.operation == "init" {
+        cmd.args.push("--name")
+        cmd.args.push(request.name.clone())
+    } else if request.operation == "backup" || restore || verify {
+        let checkpoint = local_backend_directory(cwd, request.checkpoint, request.operation == "backup", "--checkpoint")?
+        if !verify && (directory == "/" || checkpoint == "/" || directory == checkpoint ||
+            directory.starts_with("$checkpoint/") || checkpoint.starts_with("$directory/")) {
+            fail Diagnostic { code: "VAMP_BACKEND_DIRECTORY", message: "Keep the backend and checkpoint in separate directories outside each other." }
+        }
+        cmd.args.push("--maintenance")
+        cmd.args.push(backend_executable(cwd, request.maintenance, "--maintenance")?)
+        cmd.args.push("--checkpoint")
+        cmd.args.push(checkpoint)
+        if restore || verify {
+            cmd.args.push("--checkpoint-id")
+            cmd.args.push(request.checkpoint_id.clone())
+        }
+    } else if request.operation == "serve" || request.operation == "start" {
+        cmd.args.push("--port")
+        cmd.args.push("${request.port}")
+        if request.editor { cmd.args.push("--editor") }
+        // Older runtimes serve without streams and do not recognize this flag.
+        if request.realtime is .Some(mode) {
+            cmd.args.push("--realtime")
+            cmd.args.push(mode.clone())
+        }
+        if request.ttl > 0 {
+            cmd.args.push("--ttl")
+            cmd.args.push("${request.ttl}")
+        }
+        if !request.tls_cert.is_empty() {
+            // The runtime opens the files and enforces its own file checks.
+            cmd.args.push("--tls-cert")
+            cmd.args.push(std.path.normalize(std.path.join(cwd, request.tls_cert)))
+            cmd.args.push("--tls-key")
+            cmd.args.push(std.path.normalize(std.path.join(cwd, request.tls_key)))
+        }
+    }
+    if request.operation == "init" || restore || verify {
+        cmd.args.push("--owner")
+        cmd.args.push(request.owner.clone())
+    }
+    if request.operation == "init" {
+        // The runtime opens and validates each export. Preserve its control over symlinks.
+        for (flag, path) in [("--schema", request.schema.clone()), ("--access", request.access.clone())] {
+            if path.is_empty() { continue }
+            cmd.args.push(flag.clone())
+            cmd.args.push(std.path.normalize(std.path.join(cwd, path)))
+        }
+        if !request.client_name.is_empty() {
+            cmd.args.push("--client-name")
+            cmd.args.push(request.client_name.clone())
+            cmd.args.push("--app-origin")
+            cmd.args.push(request.app_origin.clone())
+        }
+    }
+    cmd
+}
+
+priv fn backend_report_matches(request: BackendRuntimeRequest, report: BackendRuntimeReport) -> bool {
+    report.format == "vampiric-backend" && report.version == 1 && report.project == request.project &&
+        schema_hex(report.environment) && cloud_backend_name(report.name, 80)
+}
+
+priv fn backend_runtime_report(request: BackendRuntimeRequest, raw: [u8]) -> Option<BackendRuntimeReport> {
+    let report = std.json.decode_bytes<BackendRuntimeReport>(raw) ?? return .None
+    if !backend_report_matches(request, report) { return .None }
+    if request.operation == "init" {
+        let clients = if request.client_name.is_empty() { 0u64 } else { 1u64 }
+        if report.state != "created" || report.name != request.name || (request.schema.is_empty() && report.tables != 0) ||
+            report.rows != 0 || report.users != 0 || report.clients != clients || report.files != 0 || report.bytes != 0 { return .None }
+    } else if request.operation != "status" || report.state != "ready" { return .None }
+    .Some(report)
+}
+
+priv fn backend_runtime_ready(request: BackendRuntimeRequest, raw: [u8]) -> Option<BackendRuntimeReady> {
+    let ready = std.json.decode_bytes<BackendRuntimeReady>(raw) ?? return .None
+    if ready.event != "ready" || ready.project != request.project || ready.editor != request.editor ||
+        ready.port == 0 || (request.port != 0 && request.port != ready.port) || !schema_hex(ready.environment) ||
+        ready.url != backend_api_url(request.project, ready.port, !request.tls_cert.is_empty()) { return .None }
+    .Some(ready)
+}
+
+priv fn backend_runtime_failed(name: str, status: std.sys.Exit) -> Reply {
+    let hint = if name == "cloud backend init" { "Check the owner, optional exports and client settings. Use a new directory and preserve any files already created." }
+        else if name == "cloud backend backup" { "Stop the backend. Check the project ID and choose a new checkpoint directory." }
+        else if name == "cloud backend verify" { "Check the complete checkpoint, independently saved ID, original owner and project ID." }
+        else if name == "cloud backend restore" { "Verify your independently saved checkpoint ID, original owner and project. Preserve any partial destination and retry in a new directory." }
+        else if name == "cloud backend tls" { "Choose a new private directory. Preserve any files already created." }
+        else if name == "cloud backend serve" { "Check the directory, project ID, port and any TLS files. Run --editor from the Cloud studio/ directory." }
+        else if name == "cloud backend start" {
+            "Check the project ID, directory, port and any TLS files. If already running, use vamp cloud backend inspect. Stop foreground serve with Ctrl+C first."
+        } else if name == "cloud backend inspect" || name == "cloud backend stop" {
+            "Check for stale service state or a mismatched project ID and directory. Stop foreground serve from its terminal with Ctrl+C."
+        }
+        else { "Stop the server before checking its directory and project ID." }
+    let reply = failure(name, Diagnostic { code: "VAMP_BACKEND_EXIT", message: "The local backend runtime failed.", hint: .Some(hint) })
+    if status is .Code(code) { reply.body.data.child_status = .Some(code) }
+    reply
+}
+
+priv fn backend_runtime_invalid() -> Diagnostic {
+    Diagnostic { code: "VAMP_BACKEND_RESPONSE", message: "The runtime did not return the expected public backend report.",
+        hint: .Some("Use a matching development build. Check any new directory before retrying.") }
+}
+
+priv fn backend_runtime_once(request: BackendRuntimeRequest, cmd: std.sys.Command) -> Reply
+    needs { std.sys.Process } fails { std.sys.IoError, Diagnostic } {
+    let name = "cloud backend ${request.operation}"
+    let result = try { std.sys.run_bytes(cmd, 16_384)? } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail backend_service_timeout(request.operation),
+        _ => ?,
+    }
+    if result.timed_out && cmd.timeout_ns != 0 { fail backend_service_timeout(request.operation) }
+    if result.spawn is .Some || result.truncated || result.timed_out { fail backend_runtime_invalid() }
+    if result.status != .Code(0) { return backend_runtime_failed(name, result.status) }
+    if request.operation == "tls" { return backend_tls_reply(result.stdout)? }
+    if backend_service_verb(request.operation) { return backend_service_reply(request, result.stdout)? }
+    if request.operation == "verify" { return backend_verification_reply(request, result.stdout)? }
+    if request.operation == "backup" || request.operation == "restore" {
+        return backend_recovery_reply(request, result.stdout)?
+    }
+    let report = backend_runtime_report(request, result.stdout) ?? fail backend_runtime_invalid()
+    success(name, Data { summary: backend_runtime_summary(request, report), backend_runtime: .Some(report) })
+}
+
+priv fn backend_runtime_summary(request: BackendRuntimeRequest, report: BackendRuntimeReport) -> str {
+    let summary = "Backend #${report.project}  ${std.json.encode(report.name)} · ${report.state}\nEnvironment  ${report.environment}\n"
+    summary.push("Tables ${report.tables} · Rows ${report.rows} · App users ${report.users} · Clients ${report.clients} · Files ${report.files} · Bytes ${report.bytes}")
+    if report.state == "created" { summary.push("\nKeep owner.key in the backend directory private. Start with vamp cloud backend serve.") }
+    if report.state == "created" && report.clients == 1 {
+        summary.push("\nRegistered client 1. Use the server origin from serve with vamp db connect --project ${report.project} --client 1 --app-origin ${request.app_origin} --origin SERVER_ORIGIN")
+    }
+    summary
+}
+
+priv fn backend_runtime_serve(request: BackendRuntimeRequest, cmd: std.sys.Command, json: bool) -> Reply
+    needs { std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError, Diagnostic } {
+    let name = "cloud backend serve"
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close()?
+    let child = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true)?
+    defer child.abort()
+    // Read only the public, bounded readiness message. Never echo arbitrary
+    // runtime output onto the CLI's machine-readable stream.
+    let bytes = std.bytes.Bytes.new()
+    let started = std.perf.now_ns()
+    let ready: Option<BackendRuntimeReady> = .None
+    loop {
+        if ready is .None {
+            let count = try { child.read_stdout_within(mut bytes, 50_000_000)? } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => 0u64,
+                _ => ?,
+            }
+            if bytes.len() > 1024 || std.perf.now_ns() - started > 30_000_000_000 { fail backend_runtime_invalid() }
+            if count > 0 && bytes.view_of()[bytes.len() - 1] == '\n' {
+                let notice = backend_runtime_ready(request, bytes.view_of()) ?? fail backend_runtime_invalid()
+                let line = "${std.json.encode(notice)}\n"
+                if json { std.sys.Stdio.write_err_bytes_no_sigpipe(line)? }
+                else { std.sys.Stdio.write_out_no_sigpipe(line)? }
+                ready = .Some(notice)
+            }
+        } else { forward_child_stdout(mut child, 1_000_000)? }
+        let status = child.try_wait()?
+        if status is .None && std.sys.Signals.wait(signals, .Some(100_000_000))? is .Some(signal) {
+            status = .Some(drain(mut child, signal, 5_000)?)
+        }
+        if status is .Some(exit) {
+            if exit != .Code(0) { return backend_runtime_failed(name, exit) }
+            let notice = ready ?? fail backend_runtime_invalid()
+            let stopped = BackendRuntimeStopped { project: request.project, environment: notice.environment.clone(),
+                port: notice.port, editor: request.editor }
+            return success(name, Data { summary: "Local backend #${request.project} stopped.", backend_server: .Some(stopped) })
+        }
+    }
+}
+
+priv fn run_backend_runtime(request: BackendRuntimeRequest, json: bool) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    let name = "cloud backend ${request.operation}"
+    try {
+        let cmd = backend_runtime_command(std.sys.Fs.resolve(".")?, request)?
+        if request.operation == "serve" { backend_runtime_serve(request, cmd, json)? }
+        else { backend_runtime_once(request, cmd)? }
+    } catch {
+        std.sys.IoError { .. } => failure(name, Diagnostic { code: "VAMP_BACKEND_IO", message: "Could not run the selected local backend runtime." }),
+        diagnostic => failure(name, diagnostic),
+    }
+}

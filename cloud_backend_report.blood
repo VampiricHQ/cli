@@ -1,0 +1,171 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct CloudBackendProject { id: u64, name: str }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct CloudBackendClient { id: u64, name: str, origin: str }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct CloudBackendReport {
+    actor: u64
+    state: str
+    operation: str
+    project: u64
+    name: str
+    url: str
+    clients: Vec<CloudBackendClient>
+    tables: u64
+    rows: u64
+    users: u64
+    files: u64
+    bytes: u64
+    client: u64
+    client_name: str
+    origin: str
+    approval: str
+    projects: Vec<CloudBackendProject>
+    next: u64
+}
+
+priv fn cloud_backend_empty(report: CloudBackendReport) -> bool {
+    report.project == 0 && report.url.is_empty() && report.clients.is_empty() &&
+        report.tables == 0 && report.rows == 0 && report.users == 0 && report.files == 0 && report.bytes == 0
+}
+
+priv fn cloud_backend_page(report: CloudBackendReport, after: u64) -> bool {
+    if report.state != "list" || !report.approval.is_empty() || !cloud_backend_empty(report) || !report.name.is_empty() ||
+        report.client != 0 || !report.client_name.is_empty() || !report.origin.is_empty() || report.projects.len() > 50 {
+        return false
+    }
+    let last = after
+    for project in report.projects {
+        if project.id <= last || project.id > 9223372036854775807u64 || project.name.trim().is_empty() { return false }
+        last = project.id
+    }
+    report.next == 0 || (report.projects.len() == 50 && report.next == last)
+}
+
+priv fn cloud_backend_snapshot(report: CloudBackendReport, origin: str) -> bool {
+    if report.project == 0 || report.project > 9223372036854775807u64 || report.name.trim().is_empty() ||
+        report.url != "$origin/api/v1/${report.project}" || report.clients.len() > 16 { return false }
+    let ids: Vec<u64> = []
+    let names: Vec<str> = []
+    // Existing registrations can share an origin or use external HTTPS.
+    for item in report.clients {
+        if item.id == 0 || item.id > 9223372036854775807u64 || item.name.trim().is_empty() || !connect_origin(item.origin) ||
+            ids.contains(item.id) || names.contains(item.name) { return false }
+        ids.push(item.id)
+        names.push(item.name.clone())
+    }
+    true
+}
+
+priv fn cloud_backend_registration(change: BackendChange, report: CloudBackendReport) -> bool {
+    let review = report.state == "review"
+    if change.operation == "revoke" {
+        if report.client != change.client { return false }
+        for item in report.clients {
+            if item.id == change.client {
+                return review && item.name == report.client_name && item.origin == report.origin
+            }
+        }
+        if review { return false }
+        // The editor retains the revoked ID, without a copy of the registration.
+        if report.state == "replayed" { return report.client_name.is_empty() && report.origin.is_empty() }
+        return !report.client_name.trim().is_empty() && connect_origin(report.origin)
+    }
+    if report.client_name != change.client_name || report.origin != change.origin { return false }
+    if change.client_name.is_empty() { return report.client == 0 }
+    if review {
+        if report.client != 0 || report.clients.len() >= 16 { return false }
+        for item in report.clients {
+            if item.name == change.client_name || item.origin == change.origin { return false }
+        }
+        return true
+    }
+    let found = false
+    for item in report.clients {
+        if item.id == report.client { found = item.name == change.client_name && item.origin == change.origin }
+        else if report.state == "applied" && item.origin == change.origin { return false }
+    }
+    found
+}
+
+priv fn cloud_backend_matches(request: CloudRequest, session: CloudSession, report: CloudBackendReport) -> bool {
+    let change = request.backend
+    if report.actor != session.actor || report.operation != change.operation { return false }
+    if report.operation == "list" { return cloud_backend_page(report, request.after) }
+    if report.next != 0 || !report.projects.is_empty() { return false }
+    if report.operation == "show" {
+        if report.state != "current" || !report.approval.is_empty() { return false }
+    } else if change.approval.is_empty() {
+        if report.state != "review" || !schema_hex(report.approval) { return false }
+    } else if (report.state != "applied" && report.state != "replayed") || !report.approval.is_empty() { return false }
+    if report.operation == "create" {
+        if report.name != change.name { return false }
+        if report.state == "review" {
+            return cloud_backend_empty(report) && cloud_backend_registration(change, report)
+        }
+    } else if report.project != request.project { return false }
+    cloud_backend_snapshot(report, session.origin) && cloud_backend_registration(change, report)
+}
+
+// Only validated numeric IDs and canonical origins enter copyable commands.
+priv fn cloud_backend_next(origin: str, report: CloudBackendReport, slot: str = "") -> Vec<str> {
+    let commands: Vec<str> = []
+    if report.next > 0 { commands.push("vamp cloud backend list --after ${report.next}") }
+    if report.state == "list" || report.state == "review" { return commands }
+    let secure = origin.starts_with("https://")
+    let trust = if secure { r#" --ca "$CA""# } else { "" }
+    for item in report.clients {
+        if (report.operation == "show" || item.id == report.client) && backend_app_origin(item.origin, secure) {
+            if managed_backend_slot(slot) {
+                commands.push("vamp db connect --managed $slot --project ${report.project} --client ${item.id}")
+            } else {
+                commands.push("vamp db connect --origin $origin --project ${report.project} --client ${item.id} --app-origin ${item.origin}$trust")
+            }
+        }
+    }
+    if commands.is_empty() && report.operation != "show" {
+        commands.push("vamp cloud backend show --project ${report.project}")
+    }
+    commands
+}
+
+priv fn render_cloud_backend(report: CloudBackendReport, next: [str]) -> str {
+    let text = ""
+    if report.state == "list" {
+        if report.projects.is_empty() { text.push("No backends on this page.\n") }
+        for project in report.projects { text.push("#${project.id}  ${std.json.encode(project.name)}\n") }
+    } else {
+        if report.project == 0 {
+            text.push("Create backend ${std.json.encode(report.name)}\n")
+        } else {
+            text.push("#${report.project}  ${std.json.encode(report.name)} · ${report.url}\n")
+            text.push("Tables ${report.tables} · Rows ${report.rows} · App users ${report.users} · Files ${report.files} · Bytes ${report.bytes}\n")
+            text.push("Registered clients · ${report.clients.len()}\n")
+            for item in report.clients { text.push("  #${item.id}  ${std.json.encode(item.name)} · ${item.origin}\n") }
+        }
+        if report.state == "review" {
+            if report.operation == "revoke" {
+                text.push("Revoke client #${report.client} ${std.json.encode(report.client_name)} · ${report.origin}\n")
+                text.push("This ends the client's sessions and cancels pending sign-ins.\n")
+            } else if !report.client_name.is_empty() {
+                text.push("Register ${std.json.encode(report.client_name)} · ${report.origin}\n")
+            }
+            text.push("Review the destination. To confirm, repeat this command with --apply ${report.approval}\n")
+        } else if report.state == "replayed" {
+            text.push("Already applied.\n")
+        } else if report.state == "applied" {
+            if report.operation == "revoke" { text.push("Revoked client #${report.client}.\n") }
+            else if report.operation == "register" { text.push("Registered client #${report.client}.\n") }
+            else { text.push("Created backend #${report.project}.\n") }
+        }
+    }
+    for command in next { text.push("$command\n") }
+    text
+}

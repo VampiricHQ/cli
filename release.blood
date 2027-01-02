@@ -77,20 +77,50 @@ priv fn release_copy(root: str, target: str, path: str) needs { std.sys.Fs } fai
 /// in its private main.blood changes. No source or test files enter the payload.
 priv fn stage_sources(root: str, target: str, dir: str, api: bool)
     needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
-    let source = if dir.is_empty() { root.clone() } else { "$root/$dir" }
     let allowed: Vec<str> = ["app", "config", "database", "framework", "vendor", "lib", "shared", "clients"]
+    let workspace = "$root/workspace.blood"
+    if pin_file(workspace)? {
+        // Reuse Blood's workspace discovery, including nested members and
+        // globs. A member at "." must not include every directory in root.
+        let scan = scan_workspace(pin_manifest(workspace, true)?, "", true)?
+        for package in scan.packages {
+            let parent = std.path.parent(package.path) ?? fail release_error("Expected a local package.")
+            if parent == root { continue }
+            let path = std.path.relative(root, parent)
+            if path == "tmp" || path.starts_with("tmp/") { continue }
+            allowed.push(path)
+        }
+    }
+    stage_release_tree(root, target, dir, api, allowed, false)?
+}
+
+// Traverse parents of a nested package without copying unrelated source
+// files beside it. Only a selected source directory includes its whole tree.
+priv fn stage_release_tree(root: str, target: str, dir: str, api: bool, allowed: [str], selected: bool)
+    needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let source = if dir.is_empty() { root.clone() } else { "$root/$dir" }
     for item in std.sys.Fs.list(source)? {
         if item.name.starts_with(".") { continue }
         let path = if dir.is_empty() { item.name.clone() } else { "$dir/${item.name}" }
         if item.kind is .Dir {
-            if dir.is_empty() && !allowed.contains(item.name) { continue }
+            let include = selected
+            if !include {
+                let prefix = "$path/"
+                let parent = false
+                for member in allowed {
+                    if member == path { include = true; break }
+                    if member.starts_with(prefix) { parent = true }
+                }
+                if !include && !parent { continue }
+            }
             if !safe_relative(path) || (std.sys.Fs.resolve("$root/$path") ?? "") != "$root/$path" {
                 fail release_error("Expected a local application directory.")
             }
             std.sys.Fs.create_dir_mode("$target/$path", 448)?
-            stage_sources(root, target, path, api)?
+            stage_release_tree(root, target, path, api, allowed, include)?
             continue
         }
+        if !selected && !dir.is_empty() { continue }
         if !path.ends_with(".blood") && path != "package.lock" { continue }
         if item.kind != .File || !safe_relative(path) { fail release_error("Unsupported release source.") }
         if path == "main.blood" && api {

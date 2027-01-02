@@ -1,0 +1,204 @@
+namespace vamp
+
+priv fn managed_request(verb: str, slot: str = "staging", approval: str = "") -> CloudRequest fails { std.NotFound } {
+    let words: Vec<str> = [verb.clone(), "--project", "7", "--environment", slot.clone()]
+    if !approval.is_empty() { words.push("--apply"); words.push(approval.clone()) }
+    backend_cli_request(words)?
+}
+
+priv fn managed_session() -> CloudSession {
+    CloudSession { origin: "https://127.0.0.1:4181", actor: 11, token: std.text.repeat("b", 64),
+                   ca_pem: TRUST_EXAMPLE.clone() }
+}
+
+priv fn managed_example(verb: str, state: str, status: str) -> ManagedBackendReport {
+    let wanted = if status == "absent" { "" }
+        else if status == "suspended" || (status != "ready" && verb == "suspend") { "stopped" }
+        else { "running" }
+    ManagedBackendReport {
+        actor: 11, project: 7, name: "Field Notes", environment: "staging", operation: verb.clone(),
+        state: state.clone(), status: status.clone(), desired: wanted,
+        revision: if status == "absent" { 0 } else { 3 },
+        url: if status == "ready" { "https://127.0.0.1:4182/api/v1/7" } else { "" },
+        approval: if state == "review" { std.text.repeat("a", 64) } else { "" },
+    }
+}
+
+test "managed backend commands accept only a project, a fixed slot and optional mutation approval" {
+    let code = std.text.repeat("a", 64)
+    for verb in ["provision", "environment", "suspend", "resume", "checkpoint"] {
+        let info = immediate(["cloud", "backend", verb.clone(), "--help", "--json"]).body.data.commands[0]
+        assert !info.requires_app && info.mutating == (verb != "environment")
+        assert info.usage.contains("--environment staging|production")
+        assert info.usage.contains("--apply") == (verb != "environment")
+        for slot in ["production", "staging"] {
+            let request = managed_request(verb, slot)?
+            assert request.project == 7 && request.environment == slot && request.backend.operation == verb
+            assert request.backend.approval.is_empty()
+        }
+        let invalid: Vec<Vec<str>> = [
+            [], ["--project", "7"], ["--environment", "staging"],
+            ["--project", "7", "--environment", "test"], ["--project", "7", "--environment", "production/../staging"],
+            ["--project", "0", "--environment", "staging"], ["--project", "07", "--environment", "staging"],
+            ["--project", "7", "--project", "8", "--environment", "staging"],
+            ["--project", "7", "--environment", "staging", "--environment", "production"],
+            ["--project", "7", "--environment", "staging", "--apply", "private-fixture"],
+            ["--project", "7", "--environment", "staging", "--apply", code.clone(), "--apply", code.clone()],
+        ]
+        for fields in invalid {
+            let words: Vec<str> = ["cloud", "backend", verb.clone()]
+            for field in fields { words.push(field.clone()) }
+            let reply = immediate(words)
+            assert reply.status is .Usage && reply.body.errors[0].code == "VAMP_CLOUD_OPTIONS"
+            assert !std.json.encode(reply.body).contains("private-fixture")
+        }
+        for flag in ["--origin", "--app-origin", "--runtime", "--directory", "--ca", "--key", "--port", "--client"] {
+            let error = immediate(["cloud", "backend", verb.clone(), "--project", "7", "--environment", "staging",
+                                   flag.clone(), "private-fixture"])
+            assert error.status is .Usage && !render(error).contains("private-fixture")
+        }
+    }
+    assert immediate(["cloud", "backend", "environment", "--project", "7", "--environment", "staging", "--apply", code]).status is .Usage
+    assert immediate(["cloud", "backend", "show", "--project", "7", "--environment", "staging"]).status is .Usage
+}
+
+test "managed operations refuse cleartext and noncanonical editor addresses without sending a request" {
+    provide { http.Client.Stub(.{}) } {
+        let session = managed_session()
+        for origin in [CLI_ORIGIN.clone(), "https://editor.test", "https://localhost:4181", "https://127.0.0.1:443"] {
+            session.origin = origin.clone()
+            for verb in ["provision", "environment", "suspend", "resume", "checkpoint"] {
+                assert (try cloud_backend_execute(managed_request(verb)?, session)) is .Err(Diagnostic { code: "VAMP_CLOUD_HTTPS", .. })
+            }
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "environment reads only the signed-in project and slot with one authenticated GET" {
+    provide { http.Client.Stub(.{}) } {
+        let session = managed_session()
+        let request = managed_request("environment", "production")?
+        let path = "/cli/v1/backends/7/environments/production"
+        for state in ["absent", "ready", "pending", "failed", "suspended"] {
+            let report = managed_example("environment", "current", state)
+            report.environment = "production"
+            http.ClientStubCtrl.on_json(.Get, path, 200, report.clone())
+            let reply = cloud_backend_execute(request, session)?
+            assert reply.body.ok && reply.body.data.backend_environment == .Some(report.clone())
+            assert reply.body.data.backend is .None && reply.body.next.is_empty()
+            let text = render(reply)
+            assert text.contains("Field Notes") && text.contains("production") && text.contains(state)
+            assert text.contains("/api/v1/7") == (state == "ready")
+            assert !std.json.encode(reply.body).contains(session.token)
+            http.ClientStubCtrl.clear_routes()
+        }
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 5
+        for call in calls {
+            assert call.url == "${session.origin}$path" && call.body is .Empty
+            assert call.headers.get("Authorization") == .Some("Bearer ${session.token}")
+        }
+    }
+}
+
+test "managed changes send only operation and approval and distinguish queueing from completed replay" {
+    provide { http.Client.Stub(.{}) } {
+        let session = managed_session()
+        let path = "/cli/v1/backends/7/environments/staging"
+        for (verb, before, after) in [("provision", "absent", "ready"), ("suspend", "ready", "suspended"),
+                                     ("resume", "suspended", "ready")] {
+            let review = managed_example(verb, "review", before)
+            let code = review.approval
+            let request = managed_request(verb)?
+            let apply = managed_request(verb, "staging", code)?
+            http.ClientStubCtrl.on_json(.Post, path, 200, review.clone())
+            let draft = cloud_backend_execute(request, session)?
+            assert render(draft).contains("--apply $code") && render(draft).contains(before)
+            assert draft.body.next == ["vamp cloud backend environment --project 7 --environment staging"]
+            assert !managed_backend_matches(apply, session, review)
+            http.ClientStubCtrl.clear_routes()
+            let queued = managed_example(verb, "queued", "pending")
+            assert !managed_backend_matches(request, session, queued)
+            http.ClientStubCtrl.on_json(.Post, path, 200, queued.clone())
+            let accepted = cloud_backend_execute(apply, session)?
+            assert accepted.body.data.backend_environment == .Some(queued.clone())
+            assert render(accepted).contains("Queued $verb") && !std.json.encode(accepted.body).contains(code)
+            http.ClientStubCtrl.clear_routes()
+            for status in ["pending", after.clone(), "failed"] {
+                let replay = managed_example(verb, "replayed", status)
+                http.ClientStubCtrl.on_json(.Post, path, 200, replay)
+                let result = cloud_backend_execute(apply, session)?
+                assert render(result).contains("No new work was queued") && render(result).contains(status)
+                http.ClientStubCtrl.clear_routes()
+            }
+            let calls = http.ClientStubCtrl.requests()
+            let .Json { data } = calls[calls.len() - 5].body else { fail std.NotFound {} }
+            assert data == "{\"operation\":\"$verb\",\"approval\":\"\"}"
+            let .Json { data: applied } = calls[calls.len() - 4].body else { fail std.NotFound {} }
+            assert applied == "{\"operation\":\"$verb\",\"approval\":\"$code\"}"
+        }
+        assert http.ClientStubCtrl.request_count() == 15
+    }
+}
+
+test "managed reports reject wrong identities, malformed snapshots, redirects and unchecked URLs" {
+    provide { http.Client.Stub(.{}) } {
+        let request = managed_request("environment")?
+        let session = managed_session()
+        let path = "/cli/v1/backends/7/environments/staging"
+        let ready = managed_example("environment", "current", "ready")
+        ready.url = "https://127.0.0.1/api/v1/7"
+        assert managed_backend_matches(request, session, ready)
+        let raw = std.json.encode(ready)
+        for bad in ["{}", raw.replace("staging", "production"), raw.replace("\"actor\":11", "\"actor\":0"),
+                    raw.replace("\"project\":7", "\"project\":8"), raw.replace("Field Notes", ""),
+                    raw.replace("Field Notes", session.token), raw.replace("current", "queued"),
+                    raw.replace("ready", "unknown"), raw.replace("ready", "suspended"), raw.replace("running", "stopped"),
+                    raw.replace("\"revision\":3", "\"revision\":0"), raw.replace("\"operation\":\"environment\"", "\"operation\":\"resume\""),
+                    raw.replace("}", ",\"directory\":\"private-fixture\"}"), raw.replace("}", ",\"actor\":11}"),
+                    raw.replace("\"approval\":\"\"", "\"approval\":\"private-fixture\"")] {
+            http.ClientStubCtrl.on_get(path, 200, bad)
+            assert (try cloud_backend_execute(request, session)) is .Err(Diagnostic { code: "VAMP_CLOUD_RESPONSE", .. })
+            http.ClientStubCtrl.clear_routes()
+        }
+        for origin in ["http://127.0.0.1:4182", "https://127.0.0.1:443", "https://127.0.0.1:04182",
+                       "https://127.0.0.1:0", "https://localhost", "https://app.test", "https://127.0.0.1/path"] {
+            ready.url = "$origin/api/v1/7"
+            assert !managed_backend_matches(request, session, ready)
+        }
+        ready.url = "https://127.0.0.1/api/v1/8"
+        assert !managed_backend_matches(request, session, ready)
+        for status in ["absent", "pending", "suspended", "failed"] {
+            let invalid = managed_example("environment", "current", status)
+            invalid.url = "https://127.0.0.1/api/v1/7"
+            assert !managed_backend_matches(request, session, invalid)
+        }
+        let before = http.ClientStubCtrl.request_count()
+        let headers = http.ClientHeaders.new()
+        headers.append("Location", "https://other.test/private")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, 307, headers, std.bytes.of_str("private-fixture")))
+        assert (try cloud_backend_execute(request, session)) is .Err(Diagnostic { code: "VAMP_CLOUD_SERVICE", .. })
+        assert http.ClientStubCtrl.request_count() == before + 1
+    }
+}
+
+test "a stale approval or a mismatched desired state cannot be presented as queued work" {
+    let session = managed_session()
+    let review = managed_request("resume")?
+    let receipt = managed_example("resume", "review", "suspended")
+    let apply = managed_request("resume", "staging", receipt.approval)?
+    for code in ["", std.text.repeat("A", 64), std.text.repeat("a", 63)] {
+        receipt.approval = code.clone()
+        assert !managed_backend_matches(review, session, receipt)
+    }
+    for status in ["ready", "absent", "suspended", "failed"] {
+        assert !managed_backend_matches(apply, session, managed_example("resume", "queued", status))
+    }
+    let queued = managed_example("resume", "queued", "pending")
+    queued.desired = "stopped"
+    assert !managed_backend_matches(apply, session, queued)
+    queued.desired = "running"
+    queued.approval = std.text.repeat("c", 64)
+    assert !managed_backend_matches(apply, session, queued)
+}

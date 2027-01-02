@@ -1,0 +1,51 @@
+namespace vamp
+
+// Inspect a complete status snapshot, then return only the fields accepted
+// by Studio. Keep the original counts and nullable dates from Hemocortex.
+priv fn daily_expiry(status: std.json.Value) -> Option<Vec<hc_schema.DailyRetention>> {
+    let state = status.get("status") ?? return .None
+    if state != .Str("active") && state != .Str("cancelled") { return .None }
+    let .List { items } = status.get("retention") ?? return .None else { return .None }
+    let receipts = status.get("receipts") ?? return .None
+    let .List { items: copies } = receipts else { return .None }
+    if items.len() > 366 || items.len() != copies.len() { return .None }
+    let selected = Vec.new<hc_schema.DailyRetention>()
+    let seen = Set.new<str>()
+    // Overlap by one so Studio's validator also checks every boundary.
+    let start = 0u64
+    while start < items.len() {
+        let end = if start + 128 < items.len() { start + 128 } else { items.len() }
+        let raw = Vec.new<std.json.Value>()
+        for i in start..end { raw.push(items[i].clone()) }
+        let chunk = hc_schema.parse_daily_retention(std.json.encode(raw)) ?? return .None
+        for i in start..end {
+            if start > 0 && i == start { continue }
+            let row = chunk[i-start]
+            let id = copies[i].get("id") ?? return .None
+            if id != .Str(row.id.clone()) || !seen.insert(row.id.clone()) ||
+                row.newer_copies != items.len() - i - 1 ||
+                (state == .Str("cancelled") && row.projected_expiry.is_some()) { return .None }
+            selected.push(row.clone())
+        }
+        if end == items.len() { break }
+        start = end - 1
+    }
+    .Some(move selected)
+}
+
+// Derive every pasteable line from the same read even if another capture
+// is due while the operator reviews the first page.
+priv fn render_daily_expiry(value: std.json.Value) -> str {
+    let .List { items } = value else { return "" }
+    if items.len() == 0 { return "No retained Daily backups.\n" }
+    let lines = ""
+    let start = 0u64
+    while start < items.len() {
+        let end = if start + 128 < items.len() { start + 128 } else { items.len() }
+        let page = Vec.new<std.json.Value>()
+        for i in start..end { page.push(items[i].clone()) }
+        lines.push("${std.json.encode(page)}\n")
+        start = end
+    }
+    lines
+}

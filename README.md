@@ -309,8 +309,9 @@ For a rendered Canvas site, [check the export offline](docs/cloud-operations.md#
 with `vamp cloud canvas --assets dist`.
 To [review and publish a site revision in the local editor](docs/cloud-operations.md#publish-a-canvas-revision-locally),
 use `vamp cloud canvas review` and `vamp cloud canvas publish` with the
-site's publisher key. The Voxel Sites editor selects the approved public
-CMS content. The command names also work with compatible older editors.
+site's publisher key. Voxel Sites owns the Canvas editor and CMS and selects
+the approved public CMS content. The command names also work with compatible
+older editors. A Cloud hosting login grants no site publishing rights.
 
 Development builds can check an app's private `config/deployment.json`
 before packaging. Serialize the current Web route plan with
@@ -381,6 +382,275 @@ Codes last five minutes. The CLI keeps a one-hour session in a user-only
 `vamp cloud logout` to revoke and remove it. **Revoke all CLI access** in
 Account cancels unused codes and active CLI sessions. Schema keys have
 separate permissions.
+
+### Run a single local Cloud backend
+
+Use matching **development builds** of Vamp and the private Cloud runtime on a trusted machine. Supply the executable yourself with `--runtime`. These commands need no app, Cloud login, sign-in code or project key. They run the selected executable with an empty environment. Nothing is provisioned on a remote host.
+
+Choose an unused directory under an existing parent outside source control, a positive project ID and a fictional owner address ending in `.test` (120 bytes maximum). The runtime creates the directory, stores the project's journal and writes the private owner sign-in key to `owner.key` once. Keep the directory and key private. Vamp never prints the key.
+
+```sh
+vamp cloud backend init --runtime /opt/backend/editor --directory ../field-notes --project 7 --name 'Field Notes' --owner owner@example.test
+vamp cloud backend status --runtime /opt/backend/editor --directory ../field-notes --project 7 --json
+vamp cloud backend serve --runtime /opt/backend/editor --directory ../field-notes --project 7
+```
+
+**Start with a schema or a client.** The example above starts empty. To initialize a new directory from exported definitions and register a first app, use this form of `init` once.
+
+```sh
+vamp cloud backend init --runtime /opt/backend/editor --directory ../notes-app --project 7 --name 'Field Notes' --owner owner@example.test --schema hemocortex.json --access hemocortex-access.json --client-name Web --app-origin http://localhost:3000 --json
+```
+
+Use `--schema` alone to import only table definitions. Adding `--access` requires a matching schema. Keep both files private. Vamp resolves their paths from the current directory and the runtime validates the files. Importing definitions does not copy rows, users or files.
+
+The first app is optional, even with a schema. Pair `--client-name` with the app’s exact loopback `--app-origin`. You can also register the first app with no exports. Check `data.backend_runtime.tables` and `data.backend_runtime.clients` in the JSON result. The first registration receives client ID 1. After starting the server, [connect your app](#set-up-an-existing-app) with the server origin, project 7, `--client 1` and the same app origin.
+
+Use the same directory and ID each time. Run `status` while the server is stopped. The API binds to loopback on an available port. Pass `--port 4181` to choose one. To include the editor, run `serve` from the Cloud checkout’s `studio/` directory for its assets and add `--editor`. Relative paths resolve from the directory where you run Vamp. Press Ctrl+C to stop, or send SIGTERM and wait for the process to exit.
+
+Server-sent events are off by default. To enable them on a matching development runtime, add `--realtime sse` when starting the server.
+
+```sh
+vamp cloud backend serve --runtime /opt/backend/editor --directory ../field-notes --project 7 --realtime sse
+```
+
+Use `--realtime off` to disable streaming explicitly. Omit the flag for older runtimes. Vamp forwards it only when supplied.
+
+With `--json`, `init` and `status` return the public identity, environment ID and usage under `data.backend_runtime`. For `serve --json`, read the `ready` event on stderr for the bound API URL, port, project, environment and editor mode. That event has the same fields in both streaming modes. The final result on stdout reports `data.backend_server.state` as `stopped` after a clean shutdown.
+
+### Run a local backend in the background
+
+Use matching **development builds** of Vamp and the trusted Cloud runtime. Start with an [initialized directory](#run-a-single-local-cloud-backend). Close any foreground `serve` process with Ctrl+C first. The runtime keeps the service running after `start` returns.
+
+```sh
+vamp cloud backend start --runtime /opt/backend/editor --directory ../field-notes --project 7 --ttl 300 --json
+vamp cloud backend inspect --runtime /opt/backend/editor --directory ../field-notes --project 7 --json
+vamp cloud backend stop --runtime /opt/backend/editor --directory ../field-notes --project 7 --json
+```
+
+This example allows five minutes for testing. Pass `--ttl` with 1 to 604800 seconds for automatic shutdown. Omit it for no time limit. `start` also accepts `--port`, `--editor` and `--realtime sse|off` like `serve`. Use the same working directory for editor assets and the same absolute data directory throughout.
+
+With `--json`, read `data.backend_service.state` and use `data.backend_service.url` for the running API. The report includes the project, environment, bound port, editor and realtime settings. For a timed service, `ttl_seconds` is the requested lifetime and `expires_at` is the Unix timestamp for shutdown. Both are zero for unlimited and stopped services. A stopped service reports an empty URL, port 0 and both options disabled.
+
+Use `inspect` to check an existing background service. `stop` drains the service and succeeds when already stopped. Use `status` after shutdown to check stored usage. Each background command waits up to 40 seconds for a runtime response. Check the project and directory with `inspect` before retrying a timed-out command.
+
+While the service is running, [connect a registered app](#connect-to-a-background-backend) from the app directory. Vamp can discover the current port even when you omit `--port` at startup.
+
+### Test a local backend over HTTPS
+
+Use matching **development builds** of Vamp and the trusted runtime. In this example, project 7 already has a web client registered for `http://localhost:3000`. Start in the app folder with the backend stopped. Choose an unused identity directory under a private parent outside Git.
+
+```sh
+vamp cloud backend tls --runtime /opt/backend/editor --directory ../local-tls
+vamp cloud backend start --runtime /opt/backend/editor --directory ../field-notes --project 7 --tls-cert ../local-tls/cert.pem --tls-key ../local-tls/key.pem --ttl 300
+vamp db connect --runtime /opt/backend/editor --directory ../field-notes --project 7 --client 1 --app-origin http://localhost:3000 --ca ../local-tls/ca.pem
+vamp cloud backend stop --runtime /opt/backend/editor --directory ../field-notes --project 7
+```
+
+The runtime creates a one-day identity for `127.0.0.1`. Keep `key.pem` private on the server. Give clients only the public `ca.pem`. To renew, create an identity in a new directory, restart with the new pair and update the client's trust settings. The `tls` command takes no project ID. Its JSON report includes `data.backend_tls.host` and `data.backend_tls.valid_for_seconds`.
+
+Both `start` and foreground `serve` accept the certificate and key together. Without them the listener uses HTTP. For `serve`, use the reported HTTPS origin with `db connect --origin` and the same `--ca` file. Use the numeric address in the report. The registered browser origin can still be `http://localhost:3000`.
+
+For `db connect`, the `--ca` setting applies to that command only. Configure the app server to trust the public CA separately. Generated settings contain the HTTPS API URL and registration, with no certificate or key paths. For backend management, [sign in once with the public CA](#manage-backends-in-the-local-cloud-editor).
+
+### Back up and restore a local backend
+
+Use matching **development builds** of Vamp, the trusted Cloud runtime and the Hemocortex `hc_maintain` executable. Supply both executable paths explicitly. Stop the backend and wait for it to exit. Keep checkpoint data private and outside source control. Each destination must be an unused directory name under an existing parent. Keep the checkpoint and backend directories outside each other.
+
+```sh
+vamp cloud backend backup --runtime /opt/backend/editor --maintenance /opt/backend/hc_maintain --directory ../field-notes --project 7 --checkpoint ../field-backup
+```
+
+**Save the returned checkpoint ID independently** of the checkpoint directory, for example in a separate backup record. You need this exact ID to restore. An ID read only from the checkpoint itself cannot verify that you have the intended backup.
+
+**Verify offline before restoring.** Substitute the saved 64-character lowercase hexadecimal ID for `SAVED_ID`. Supply the original project ID and owner address. This read-only check uses the four files in the checkpoint. Omit `--directory`. Verification needs neither the original journal nor a restore destination.
+
+```sh
+vamp cloud backend verify --runtime /opt/backend/editor --maintenance /opt/backend/hc_maintain --project 7 --checkpoint ../field-backup --checkpoint-id SAVED_ID --owner owner@example.test --json
+```
+
+On success, `data.backend_verification` contains `project`, `environment`, `checkpoint` and `status` set to `verified`. Check the source environment against your backup record. To restore, use the same saved ID and a new data directory so the original stays intact.
+
+```sh
+vamp cloud backend restore --runtime /opt/backend/editor --maintenance /opt/backend/hc_maintain --directory ../restored --project 7 --checkpoint ../field-backup --checkpoint-id SAVED_ID --owner owner@example.test
+vamp cloud backend status --runtime /opt/backend/editor --directory ../restored --project 7 --json
+```
+
+Check the restored environment and usage before starting it. Keep its new `owner.key` private. Prior sessions, client registrations and project grants do not carry over. Register your app again and issue any required grants in the restored backend.
+
+For automation, `backup` and `restore` return `data.backend_recovery` with `--json`. Save `checkpoint` from the backup result. The `source` field identifies the original environment. Compare it with `backend.environment` on restore to confirm the new identity.
+
+### Manage backends in the local Cloud editor
+
+Use matching **development builds** of Vamp and the Cloud editor on a trusted machine. Run `vamp cloud backend` for the available operations or `vamp cloud backend --help` for examples. You can create a Hemocortex backend and register a JavaScript, Next.js or Rails app without a Vamp project. This workflow runs against the local editor. It does not provision hosted infrastructure.
+
+1. In Cloud, open **Account → Connect Vamp CLI → Create backend sign-in code**.
+2. Supply the single-use code privately through `VAMP_CLOUD_CODE`. Keep it out of arguments, history, logs and app settings.
+3. Use the editor's exact origin on `127.0.0.1`. For [local HTTPS](#test-a-local-backend-over-https), provide the public CA certificate at login. Omit the port for HTTPS on 443.
+
+```sh
+export CA=../local-tls/ca.pem
+vamp cloud backend login --origin https://127.0.0.1:4181 --ca "$CA"
+unset VAMP_CLOUD_CODE
+vamp cloud backend list
+vamp cloud backend show --project 2 --json
+```
+
+Supply one public PEM certificate in a regular file up to 64 KiB. Vamp verifies the editor against that certificate and saves its contents in the backend session. Later management commands use the same trust even if you move or replace the file. Only `login` accepts `--ca` for management. After a certificate change, sign out and use a new code and the new public CA. Suggested `db connect` commands use `"$CA"` for the separate app connection.
+
+For an HTTP editor, sign in with `vamp cloud backend login --origin http://127.0.0.1:4181` and omit `--ca`. Hosting login and its session remain separate.
+
+The CLI stores this session in a private `cloud-backend.json` under `$XDG_CONFIG_HOME/vamp` or `~/.config/vamp`. Hosting commands use a separate session. The list shows up to 50 backends you own. When there are more, follow the returned `vamp cloud backend list --after ID` command. Use `show` for the API URL, table, row, user and file counts, storage in bytes and registered clients.
+
+**Create a backend.** Preview the name and optional first client. Omit both client options to create the project without an app.
+
+```sh
+vamp cloud backend create --name 'Field Notes' --client-name Web --app-origin http://localhost:3000
+```
+
+Review the destination and registration. Repeat the same command with `--apply CODE`, replacing `CODE` with the approval returned by this review. Follow the printed `vamp db connect` command in the app directory. For example, if the new project is 4 and its client is 1, preview [Next.js setup](#set-up-an-existing-app) with
+
+```sh
+vamp db connect --origin https://127.0.0.1:4181 --project 4 --client 1 --app-origin http://localhost:3000 --ca "$CA" --setup nextjs --dry-run
+```
+
+**Manage another registration.** Each command below starts a separate review. Check the IDs in `show` before using the returned approval. Revoking a client ends its sessions and cancels pending sign-ins.
+
+```sh
+vamp cloud backend register --project 4 --client-name Rails --app-origin http://localhost:3001
+vamp cloud backend show --project 4
+vamp cloud backend revoke --project 4 --client 2
+```
+
+Use a unique active backend name of 1–80 bytes and a client name of 1–64 bytes. Each backend supports up to 16 clients. New CLI registrations require an unused client name and origin. Use HTTP or HTTPS on `localhost` or `127.0.0.1`. When signed in to the editor over HTTPS you can also register an exact HTTPS browser origin such as `https://notes.example.test`. Include any non-default port and omit the path and trailing slash.
+
+Existing Studio registrations can share an origin. Use `show` to check each client ID before revoking one. HTTP management sessions suggest `vamp db connect` commands only for loopback registrations.
+
+**Automate a review.** With `--json`, read the signed-in account under `data.cloud`. Backend results use `data.backend`. A list returns `projects` and a numeric `next` cursor, with 0 on the last page. A mutation returns `state: "review"` and `approval` before applying. A confirmed request returns `applied` or `replayed`. The top-level `next` array contains suggested commands. If a review becomes stale, check the current project and repeat the preview.
+
+Run `vamp cloud backend logout` to revoke and remove the backend session. An expired or revoked session is cleared successfully. If the editor is offline or its certificate has changed, Vamp still removes the local session and exits 1 with `VAMP_CLOUD_LOGOUT` when it cannot confirm revocation. Revoke CLI access in the editor's Account page when you can reach it again. Your hosting session stays signed in.
+
+### Manage staging and production environments
+
+Use matching **development builds** and [sign in to the shared Cloud editor over HTTPS](#manage-backends-in-the-local-cloud-editor). Cloud chooses the storage and starts the service. This development workflow uses loopback, including for the environment named `production`.
+
+**For the editor operator.** From the shared editor project, use a prepared database, the editor's TLS files and a separate private directory for the worker. Set `STORE` to its absolute path without dot segments. On first use the directory must be empty and have mode `0700`. Keep it paired with this editor database.
+
+```sh
+VAMP_BACKEND_STORE="$STORE" vamp server --editor --database "$DATABASE" \
+  --tls-cert "$TLS/cert.pem" --tls-key "$TLS/key.pem"
+```
+
+Only the HTTPS editor launched by `vamp server` receives this setting. It stays out of the command arguments, JSON reports, development watcher, build tools, background services and deployment settings. Omit it to run the editor without the managed worker.
+
+Choose a backend you own and one of `staging` or `production`. Check its status and review provisioning before applying any change.
+
+```sh
+vamp cloud backend environment --project 7 --environment staging
+vamp cloud backend provision --project 7 --environment staging
+```
+
+Check the project name, ID and environment in the review. Repeat the same command with the returned code in place of `CODE`. Cloud queues the work and the CLI exits. Check status again to see when the API is ready.
+
+```sh
+vamp cloud backend provision --project 7 --environment staging --apply CODE
+vamp cloud backend environment --project 7 --environment staging --json
+```
+
+To stop the environment, review `vamp cloud backend suspend --project 7 --environment staging` and apply that review with `--apply CODE`. Once suspended, use `vamp cloud backend resume --project 7 --environment staging` to review startup. Each change needs its own approval. Read the current API URL after startup.
+
+With `--json`, inspect `data.backend_environment`. A review shows the current status and revision, with the code in `approval`. A `queued` result means work is pending. A `replayed` result acknowledges an earlier request. The read-only `environment` command returns `state: "current"`. Its `status` is `absent`, `pending`, `ready`, `suspended` or `failed`. Only `ready` has a nonempty HTTPS API URL. The `desired` field records the requested running or stopped state.
+
+### Request a managed checkpoint
+
+Use matching **development builds** on a trusted loopback machine. Check `vamp help cloud backend checkpoint` for `--status`. This command asks Cloud to save and verify a suspended backend in the operator’s private store. It does not download a backup or restore an environment.
+
+**For the editor operator.** To enable requests, set `MAINTENANCE` to the absolute path of a trusted, compatible `hc_maintain` executable outside the backend store. Launch the [HTTPS manager](#manage-staging-and-production-environments) with both settings.
+
+```sh
+VAMP_BACKEND_STORE="$STORE" VAMP_BACKEND_MAINTENANCE="$MAINTENANCE" \
+  vamp server --editor --database "$DATABASE" \
+  --tls-cert "$TLS/cert.pem" --tls-key "$TLS/key.pem"
+```
+
+Vamp forwards the executable through the environment only for this launch. Omit `VAMP_BACKEND_MAINTENANCE` to keep status available without accepting new requests.
+
+**For the project owner.** Use your HTTPS management session. If you entered an environment, run `vamp cloud backend leave` first. Review and apply `suspend`, then wait until `vamp cloud backend environment` reports `suspended`. Check for an existing checkpoint before requesting one.
+
+```sh
+vamp cloud backend checkpoint --project 7 --environment staging --status
+vamp cloud backend checkpoint --project 7 --environment staging
+```
+
+Verify the name, project number, slot and suspended revision. Replace `CODE` with the approval from that review in the same session.
+
+```sh
+vamp cloud backend checkpoint --project 7 --environment staging --apply CODE
+vamp cloud backend checkpoint --project 7 --environment staging --status --json
+```
+
+Read `data.backend_checkpoint`. A `review` returns the approval. A `queued` response means the manager accepted the request. Repeating an accepted approval returns `replayed` while it is current. Use `--status` after an interruption to read the latest result.
+
+| Status | What to do |
+| --- | --- |
+| `absent` | A status check found no checkpoint. A review also uses this status until applied. |
+| `pending` | Keep the environment suspended and check again. |
+| `verified` | Save `checkpoint` independently with the project, environment, revision and `serial`. Only this status supplies a checkpoint ID. |
+| `failed` | Ask the operator to check the tool and store before reviewing a retry. |
+
+Cloud can refuse a second request while an attempt is pending or after it verified the same revision. Check `--status` before retrying. The stored copy stays on the same host. Keep a separate off-host recovery plan.
+
+### Manage app clients inside an environment
+
+With matching **development builds**, use an owner's [HTTPS management session](#manage-backends-in-the-local-cloud-editor). Check that the environment is `ready` and replace the project ID and slot below. The editor authorizes a separate session for this environment. Vamp reuses the saved public CA and checks that the dedicated session sees exactly your project. You do not need the operator's key or another sign-in code.
+
+```sh
+vamp cloud backend enter --project 7 --environment staging
+vamp cloud backend show --project 7
+vamp cloud backend register --project 7 --client-name Web --app-origin http://localhost:3000
+```
+
+Check the environment, project and app origin in the review. Repeat the registration with its approval code. The suggested `vamp db connect` command includes the entered environment, project and registered client number.
+
+```sh
+vamp cloud backend register --project 7 --client-name Web --app-origin http://localhost:3000 --apply CODE
+vamp cloud backend show --project 7
+```
+
+The selection persists across terminals that use this Vamp configuration. Inside an environment, `list`, `show`, `register` and `revoke` apply only to that backend. Run `leave` before switching projects, entering another environment or changing its service state. A denied environment request keeps this selection until you explicitly leave.
+
+With `--json`, `data.backend_context` identifies the selected project, environment and dedicated origin. Its state is `entered` or `left`. Client commands keep their usual results in `data.backend`. Leaving revokes the dedicated session and restores the saved management session. Use `vamp cloud backend logout` to sign out of both. If revocation cannot be confirmed, Vamp completes local cleanup, reports `VAMP_CLOUD_LOGOUT` and exits 1. Revoke any remaining CLI access from Account when the service is reachable.
+
+#### Use an entered environment for database commands
+
+With a development client that lists `--managed` in `vamp help db connect`, keep the environment selected. Each command checks the named slot and project against your active session. Vamp verifies that the environment still accepts that session, uses its saved CA and looks up the app origin for the client ID. Use the client number from `show`. These examples use client 1.
+
+For a new backend, deploy your schema and access files before generating types. Run from the folder with `hemocortex.json` and `hemocortex-access.json` or pass the appropriate `--file PATH` each time. Use a separate destination grant for each operation. Check the project, environment and URL in each review. Supply the returned code and, for access, the exact confirmation phrase to apply.
+
+```sh
+vamp db schema push --managed staging --project 7
+vamp db schema push --managed staging --project 7 --apply CODE
+vamp db access push --managed staging --project 7
+vamp db access push --managed staging --project 7 --apply CODE --confirm "PHRASE"
+```
+
+`db schema pull`, `db schema migrate` and `db access pull` accept the same `--managed staging --project 7` destination. Schema push and pull use `VAMP_SCHEMA_KEY` with the corresponding write or read grant. Migration also needs `VAMP_SCHEMA_READ_KEY`. Access push and pull use `VAMP_ACCESS_KEY` with the corresponding grant.
+
+In the app root, preview setup for `nextjs`, `javascript` or `rails`. Install the matching SDK and configure HTTPS trust for the app process separately. Review the proposed files before running the second command. The query needs a public `posts` table and uses guest access even when the CLI is signed in as the owner.
+
+```sh
+vamp db connect --managed staging --project 7 --client 1 --setup nextjs --dry-run
+vamp db connect --managed staging --project 7 --client 1 --setup nextjs
+vamp db client verify --managed staging --project 7 --client 1 --sdk nextjs
+vamp db query --managed staging --project 7 --client 1 --table posts --count
+```
+
+**Switch an existing app** by leaving staging and entering the ready destination. Check `show` and register the app again there if needed. Client IDs can repeat across environments. Setup refuses to overwrite differing settings or definitions. Print the destination settings with `vamp db connect --managed production --project 7 --client 1` using its client number.
+
+Update `HEMOCORTEX_URL`, `HEMOCORTEX_CLIENT_ID` and `HEMOCORTEX_APP_ORIGIN` together in the app configuration. In a shell with all three exported, run `vamp db client verify --managed production --project 7 --client 1 --check-env --sdk nextjs`. Configure the app’s CA, restart and sign in again.
+
+`--check-env` works with `--managed` and explicit `--origin` targets. It checks only the process environment, without reading dotenv files. Missing or differing settings return `VAMP_ENV_DRIFT` with the variable name before the app API request or output write. A successful comparison sets `data.verification.environment_checked` to `true`. The SDK option checks the generated definitions too. Use `--check PATH` to select a custom type file.
+
+Use `--managed` on each command you want to target this way. Existing `--from-env` and explicit destinations remain independent. Mixing destination flags, supplying `--ca` or overriding the registered app origin returns `VAMP_MANAGED_FLAGS`. A different project or slot returns `VAMP_CLOUD_CONTEXT`. A revoked CLI session returns `VAMP_CLOUD_DENIED`. An unavailable registration returns `VAMP_MANAGED_CLIENT`. Successful JSON replies include `data.backend_context`. Run `vamp cloud backend leave` to end the selection.
 
 ## Build from source
 
@@ -1393,6 +1663,19 @@ vamp db backup run state
 vamp db backup status state --json
 ```
 
+To check expiry in Studio, run the following on the operator host.
+
+```sh
+vamp db backup expiry state
+```
+
+In **Backup policy → Review Daily expiry**, paste one line at a time.
+Each line covers up to 128 retained copies, oldest first. All lines come
+from a single status read. The command checks the IDs against the receipts
+and shares only the IDs, counts and UTC forecast fields. Keep the full
+status, keys and approval private. With `--json`, read the entire array
+from `data.backup`. It is empty before the first successful capture.
+
 Schedule `vamp db backup tick state` with the same working directory and
 environment during the daily one-hour capture window. Each invocation
 checks once. Monitor missed runs with `status`. To test recovery, choose an
@@ -2008,6 +2291,43 @@ vamp db protection branch-list protection-state --json
 
 Confirm `released` and check the remaining holds before planning collection.
 
+#### Expire a local branch hold
+
+Use a timed hold only for a trusted job that reads through the Hemocortex
+branch reader. Keep manual holds for readers that the operator cannot
+drain. Check that `protection --branch-lease-version` reports
+`protection_branch_lease=1`. Set `point_ns` to a covered publication in
+UTC Unix nanoseconds. Choose a deadline in UTC Unix seconds within 365 days.
+
+```sh
+expiry=$(($(date -u +%s) + 600))
+vamp db protection branch-lease-plan protection-state news "$point_ns" "$expiry" --json
+```
+
+Review the file count, bytes, sequence and `data.protection.lease.expires_at`.
+Use that plan’s private approval without recalculating the deadline.
+
+```sh
+vamp db protection branch-lease protection-state news "$point_ns" "$expiry" APPROVAL --json
+vamp db protection branch-list protection-state --json
+```
+
+Confirm `held` and give the local host the returned `lease.id` to identify
+this hold. The host must authorize each read. The ID grants no access.
+The deadline stops new reads. A protection tick releases expired holds once
+readers have closed, including between backups. To retry cleanup explicitly,
+keep the destination and originals aliases and run the following commands.
+
+```sh
+vamp db protection branch-reap protection-state --json
+vamp db protection branch-list protection-state --json
+```
+
+Check `data.protection.expired` and the remaining list. A busy reader can
+defer cleanup. Early release uses the separate release review above. Always
+start a fresh collection review after a hold changes. These commands do
+not extend backup retention, remove the original or release quota.
+
 #### Collect one retired original offline
 
 Use a trusted operator whose `protection --original-retention-version`
@@ -2515,6 +2835,67 @@ authorize recovery. Keep all input files and paths unchanged. A successful
 apply leaves the new directory offline. An exact retry verifies the same
 output and reports `replayed`. Keep incomplete copies isolated.
 
+#### Discover links to text and composite keys
+
+Use version 2 of the private incoming or outgoing search file when at
+least one table lacks a scoped integer ID. The operator must report
+`recovery_key_search=1` for `hc_maintain recovery --key-search-version`.
+Keep the current grants and expose each primary key component,
+revision and required link. To start at a text or composite primary key,
+replace `row` with a `key` array such as
+`[{"field":"language","text":"en"},{"field":"slug","text":"tide"}]`.
+Follow primary key order and omit project and owner. Keep a positive
+`row` when starting at an integer ID.
+
+Use the same read-only `graph-incoming` or `graph-outgoing` command.
+The first `key_widths` value describes the selected table. The rest
+follow the grant order. Zero means an integer ID. A private key appears
+as `row` zero and a one-based `entry` number. Repeated links to one
+parent share that number. A current revision indicates presence only.
+
+If you need the actual keys, choose a new private directory per search.
+
+```sh
+umask 077
+vamp db recovery graph-incoming-keys before current access.json incoming.json private-children --json
+vamp db recovery graph-outgoing-keys before current access.json outgoing.json private-parents --json
+```
+
+Each directory receives one owner-only `keys.json`. Compare its
+`incoming` or `outgoing` report with `data.recovery`. Entry 1 means
+`keys[0]` in that same file. After review, copy only the needed
+`source` arrays into the private selection. Keep these files away
+from Studio. The commands do not choose replacement keys or issue
+approvals. Discard partial outputs and retry with fresh paths.
+
+#### Recover a row with a text or composite key
+
+The same three commands support a version 2 `graph.json` with 1–16 rows.
+Use a development operator reporting `recovery_graph_key=1` for
+`hc_maintain recovery --graph-key-version`. Include at least one row
+selected by its scoped primary key. Keep version 1 for integer IDs alone.
+
+Supply the current table grant on each row. For a table without an integer
+ID, replace the two numeric fields with a `key` object like this one.
+
+```json
+{
+  "source": [{"field":"language","text":"en"},{"field":"slug","text":"tide"}],
+  "replacement": [{"field":"language","text":"en"},{"field":"slug","text":"morning-tide"}]
+}
+```
+
+Follow primary key order, skipping the required project and owner fields.
+Use one to four required text or integer components. Supply a fresh tuple
+for a missing row or an empty replacement array for an unchanged parent.
+The operator rewrites the selected
+children's links and records both types of recovery receipt atomically.
+
+Compare the values in the private selection before approving. The version 5
+preview shows only the key width and decision for each such row. Under
+`--json`, pass only the `data.recovery` preview to Studio. Keep the input
+and plan private. Reusing the preview's review ID as approval fails.
+
 #### Find deleted Studio rows
 
 Use a trusted `VAMP_HC_MAINTAIN` whose `recovery --list-version` prints
@@ -2638,6 +3019,13 @@ Both commands verify and replay the backup. `plan` estimates the access path
 for one unordered, single-table read without executing the query. `analyze`
 executes one bounded read. On the two-invoice fixture the indexed predicate
 visits one row. Replacing it with `due_day = 21243` visits two rows in a scan.
+
+Recent development builds of the operator also accept one read-only
+`WITH` query that ranks rows from a single table. The outer read may
+filter, order and page those rows. Keep the query in the same file and
+omit the SQL `EXPLAIN` prefix. Planning estimates base access. Analysis
+counts visits to the base table and the ranked result. The index trial
+does not support this form.
 
 Supply one UTF-8 `SELECT` file up to 16 KiB, without placeholders or compound
 reads. Analysis allows up to eight sources and 4,096 rows. The reported
@@ -3396,6 +3784,14 @@ CI and rehearses the staged release before changing project files.
 
 ## Package a native release
 
+Development builds also stage local libraries declared in `workspace.blood`,
+including nested members and packages matched by workspace globs. For example,
+a member at `packages/journal` can supply Blood sources without including
+other projects under `packages/`. Keep workspace libraries inside the project
+and outside `tmp/`. Staged source files stay out of the runtime bundle.
+If you see `workspace_refused`, check the member paths and run `blood check`
+from the project root.
+
 From a generated Linux x64 application run `vamp doctor` and `vamp build --release --json`.
 Use the relative `data.binary` path to find the bundle in `tmp/releases/`.
 Move that entire version directory. Keep the executable, `release.json`
@@ -3576,6 +3972,18 @@ To create a new Next.js settings file, append `--output .env.local`. Keep this f
 
 For a Cloud HTTPS listener you can register a deployed browser origin such as `https://notes.example.test`. With a local TLS rehearsal, append `--ca tmp/https/ca.pem` to `vamp db connect`, `vamp db schema push` or `vamp db schema pull`. The public PEM bundle replaces system roots only for that command. Use a regular file up to 64 KiB. Keep the server private key on the server.
 
+#### Connect to a background backend
+
+With matching **development builds**, run [`vamp cloud backend start`](#run-a-local-backend-in-the-background) first. From the app root, use the same trusted runtime executable, backend directory and project ID. Resolve relative paths from the app root. For example, preview setup for client 1 on project 7 with
+
+```sh
+vamp db connect --runtime /opt/backend/editor --directory ../field-notes --project 7 --client 1 --app-origin http://localhost:3000 --setup nextjs --dry-run
+```
+
+Vamp asks the runtime for the current loopback URL, then verifies the client and exact app origin against that server. It only needs the public service report. Keep `owner.key` private. Use this form in place of `--origin` or `--from-env`. For [local HTTPS](#test-a-local-backend-over-https), append `--ca ../local-tls/ca.pem`. HTTP rejects `--ca`. For foreground `serve`, pass the server's `--origin` instead.
+
+Omit `--dry-run` to create the [app files](#set-up-an-existing-app). Omit both `--setup nextjs` and `--dry-run` to print settings or use `--types`, `--check` or `--output`. If a restart assigns a new port, rerun the command to print the current settings and update `HEMOCORTEX_URL` in your app. Setup preserves existing files. Use the same `--port` on each start for a stable URL.
+
 ### Set up an existing app
 
 Use [client verification and migration review](docs/client-verification.md)
@@ -3606,11 +4014,14 @@ In the development Studio, open **API clients → Explore**, choose a public tab
 
 ```sh
 vamp db query --from-env --table weather --query 'field=height&gte=-2&lt=10&order=asc&limit=2'
+vamp db query --from-env --table weather --count --query 'field=height&gte=10&field2=featured&equals2=true' --json
 vamp db query --from-env --table weather --count --query 'field=height&is_null=true' --json
 vamp db query --from-env --table weather --row 42
 ```
 
 Use `--query` with a URL-encoded query string up to 2,304 bytes. Omit the leading question mark and quote the argument so the shell preserves ampersands. Lists accept `order`, `limit` and `after`. Counts accept the same filters without page controls. A single row ID takes no filters. For a local TLS rehearsal add `--ca PATH`.
+
+With a backend that supports two comparisons, add `field2` and an operator ending in `2`. Choose a different exposed field. Both comparisons must match.
 
 The command only sends the public registration. Studio, user and schema credentials in the environment stay out of the request. Use an app SDK with a signed-in user to read private data. On success, `--json` returns the list, single row or count object in `data.query`. An invalid command exits 2. A refused request, network failure or invalid response exits 1. Keep public results and any filter values out of logs when appropriate.
 
@@ -3692,7 +4103,7 @@ vamp db access push --from-env --file hemocortex-access.json
 vamp db access push --from-env --check --json
 ```
 
-The default file is `hemocortex-access.json`. Include at least one table and all its fields, with matching types. Omitted tables retain their access. The publish key cannot read row contents or change the schema. The review lists the changed policies and fields, the row and client counts, and any connected dependencies. Check affected Canvas pages in Studio before continuing. With `--json`, read the report under `data.access_push`. Keep it private. A CI check exits 1 with `VAMP_ACCESS_PENDING` when changes are pending and omits the names, approval and confirmation.
+The default file is `hemocortex-access.json`. Include at least one table and all its fields, with matching types. Omitted tables retain their access. The publish key cannot read row contents or change the schema. The review lists the changed policies and fields, the row and client counts, and any connected dependencies. Review the affected clients before continuing. With `--json`, read the report under `data.access_push`. Keep it private. A CI check exits 1 with `VAMP_ACCESS_PENDING` when changes are pending and omits the names, approval and confirmation.
 
 **Apply a reviewed change.** Repeat the review command with both `--apply` and `--confirm`. Use the exact code and phrase from your review. For example, a review widening access across a batch of two changed tables might require the following command.
 

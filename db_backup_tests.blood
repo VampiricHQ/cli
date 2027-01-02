@@ -19,12 +19,12 @@ test "the human backup review includes the whole approval and keeps text on one 
 }
 
 test "backup actions are discoverable without an app and reject incomplete or sensitive arguments" {
-    for verb in ["plan", "apply", "run", "tick", "status", "cancel", "cleanup", "drill", "restore"] {
+    for verb in ["plan", "apply", "run", "tick", "status", "expiry", "cancel", "cleanup", "drill", "restore"] {
         let info = immediate(["help", "db", "backup", verb.clone()])
         assert info.body.ok && info.body.data.commands.len() == 1
         let command = info.body.data.commands[0]
         assert command.path == "db backup $verb" && !command.requires_app
-        assert command.mutating == (verb != "plan" && verb != "status")
+        assert command.mutating == (verb != "plan" && verb != "status" && verb != "expiry")
         let empty = immediate(["db", "backup", verb.clone(), "--json"])
         assert empty.status is .Usage && empty.body.command == command.path
     }
@@ -35,6 +35,7 @@ test "backup actions are discoverable without an app and reject incomplete or se
         ["restore", "state", "id", ""],
         ["plan", "policy", "source", "state", "--token=fixture-value"],
         ["status", "--key", "fixture-value"],
+        ["expiry", "state", "fixture-value"],
     ]
     for args in invalid {
         let words: Vec<str> = ["db", "backup", "--json"]
