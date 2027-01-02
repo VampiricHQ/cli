@@ -47,6 +47,26 @@ test "a deterministic app preview neither invokes the compiler nor adopts a cust
     }
 }
 
+test "upgrade staging includes local workspace member directories without staging runtime storage" {
+    provide { std.sys.MemFs } {
+        let app = previous_app(false)?
+        let workspace = std.sys.Fs.read_text("/garden/workspace.blood")?
+        std.sys.write_text("/garden/workspace.blood", workspace.replace("\"shared\"", "\"shared\", \"hc_schema\""))?
+        std.sys.Fs.make_dir_all("/garden/hc_schema")?
+        std.sys.write_text("/garden/hc_schema/package.blood", "Package {\n    name: \"hc_schema\"\n}\n")?
+        std.sys.write_text("/garden/hc_schema/document.blood", "namespace hc_schema\n")?
+        std.sys.Fs.make_dir_all("/garden/storage")?
+        std.sys.write_text("/garden/storage/secret.blood", "namespace secret\n")?
+        let files: Vec<ReleaseFile> = []
+        upgrade_inputs(app.root, "", mut files)?
+        let paths: Vec<str> = []
+        for file in files { paths.push(file.path.clone()) }
+        assert paths.contains("hc_schema/package.blood")
+        assert paths.contains("hc_schema/document.blood")
+        assert !paths.contains("storage/secret.blood")
+    }
+}
+
 test "unknown template, user boot edits, missing dependencies and conflicting new paths block an upgrade" {
     for path in ["config/boot.blood", "framework/vamp_server/package.blood", "test/database_path_tests.blood",
                  "package.lock", ".vamp/generators/new.json"] {
