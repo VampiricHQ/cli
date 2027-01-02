@@ -1,6 +1,6 @@
 namespace vamp
 
-priv struct MailRequest { command: str, argument: str = "" }
+priv struct MailRequest { command: str, argument: str = "", local: str = "" }
 
 priv fn mail_commands() -> Vec<Command> {
     [Command { handler: .Mail, info: CommandInfo {
@@ -15,12 +15,25 @@ priv fn mail_commands() -> Vec<Command> {
         examples: ["vamp mail test signup", "vamp mail test reset --json"],
     } }, Command { handler: .Mail, info: CommandInfo {
         path: "mail inbox", usage: "vamp mail inbox",
-        description: "Read this app's last 20 local test messages, newest first.",
+        description: "Read this app's last 20 local test and live development deliveries, newest first.",
         requires_app: true, examples: ["vamp mail inbox --json"],
+    } }, Command { handler: .Mail, info: CommandInfo {
+        path: "mail rehearse", usage: "vamp mail rehearse [--local WEB]",
+        description: "In a disposable SQLite app, capture running server and worker messages in one local inbox and complete browser sign-up and password reset with a local provider. Sends no external mail and keeps private links out of process logs.",
+        requires_app: false, mutating: true, arguments: ["[--local WEB]"],
+        examples: ["vamp mail rehearse", "vamp mail rehearse --local ../web/framework/web --json"],
     } }]
 }
 
 priv fn mail_action(name: str, args: [str]) -> Action {
+    if name == "mail rehearse" {
+        if args.is_empty() { return .Mail(.{ command: name.clone() }) }
+        if args.len() == 2 && args[0] == "--local" && !args[1].is_empty() && !args[1].starts_with("-") {
+            return .Mail(.{ command: name.clone(), local: args[1].clone() })
+        }
+        return .Print(usage_error(name, code: "VAMP_MAIL_ARGUMENTS",
+            message: "Use vamp mail rehearse with optional --local WEB and no addresses or credentials.", next: "vamp help $name"))
+    }
     if name == "mail inbox" || name == "mail test" {
         if name == "mail inbox" && args.is_empty() { return .Mail(.{ command: name.clone() }) }
         if name == "mail test" && args.len() == 1 && (args[0] == "signup" || args[0] == "reset") {
@@ -144,12 +157,23 @@ priv fn record___NAME___mail(tx: sql.Tx, job_id: i64, data: vamp_web.RecordJob, 
 }
 
 priv fn perform___NAME___mail(tx: sql.Tx, job_id: i64, data: vamp_web.RecordJob)
-    -> vamp_web.JobResult needs { sql.Db } fails { sql.Error } {
+    -> vamp_web.JobResult needs { sql.Db, MailSpool } fails { sql.Error } {
     let mailbox = vamp_web.RecordingMail.new()
-    record___NAME___mail(tx, job_id, data, mut mailbox)?
+    let result = record___NAME___mail(tx, job_id, data, mut mailbox)?
+    if result == .Complete {
+        for letter in mailbox.messages() {
+            MailSpool.stage("job:$job_id:${letter.recipient}", "__MAIL_KIND__", letter)
+        }
+    }
+    result
 }
 "#
-    render_component(template, ctx, spec)
+    render_component(template, ctx, spec).replace("__MAIL_KIND__", mailer_inbox_kind(spec))
+}
+
+priv fn mailer_inbox_kind(spec: ResourceSpec) -> str {
+    let name = spec.names.singular
+    if name.len() <= 48 && valid_identifier(name) { "app.$name" } else { "app.mail" }
 }
 
 priv fn mailer_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
@@ -238,6 +262,33 @@ test "queued __RECORD__ delivery respects rollback and changes to consent and vi
         assert delivered == 1 && sql"SELECT COUNT(*) FROM vamp_job_effects".scalar<i64>()? == 1
     }
 }
+
+test "performing a queued __RECORD__ delivery stages only committed mail once for the shared inbox" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled, vamp_server.BlobStorage.Memory, LocalMailSpool } {
+        let _ = sql.migrate([sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) }])?
+        let _ = sql"CREATE TABLE __NAME___subscriptions(id INTEGER PRIMARY KEY, address TEXT, title TEXT, consent BOOLEAN, visible BOOLEAN)".exec()?
+        let _ = sql"INSERT INTO __NAME___subscriptions VALUES (7, 'reader@example.invalid', 'News', true, true)".exec()?
+        let _ = vamp_server.enqueue(app_jobs(), vamp_web.record_job("__RECORD__Mail", 7, queue: "mail", key: .Some("stage:7")))?
+        let lease = vamp_server.claim_job("mail", 1_000)? ?? fail sql.Error.NotFound
+        assert run_job_handler(lease)? == .Complete
+        let staged = MailSpool.take()
+        assert staged.len() == 1 && staged[0].kind == "__MAIL_KIND__"
+        assert staged[0].letter.recipient == "reader@example.invalid"
+        // Crash after the handler commit but before finish_job: replay does not stage a duplicate.
+        let replay = vamp_server.claim_job("mail", 1_200)? ?? fail sql.Error.NotFound
+        assert replay.id == lease.id
+        assert run_job_handler(replay)? == .Complete
+        assert MailSpool.take().is_empty()
+        assert vamp_server.finish_job(replay, .Complete, 1_201)?
+        // Suppressed delivery (revoked consent) finishes without staging a message.
+        let _ = sql"UPDATE __NAME___subscriptions SET consent = false WHERE id = 7".exec()?
+        let _ = vamp_server.enqueue(app_jobs(), vamp_web.record_job("__RECORD__Mail", 7, queue: "mail", key: .Some("stage:8")))?
+        let suppressed = vamp_server.claim_job("mail", 1_300)? ?? fail sql.Error.NotFound
+        assert run_job_handler(suppressed)? == .Complete
+        assert MailSpool.take().is_empty()
+        assert vamp_server.finish_job(suppressed, .Complete, 1_301)?
+    }
+}
 "#
-    render_component(template, ctx, spec)
+    render_component(template, ctx, spec).replace("__MAIL_KIND__", mailer_inbox_kind(spec))
 }

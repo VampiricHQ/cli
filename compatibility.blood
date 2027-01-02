@@ -22,7 +22,7 @@ priv fn distribution_web() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
 }
 
 priv fn prior_jobs_version() -> Option<str> {
-    if vamp_web.version() == "0.0.21" { .Some("0.0.20") } else { .None }
+    if vamp_web.version() == "0.0.25" { .Some("0.0.20") } else { .None }
 }
 
 priv fn compatibility_summary() -> str {

@@ -76,7 +76,7 @@ test "upgrade a customized release, reject an extension, survive failed readines
         let plan = first.get("upgrade")?
         let approval = plan.get("approval")?.as_str() ?? fail std.NotFound {}
         assert approval.len() == 64 && plan.get("applied")? == .Bool(false)
-        assert plan.get("previous")? == .Str("0.0.20") && plan.get("framework")? == .Str("0.0.21")
+        assert plan.get("previous")? == .Str("0.0.20") && plan.get("framework")? == .Str("0.0.25")
         assert std.json.encode(plan.get("manual")?).contains("app/pages/vamp_seo.blood")
         assert std.json.encode(plan.get("rewritten")?).contains("app/pages/vamp_seo.blood")
         assert std.sys.Fs.read_text(custom)? == legacy
@@ -106,7 +106,7 @@ test "upgrade a customized release, reject an extension, survive failed readines
         assert result.get("upgrade")?.get("applied")? == .Bool(true)
         assert result.get("upgrade")?.get("verified")? == .Str("Server reached readiness and stopped")
         assert (result.get("ci")?.get("passed")?.as_u64() ?? 0) > 0
-        assert std.sys.Fs.read_text(custom)? == code && std.sys.Fs.read_text(version)?.contains("version: \"0.0.21\"")
+        assert std.sys.Fs.read_text(custom)? == code && std.sys.Fs.read_text(version)?.contains("version: \"0.0.25\"")
         assert fetch(port, "/ready", 200)? == initial && std.sys.Fs.read(db)? == database
         let again = project_upgrade_call(cli, root, web)?
         assert !std.json.encode(again).contains("\"changes\"")

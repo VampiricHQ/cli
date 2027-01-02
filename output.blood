@@ -132,6 +132,7 @@ priv struct Data {
     @std.Json(omit_empty) queue_stats: Option<QueueReadout> = .None
     @std.Json(omit_empty) mail: Option<vamp_web.MailEnvelope> = .None
     @std.Json(omit_empty) inbox: Option<MailInbox> = .None
+    @std.Json(omit_empty) mail_rehearsal: Option<MailRehearsal> = .None
 }
 
 @derive(std.Json, Eq)
@@ -275,11 +276,8 @@ priv fn render_terminal(reply: Reply, color: bool) -> str {
         text.push("${letter.text}\n\n${letter.html}\n")
     }
     if body.data.inbox is .Some(inbox) {
-        for message in inbox.messages {
-            let letter = message.letter
-            text.push("\n${message.kind}  ${letter.subject}\nFrom  ${letter.sender}\nTo  ${letter.recipient}\n\n")
-            text.push("${letter.text}\n\n${letter.html}\n")
-        }
+        // Subjects, addresses and private links belong only in explicit --json inbox reads.
+        for message in inbox.messages { text.push("  ${message.kind}\n") }
     }
     if body.data.jobs is .Some(report) {
         for job in report.jobs {

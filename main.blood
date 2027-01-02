@@ -110,7 +110,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .Credentials(name) => execute_credentials(name),
         .Runner(request) => provide { ToolRunner.Local, std.tasks.PoolTasks } { execute_runner(request, plan.json) },
         .Jobs(request) => provide { ToolRunner.Local, std.sys.Signals.Live } { execute_jobs(request) },
-        .Mail(request) => provide { ToolRunner.Local } { execute_mail(request) },
+        .Mail(request) => if request.command == "mail rehearse" {
+            provide { tls.Unaudited, ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+                      std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, std.sys.Signals.Live, http.DnsLookup,
+                      http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { execute_mail_rehearse(request) }
+        } else {
+            provide { ToolRunner.Local } { execute_mail(request) }
+        },
         .Inspect(request) => provide { ToolRunner.Local } { execute_inspect(request) },
         .SeoAudit(options) => provide { ToolRunner.Local, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
                                       std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live } {

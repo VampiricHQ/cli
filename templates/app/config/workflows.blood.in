@@ -15,7 +15,8 @@ priv fn job_workflow(kind: str) -> Option<vamp_web.Workflow> {
 }
 
 priv fn perform_batch(tx: sql.Tx, lease: vamp_server.JobLease, data: vamp_web.RecordJob, batch: vamp_web.JobBatch)
-    -> BatchProgress needs { sql.Db } fails { sql.Error } {
+    -> BatchProgress
+    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, MailSpool } fails { sql.Error } {
     // vamp:begin workflow_steps
     // vamp:end workflow_steps
     if batch.step == "perform" && batch.cursor == 0 {
@@ -26,7 +27,7 @@ priv fn perform_batch(tx: sql.Tx, lease: vamp_server.JobLease, data: vamp_web.Re
 }
 
 priv fn run_workflow_batch(lease: vamp_server.JobLease, flow: vamp_web.Workflow) -> Option<vamp_web.JobResult>
-    needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, MailSpool } fails { sql.Error } {
     let data = lease.record(app_jobs()) ?? return .Some(.Unconfigured)
     try {
         sql.tx_write(|mut tx: sql.Tx| -> Option<vamp_web.JobResult> {

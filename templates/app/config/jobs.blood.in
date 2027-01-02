@@ -16,7 +16,7 @@ priv fn app_jobs() -> Vec<vamp_web.JobKind> {
 }
 
 priv fn perform_job(tx: sql.Tx, id: i64, kind: str, data: vamp_web.RecordJob) -> vamp_web.JobResult
-    needs { sql.Db } fails { sql.Error } {
+    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, MailSpool } fails { sql.Error } {
     if tx.scalar_opt<i64>(sql"SELECT id FROM vamp_jobs WHERE id = $id AND kind = $kind AND state = 'running'")? is .None {
         return .Missing
     }
@@ -34,7 +34,7 @@ priv fn run_job_handler(lease: vamp_server.JobLease) -> vamp_web.JobResult
     needs {
         // vamp:begin handler_needs
         // vamp:end handler_needs
-        sql.Db, std.sys.Clock } fails { sql.Error } {
+        sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, MailSpool } fails { sql.Error } {
     let data = lease.record(app_jobs()) ?? return .Unconfigured
     // External handlers recheck ownership and use their own short transactions.
     // vamp:begin external_jobs
@@ -60,7 +60,9 @@ priv fn work_once(queue: str) -> bool
     needs {
         // vamp:begin once_needs
         // vamp:end once_needs
-        sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, LostJob } {
+        sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, MailSpool } fails { sql.Error, LostJob } {
+    // Only deliveries from a committed job and finished lease reach the shared spool.
+    let _ = MailSpool.take()
     if app_jobs().is_empty() { return false }
     let lease = vamp_server.claim_job(queue, job_now())? ?? return false
     let result = vamp_web.JobResult.Retry
@@ -68,9 +70,16 @@ priv fn work_once(queue: str) -> bool
         let outcome = run_workflow_batch(lease, flow) ?? .Some(vamp_web.JobResult.Retry)
         // Intermediate progress releases the job. A schema mismatch parks it.
         // Both states commit under the existing lease inside run_workflow_batch.
-        result = outcome ?? return true
-    } else { result = run_job_handler(lease) ?? vamp_web.JobResult.Retry }
-    if !vamp_server.finish_job(lease, result, job_now())? { fail LostJob {} }
+        result = outcome ?? { let _ = MailSpool.take(); return true }
+    } else {
+        result = run_job_handler(lease) ?? vamp_web.JobResult.Retry
+        if result != .Complete { let _ = MailSpool.take() }
+    }
+    if !vamp_server.finish_job(lease, result, job_now())? {
+        let _ = MailSpool.take()
+        fail LostJob {}
+    }
+    if result == .Complete { MailSpool.flush() } else { let _ = MailSpool.take() }
     true
 }
 
@@ -78,7 +87,7 @@ priv fn run_jobs(queue: str) -> vamp_web.JobReport
     needs {
         // vamp:begin work_needs
         // vamp:end work_needs
-        sql.Db, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { sql.Error, LostJob, std.sys.IoError } {
+        sql.Db, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Fs, MailSpool } fails { sql.Error, LostJob, std.sys.IoError } {
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer { let _ = try signals.close() }
     let attempted = 0u64
@@ -93,10 +102,11 @@ priv fn run_jobs(queue: str) -> vamp_web.JobReport
 priv fn dispatch_jobs(args: [str]) -> u8
     needs {
         vamp_web.QueueOperator,
+        MailSpool,
         // vamp:begin dispatch_needs
         // vamp:end dispatch_needs
         // vamp:hemocortex
-        sql.Db, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { std.sys.IoError } {
+        sql.Db, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Signals } fails { std.sys.IoError } {
         // vamp:otherwise
         std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { std.sys.IoError } {
         // vamp:end-provider

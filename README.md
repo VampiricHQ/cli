@@ -439,7 +439,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.21-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.25-linux-x64.tar -C tmp/extracted
 VAMP_TEST_STUDIO_BUNDLE="$PWD/tmp/extracted" blood test --frozen --engine native \
   -k "an extracted bundle installs Vamp" test/studio_smoke_tests.blood
 tmp/extracted/bin/vamp install
@@ -3495,6 +3495,18 @@ original handler and resumes from the last committed cursor.
 Run `vamp generate mailer Digest`, `vamp db migrate` and
 `vamp mail preview Digest weekly`. See the [mail guide](https://github.com/VampiricHQ/web/blob/main/framework/web/MAIL.md)
 for the recording provider, consent checks and queue examples.
+
+Generated apps also share `tmp/vamp-mail/` between `vamp mail test`, a local
+server's `LocalInboxMail` deliveries and committed `mail` queue deliveries
+from workers. `vamp mail inbox` merges them newest first and prints only
+counts and event kinds in the terminal (`--json` returns letters explicitly).
+To exercise a real loopback server, a separate worker process and Chromium
+through browser sign-up, activation link, worker-delivered password reset and
+session revocation with a local `.invalid` provider — without sending external
+mail or logging private links — run `vamp mail rehearse --json` (with Chromium
+and ChromeDriver on `PATH`). The rehearsal runs in a disposable directory and
+removes it on exit. See [Offline account mail](docs/offline-mail.md) for provider
+setup, opt-out (`VAMP_LOCAL_MAIL=0`), security boundaries and test commands.
 
 ## Mount a reader engine
 

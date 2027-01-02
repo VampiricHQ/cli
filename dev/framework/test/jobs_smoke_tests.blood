@@ -40,7 +40,7 @@ test "jobs accepts matching worker versions, isolates settings and keeps failure
             if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
         }
         cmd.env = .Some(env)
-        for (web, server) in [("0.0.20", "0.0.21"), ("0.0.20", "0.0.20"), ("0.0.21", "0.0.21")] {
+        for (web, server) in [("0.0.20", "0.0.25"), ("0.0.20", "0.0.20"), ("0.0.25", "0.0.25")] {
             for (name, version) in [("vamp_web", web.clone()), ("vamp_server", server.clone())] {
                 std.sys.write_text("$root/framework/$name/package.blood", "Package {\n name: \"$name\"\n version: \"$version\"\n}")?
             }
