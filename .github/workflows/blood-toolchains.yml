@@ -81,6 +81,12 @@ jobs:
           blood pkg fetch
           cmp package.lock "$GITHUB_WORKSPACE/cli/dev/framework/package.lock"
 
+      - name: Enforce Blood-only scripting policy
+        working-directory: cli
+        run: |
+          blood run --frozen dev/tools/language_policy/main.blood
+          blood test --frozen --engine native dev/tools/language_policy/main_tests.blood
+
       - name: Build and test compiler selection, pins and project setup offline
         working-directory: ${{ runner.temp }}/work/framework
         env:
