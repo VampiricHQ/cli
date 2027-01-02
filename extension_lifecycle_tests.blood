@@ -16,7 +16,7 @@ test "image receipts pin the runtime and setup without acquiring app edits" {
         let item = find_extension("image") ?? fail std.NotFound {}
         let receipt = std.json.decode<ImageReceipt>(std.sys.Fs.read_text("/garden/$IMAGE_RECEIPT")?)?
         assert receipt.schema == 1 && receipt.web == vamp_web.version() && receipt.cli == vamp_web.version()
-        assert receipt.pin == "v0.0.7" && receipt.blood == VAMP_BLOOD && receipt.grants == "Fs,Process"
+        assert receipt.pin == "v0.0.8" && receipt.blood == VAMP_BLOOD && receipt.grants == "Fs,Process"
         assert receipt.starters.len() == 3 && receipt.setup.len() == 64 && receipt.native.len() == 2
         let edited = "/garden/app/pages/vamp_image.blood"
         std.sys.write_text(edited, "custom header")?
@@ -75,5 +75,43 @@ test "manual package installations without an Image receipt stay outside removal
         std.sys.Fs.remove("/garden/$IMAGE_RECEIPT")?
         assert (try image_change(app, item, true)) is .Err(_)
         assert std.sys.Fs.exists("/garden/app/pages/vamp_image.blood")?
+    }
+}
+
+test "Image upgrade plans reviewed v0.0.8 from prior v0.0.7 while preserving starter edits" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let app = managed_fixture()?
+        let item = find_extension("image") ?? fail std.NotFound {}
+        // Simulate an installed v0.0.7 release (receipt, tag dependency and lock commit).
+        let manifest_path = "/garden/package.blood"
+        let lock_path = "/garden/package.lock"
+        let m = std.sys.Fs.read_text(manifest_path)?.replace("tag: \"v0.0.8\"", "tag: \"v0.0.7\"")
+        std.sys.write_text(manifest_path, m)?
+        let l = std.sys.Fs.read_text(lock_path)?
+            .replace("version: \"0.0.8\"", "version: \"0.0.7\"")
+            .replace("ref: \"refs/tags/v0.0.8\"", "ref: \"refs/tags/v0.0.7\"")
+            .replace("commit: \"675bbef1e124b600665cf23a7ec1fb128d704e22\"", "commit: \"32e47f9978097df45434ccab5a16849ffda48d57\"")
+        std.sys.write_text(lock_path, l)?
+        let receipt = std.json.decode<ImageReceipt>(std.sys.Fs.read_text("/garden/$IMAGE_RECEIPT")?)?
+        receipt.pin = "v0.0.7"
+        std.sys.write_text("/garden/$IMAGE_RECEIPT", std.json.encode(receipt))?
+        let edited_path = "app/pages/vamp_image.blood"
+        std.sys.write_text("/garden/$edited_path", "custom header")?
+
+        let work = image_change(app, item, false)?
+        assert work.plan.errors.is_empty()
+        assert work.plan.edits.any({ e => e.change.path == "package.blood" && e.change.reason == "upgrade vamp_image to v0.0.8" })
+        assert work.plan.edits.any({ e => e.change.path == "package.lock" })
+        assert !work.plan.edits.any({ e => e.change.path == edited_path })
+        let receipt_change = work.plan.edits.filter({ e => e.change.path == IMAGE_RECEIPT })
+        assert receipt_change.len() == 1
+        let after_text = receipt_change[0].after ?? ""
+        let after_receipt = std.json.decode<ImageReceipt>(after_text) ?? fail std.NotFound {}
+        assert after_receipt.pin == "v0.0.8"
+        assert std.sys.Fs.read_text("/garden/$edited_path")? == "custom header"
+
+        // Stale or moved v0.0.7 lock commit is refused before staging.
+        std.sys.write_text(lock_path, l.replace("32e47f9978097df45434ccab5a16849ffda48d57", "0000000000000000000000000000000000000000"))?
+        assert (try image_change(app, item, false)) is .Err(_)
     }
 }

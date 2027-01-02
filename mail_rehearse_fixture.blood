@@ -182,52 +182,43 @@ priv layer LocalMailAccounts: vamp_web.AccountProvider needs { std.sys.Fs } {
 }
 "#
 
-priv const LOCAL_MAIL_WORKER_JOB_BODY: str = r#"priv fn local_mail_recovery_notice_for(identity: vamp_web.AccountIdentity)
-    -> Option<(str, vamp_web.MailEnvelope)> needs { vamp_web.SessionTokens } {
+priv const LOCAL_MAIL_WORKER_JOB_BODY: str = r#"priv fn local_mail_recovery_notice_for(tx: sql.Tx, who: vamp_web.AccountIdentity)
+    -> Option<(str, vamp_web.MailEnvelope)> needs { sql.Db } {
     let made: Option<(str, vamp_web.MailEnvelope)> = try {
-        let code = vamp_web.SessionTokens.issue()?
+        let code = tx.scalar<str>(sql"SELECT lower(hex(randomblob(32)))")?
+        if code.len() != 64 { fail sql.Error.Usage }
         let digest = vamp_web.session_digest(code)?
-        let letter = vamp_web.recovery_notice("accounts@example.invalid", identity, code)?
+        let letter = vamp_web.recovery_notice("accounts@example.invalid", who, code)?
         (digest, letter)
     }
     made
 }
 
 priv fn perform_local_recovery_mail(tx: sql.Tx, job_id: i64, data: vamp_web.RecordJob)
-    -> vamp_web.JobResult needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, MailSpool } fails { sql.Error } {
+    -> vamp_web.JobResult needs { sql.Db, MailSpool } fails { sql.Error } {
     if tx.scalar_opt<i64>(sql"SELECT record_id FROM vamp_job_effects WHERE job_id = $job_id")? == .Some(data.record_id) {
         return .Complete
     }
-    let found = local_directory_find_actor(data.record_id) ?? return .Missing
-    provide { LocalMailClock, LocalMailTokens, LocalMailAccounts, vamp_web.Attempts.Window(120, 60_000) } {
-        let identity = vamp_web.account_identity(found.address)
-        if identity is .None {
-            let _ = tx.exec(sql"INSERT INTO vamp_job_effects(job_id, record_id) VALUES ($job_id, ${data.record_id}) ON CONFLICT (job_id) DO NOTHING")?
-            return .Complete
-        }
-        let who = identity ?? return .Missing
-        let pair = local_mail_recovery_notice_for(who) ?? return .Retry
-        let now = vamp_web.SessionClock.now_ms()
-        if now > 9_223_372_036_853_875_807u64 { return .Retry }
-        let expires = now + 900_000u64
-        let digest = pair.0.clone()
-        let letter = pair.1.clone()
-        let inserted = tx.exec(sql"INSERT INTO vamp_recoveries (actor, digest, revision, expires_ms)
-            SELECT actor, $digest, revision, $expires FROM vamp_accounts
-            WHERE actor = ${who.actor} AND state = 'active'
-            ON CONFLICT (actor) DO UPDATE SET digest = excluded.digest,
-                revision = excluded.revision, expires_ms = excluded.expires_ms")?
-        let mail = vamp_web.RecordingMail.new()
-        if inserted == 1 {
-            let target = vamp_web.MailTarget { address: who.address.clone(), title: "Recovery", visible: true, consent: true }
-            let _ = mail.deliver(digest, target, letter)
-        }
-        let sent = mail.messages()
-        if inserted == 1 && sent.is_empty() { return .Retry }
-        let _ = tx.exec(sql"INSERT INTO vamp_job_effects(job_id, record_id) VALUES ($job_id, ${data.record_id}) ON CONFLICT (job_id) DO NOTHING")?
-        for item in sent { MailSpool.stage("recovery:$job_id:${item.recipient}", "reset", item) }
-        .Complete
+    let address = tx.scalar_opt<str>(sql"SELECT address FROM local_mail_users WHERE actor = ${data.record_id}")? ?? return .Missing
+    let who = vamp_web.AccountIdentity { actor: data.record_id, address: address.clone(), factor_required: false }
+    let pair = local_mail_recovery_notice_for(tx, who) ?? return .Retry
+    let digest = pair.0.clone()
+    let letter = pair.1.clone()
+    let inserted = tx.exec(sql"INSERT INTO vamp_recoveries (actor, digest, revision, expires_ms)
+        SELECT actor, $digest, revision, CAST(unixepoch('subsec') * 1000 AS INTEGER) + 900000 FROM vamp_accounts
+        WHERE actor = ${who.actor} AND state = 'active'
+        ON CONFLICT (actor) DO UPDATE SET digest = excluded.digest,
+            revision = excluded.revision, expires_ms = excluded.expires_ms")?
+    let mail = vamp_web.RecordingMail.new()
+    if inserted == 1 {
+        let target = vamp_web.MailTarget { address: who.address.clone(), title: "Recovery", visible: true, consent: true }
+        let _ = mail.deliver(digest, target, letter)
     }
+    let sent = mail.messages()
+    if inserted == 1 && sent.is_empty() { return .Retry }
+    let _ = tx.exec(sql"INSERT INTO vamp_job_effects(job_id, record_id) VALUES ($job_id, ${data.record_id}) ON CONFLICT (job_id) DO NOTHING")?
+    for item in sent { MailSpool.stage("recovery:$job_id:${item.recipient}", "reset", item) }
+    .Complete
 }
 "#
 
@@ -363,8 +354,16 @@ priv fn local_mail_signup(req: http.Request, host: str)
     let pass_digest = local_mail_password_digest(salt, password)
     let ticket_digest = local_mail_sha(ticket)
     let actor = local_directory_create(address, salt, pass_digest, ticket_digest) ?? return local_mail_html(409, "Conflict", html"<p id='status'>Unable to sign up</p>")
+    let inserted_user: Option<i64> = try {
+        sql"INSERT INTO local_mail_users (actor, address) VALUES ($actor, $address)".exec()?
+    }
+    if (inserted_user ?? 0) != 1 {
+        local_directory_remove_actor(actor)
+        return local_mail_html(409, "Conflict", html"<p id='status'>Unable to sign up</p>")
+    }
     let enrolled: Option<bool> = try { vamp_server.enroll_account(address)? }
     if !(enrolled ?? false) {
+        let _cleanup: Option<i64> = try { sql"DELETE FROM local_mail_users WHERE actor = $actor".exec()? }
         local_directory_remove_actor(actor)
         return local_mail_html(409, "Conflict", html"<p id='status'>Unable to sign up</p>")
     }

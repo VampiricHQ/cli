@@ -93,7 +93,7 @@ priv fn upgrade_extensions(app: Project, state: Snapshot) -> Vec<str> needs { st
         checked.push("${item.name}@${extension_pin(item)}")
         if item.name == "image" {
             image = true
-            if !lock.contains("ref: \"refs/tags/${extension_pin(item)}\"\n      commit: \"32e47f9978097df45434ccab5a16849ffda48d57\"") {
+            if !lock.contains("ref: \"refs/tags/${extension_pin(item)}\"\n      commit: \"675bbef1e124b600665cf23a7ec1fb128d704e22\"") {
                 fail incompatible
             }
             if original(state, IMAGE_RECEIPT)? is .Some(text) {

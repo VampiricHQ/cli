@@ -124,10 +124,11 @@ compiler used by `vamp build` (`VAMP_BLOOD`). The command:
      the confirmation form in Chromium.
    - Signs in with the password in Chromium and sees the protected account page.
    - Submits the password-recovery form in Chromium. The server only enqueues
-     a `mail` job. The **separate worker process** issues the one-time
-     recovery code and digest through Web's `SessionTokens`, `session_digest`
-     and `recovery_notice`, writes the digest into `vamp_recoveries` inside
-     the job transaction and stages the accepted letter in `MailSpool`, which
+     a `mail` job. The **separate worker process** generates the one-time
+     recovery code in SQLite (`randomblob`), derives its digest and letter
+     through Web's `session_digest` and `recovery_notice`, writes the digest
+     into `vamp_recoveries` inside the job transaction and stages the accepted
+     letter in `MailSpool`, which
      `work_once` flushes into the same spool only after commit and
      `finish_job` succeed. The newest-first inbox places the worker's later
      reset message before the server's sign-up message.

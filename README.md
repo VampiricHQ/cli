@@ -387,7 +387,7 @@ separate permissions.
 To reproduce the published CLI, use the [v0.0.24 build instructions](https://github.com/VampiricHQ/cli/blob/v0.0.24/README.md#build-from-source) from that tag with [Web fd18283](https://github.com/VampiricHQ/web/tree/fd1828385a659fbab7a5ae2e9e20b72ad20a6363).
 
 The development build pairs Blood 0.0.30 with [Web 5b77288](https://github.com/VampiricHQ/web/tree/5b77288ab668d528b7d88feb64711e6b1223bfdc)
-and [vamp_image 0.0.7](https://github.com/VampiricHQ/vamp_image/tree/32e47f9978097df45434ccab5a16849ffda48d57).
+and [vamp_image 0.0.8](https://github.com/VampiricHQ/vamp_image/tree/675bbef1e124b600665cf23a7ec1fb128d704e22).
 Use Bash from the CLI checkout. The commands below export both commits into
 a temporary directory. Set `WEB_ROOT` and `IMAGE_ROOT` if your clones are
 elsewhere. Fetch the pinned commits first if either clone is behind.
@@ -404,9 +404,8 @@ git -C "$web" archive 5b77288ab668d528b7d88feb64711e6b1223bfdc \
 git -C "$work" apply "$PWD/dev/web-version.patch"
 mv "$work/framework/web/request_test.blood" "$work/framework/web/request_support.blood"
 mkdir -p "$work/framework/"{vamp,vamp_image,tmp/bin}
-git -C "$image" archive 32e47f9978097df45434ccab5a16849ffda48d57 \
+git -C "$image" archive 675bbef1e124b600665cf23a7ec1fb128d704e22 \
   ':(top,glob)*.blood' ':!workspace.blood' | tar -xC "$work/framework/vamp_image"
-git -C "$work/framework/vamp_image" apply "$PWD/dev/image-0.0.7.patch"
 cp -R *.blood docs generate templates README.md "$work/framework/vamp/"
 cd "$work/framework"
 blood pkg fetch
@@ -418,8 +417,9 @@ export VAMP_CLI="$PWD/tmp/bin/vamp"
 ```
 
 The temporary Web copy uses the CLI's development version and keeps shared
-request helpers available to targeted tests. The [image patch](dev/image-0.0.7.patch)
-converts the removed `std.bytes.Writer` calls to `Vec<u8>` for this build.
+request helpers available to targeted tests. `vamp_image` 0.0.8 builds natively
+on Blood 0.0.30 without a compatibility patch (the `0.0.7` patch was only needed
+before this pin; `v0.0.25` keeps its tagged instructions).
 The [two-compiler workflow](.github/workflows/blood-toolchains.yml) checks
 the same pins, the image tests and the unchanged workspace lock. For the
 older Web 0.0.19 adapter, use [the Blood 0.0.24 instructions](https://github.com/VampiricHQ/cli/blob/f614cd1dd33087f7433d50191a8de8a313db0172/README.md#build-from-source)
@@ -439,7 +439,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.25-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.26-linux-x64.tar -C tmp/extracted
 VAMP_TEST_STUDIO_BUNDLE="$PWD/tmp/extracted" blood test --frozen --engine native \
   -k "an extracted bundle installs Vamp" test/studio_smoke_tests.blood
 tmp/extracted/bin/vamp install

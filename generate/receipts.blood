@@ -97,6 +97,7 @@ priv fn generator_template(name: str) -> u64 {
     if name == "generate job" { return 3 }
     if name == "generate mailer" { return 2 }
     if name == "generate mailbox" { return 2 }
+    if name == "generate client" { return 2 }
     if name == "generate scaffold" { return 14 }
     if name == "generate route" { return 5 }
     if name == "generate view" { return 4 }
@@ -112,7 +113,8 @@ priv fn known_template(prior: Receipt) -> bool {
     prior.template == generator_template(prior.generator) ||
         (prior.generator == "generate scaffold" && prior.template == 13) ||
         (prior.generator == "generate job" && prior.template == 2) ||
-        ((prior.generator == "generate mailer" || prior.generator == "generate mailbox") && prior.template == 1)
+        ((prior.generator == "generate mailer" || prior.generator == "generate mailbox") && prior.template == 1) ||
+        (prior.generator == "generate client" && prior.template == 1)
 }
 
 priv fn receipt_for(batch: Batch) -> Receipt {

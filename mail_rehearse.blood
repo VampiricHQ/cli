@@ -232,6 +232,7 @@ priv fn execute_mail_rehearse(request: MailRequest) -> Reply
         let next_v = rehearsal_max_version(sql_scan, 0) + 1
         let jobs_v = next_v
         let accounts_v = if has_jobs { next_v } else { next_v + 1 }
+        let users_v = accounts_v + 1
         let fns_text = ""
         let entries_text = ""
         if !has_jobs {
@@ -240,6 +241,10 @@ priv fn execute_mail_rehearse(request: MailRequest) -> Reply
         }
         fns_text.push("priv fn local_mail_accounts_migration() -> sql.Migration {\n    sql.Migration { version: $accounts_v, name: \"local_mail_accounts\", up: vamp_server.account_schema() }\n}\n\n")
         entries_text.push("        local_mail_accounts_migration(),\n")
+        let users_ddl = "CREATE TABLE local_mail_users (actor INTEGER PRIMARY KEY, address TEXT NOT NULL UNIQUE)"
+        let ddl_literal = std.json.encode(users_ddl)
+        fns_text.push("priv fn local_mail_users_migration() -> sql.Migration {\n    sql.Migration { version: $users_v, name: \"local_mail_users\", up: $ddl_literal }\n}\n\n")
+        entries_text.push("        local_mail_users_migration(),\n")
 
         let worker_source = "namespace $app_name\n\n$LOCAL_MAIL_DOMAIN_BODY\n$LOCAL_MAIL_WORKER_JOB_BODY\n$fns_text"
         std.sys.write_text("$app_root/local_mail_worker.blood", worker_source)?
