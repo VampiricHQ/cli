@@ -15,7 +15,7 @@ priv struct CommandInfo {
 priv enum Handler {
     Trial, Canvas, CanvasRelease,
     Editor, Reproduce, Completions,
-    NativeBlood, Workspace, PkgReview, PkgChange, PkgRehearse, PkgPublish, StandaloneTool, Performance, ProjectSetup, Cloud, DbService, Blood, Run, Preview, Explain,
+    NativeBlood, Workspace, PkgReview, PkgChange, PkgRehearse, PkgPublish, StandaloneTool, Performance, ProjectSetup, Cloud, DbService, DbServiceReset, Blood, Run, Preview, Explain,
     DbVerify, SchemaMigrate,
     Add, ExtensionChange, Settings, Install, Update, Upgrade, ReleaseRehearsal, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, StaticPreview,
     Server, Database, DbBackup, DbRecovery, DbPg, DbHistory, DbProtection, DbContent, DbWorker, DbExplain, SchemaPush, SchemaPull, SchemaDiff, AccessPush, AccessPull, DbConnect, DbQuery, BackendSchema, Studio, Inspect, SeoAudit,
@@ -157,7 +157,7 @@ priv enum Action {
     NativeBlood(Vec<str>), CiReview(CiOptions), PkgRehearse(PackageOptions), Upgrade(UpgradeOptions),
     ReleaseRehearsal(ReleaseOptions), PkgPublish(PublishOptions), StandaloneTool(StandaloneRequest),
     Workspace(WorkspaceOptions), PkgReview(PkgReviewOptions), PkgChange(PkgChangeOptions), Performance(PerformanceRequest),
-    ProjectSetup(ProjectSetupOptions), Cloud(CloudRequest), Deploy(DeployRequest), DbService(str), Blood(BloodRequest),
+    ProjectSetup(ProjectSetupOptions), Cloud(CloudRequest), Deploy(DeployRequest), DbService(str), DbServiceReset(Option<str>), Blood(BloodRequest),
     Run(RunRequest), Add(AddOptions), ExtensionChange(str, ExtensionOptions), Settings(Option<bool>), Install, Update(UpdateRequest), Plugin(PluginRequest),
     Editor(EditorOptions), Reproduce(ReproduceOptions), BloodDocs(DocOptions),
     DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), StaticPreview(PreviewOptions),
@@ -230,6 +230,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
         match command.handler {
             .NativeBlood => .NativeBlood(words.slice(if words[0] == "blood" { 1 } else { 0 }, words.len())),
             .DbService => { let _ = cli.parse<NoArgs>(args)?; .DbService(name.clone()) },
+            .DbServiceReset => .DbServiceReset(cli.parse<ServiceResetOptions>(args)?.confirm),
             .DbBackup => parse_db_backup(command.info, args),
             .DbRecovery => parse_db_recovery(command.info, args),
             .DbPg => parse_db_pg(command.info, args),

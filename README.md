@@ -880,6 +880,21 @@ while the service is running. Each project has its own listener and file.
 `vamp db logs` shows up to 32 recent lifecycle events with Unix timestamps.
 It omits session links, query results and raw server output.
 
+When a project is stopped, `vamp db reset-development` previews rebuilding its
+local Hemocortex `.hcx` development journal by replaying the app's migrations
+and seeds into a fresh staged journal. It never runs while the project's managed
+service is running (`VAMP_DB_RUNNING`) or while another process holds the engine's
+journal lock (`VAMP_DB_BUSY`). To apply, pass `--confirm` with the exact absolute
+path printed by the preview. The previous `.hcx` and `.hcx.head` pair is retained
+together under a backup path reported in `data.files`; re-run `vamp db start` to
+launch the rebuilt journal. Other project databases and their listeners are not
+touched. The older `vamp db reset` command remains SQLite test-only.
+
+In attached raw Studio screens, the top header shows the selected project name,
+environment and current session role on every screen. Local browser requests
+require the session bearer key on JSON routes and stay restricted to exact
+loopback host and same-origin checks.
+
 In a Web app configured for Hemocortex, prepare the development database
 first. Run `vamp dev --with-db` to start the app and its database together.
 Preview a worker and scheduler with `vamp dev --with-db --profile full --dry-run`.

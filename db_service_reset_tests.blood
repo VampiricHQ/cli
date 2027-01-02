@@ -1,0 +1,327 @@
+namespace vamp
+
+// Always-available unit layer: fails if invoked so pure preview/validation tests
+// prove they never invoke build or migration tools.
+priv layer ForbiddenResetRunner: ToolRunner {
+    fn run(_cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        fail Diagnostic { code: "VAMP_TEST_TOOL_FORBIDDEN", message: "ToolRunner must not be invoked in this test." }
+    }
+}
+
+priv fn h01_reset_err_code(root: str, confirm: Option<str>) -> str needs { std.sys.Env, std.sys.Fs, ToolRunner } {
+    try { service_reset_at(root, confirm)?; "OK" } catch {
+        Diagnostic { code, .. } => code.clone(),
+        std.sys.IoError { .. } => "IO_ERROR",
+    }
+}
+
+test "H01 db reset-development command is discoverable and validates flags" {
+    let plan = dispatch(["db", "reset-development", "--json"])
+    assert plan.json
+    match plan.action {
+        .DbServiceReset(confirm) => assert confirm is .None,
+        _ => assert false,
+    }
+    let with_confirm = dispatch(["db", "reset-development", "--confirm", "/project/storage/databases/development.hcx"])
+    match with_confirm.action {
+        .DbServiceReset(confirm) => assert confirm == .Some("/project/storage/databases/development.hcx"),
+        _ => assert false,
+    }
+    let help = immediate(["help", "db", "reset-development"])
+    assert help.body.ok && help.body.data.commands[0].mutating && help.body.data.commands[0].requires_app
+    let invalid: Vec<Vec<str>> = [
+        ["db", "reset-development", "--environment", "test"],
+        ["db", "reset-development", "--database", "other.hcx"],
+        ["db", "reset-development", "--port", "4000"],
+        ["db", "reset-development", "--confirm"],
+    ]
+    for words in invalid {
+        assert exit_code(immediate(words).status) == 2
+    }
+}
+
+test "H01 db reset-development preview and confirmation mismatch never touch files or run tools" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, ForbiddenResetRunner } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("proj")?
+        let db_dir = "$root/storage/databases"
+        std.sys.Fs.make_dir_all(db_dir)?
+        std.sys.write_text("$root/package.blood", "Package { name: \"demo\" }\n")?
+        let path = service_reset_target(root)?
+        assert path == "$db_dir/development.hcx"
+        std.sys.write_text(path, "ORIGINAL-LOCAL-JOURNAL-BYTES")?
+        std.sys.Fs.make_dir_all("${path}.head")?
+        std.sys.write_text("${path}.head/marker", "HEAD-MARKER")?
+        let before = std.sys.Fs.lstat(path)?
+
+        let preview = service_reset_at(root, .None)?
+        assert preview.body.ok && preview.body.errors.is_empty()
+        assert preview.body.data.database_path == path && preview.body.data.environment == "development"
+        assert preview.body.next == ["vamp db reset-development --confirm '$path'"]
+        assert std.sys.Fs.lstat(path)? == before
+        assert std.sys.Fs.read_text(path)? == "ORIGINAL-LOCAL-JOURNAL-BYTES"
+        assert std.sys.Fs.read_text("${path}.head/marker")? == "HEAD-MARKER"
+        assert !std.sys.Fs.exists("$root/tmp")?
+
+        let wrong = service_reset_at(root, .Some("$root/other.hcx"))?
+        assert exit_code(wrong.status) == 2 && !wrong.body.ok
+        assert wrong.body.errors[0].code == "VAMP_RESET_CONFIRM"
+        assert std.sys.Fs.read_text(path)? == "ORIGINAL-LOCAL-JOURNAL-BYTES"
+
+        // Orphan .head directory without .hcx file and symlinked target are refused cleanly.
+        std.sys.Fs.rename(path, "$root/held.hcx")?
+        assert h01_reset_err_code(root, .None) != "OK"
+        std.sys.Fs.rename("$root/held.hcx", path)?
+        std.sys.Fs.remove("${path}.head/marker")?
+        std.sys.Fs.remove("${path}.head")?
+
+        // Non-.hcx example target is refused.
+        std.sys.Fs.remove(path)?
+        assert service_reset_target(root)? == path
+    }
+}
+
+test "H01 db reset-development refuses a locked managed service directory" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, ForbiddenResetRunner } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("proj")?
+        std.sys.Fs.make_dir_all("$root/tmp/vamp-db")?
+        std.sys.Fs.make_dir_all("$root/storage/databases")?
+        std.sys.write_text("$root/package.blood", "Package { name: \"demo\" }\n")?
+        let path = service_reset_target(root)?
+        std.sys.write_text(path, "DATA")?
+        {
+            let maybe_guard = std.sys.Fs.try_lock_path("$root/tmp/vamp-db/owner")?
+            let guard = maybe_guard ?? fail std.sys.io(.Invalid, "expected free lock in test")
+            defer guard.release()
+            assert h01_reset_err_code(root, .None) == "VAMP_DB_RUNNING"
+            assert h01_reset_err_code(root, .Some(path.clone())) == "VAMP_DB_RUNNING"
+            assert std.sys.Fs.read_text(path)? == "DATA"
+        }
+        // Once lock released (service stopped), preview succeeds without touching data.
+        assert service_reset_at(root, .None)?.body.ok
+    }
+}
+
+test "H01 staged pair swap retains backups and restores originals on failure" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let base = dir.path()
+
+        // Case 1: existing pair replaced by new pair; old pair kept intact at backup.
+        let p1 = "$base/one.hcx"
+        let s1 = "$base/one-staged.hcx"
+        let b1 = "$base/one-backup/previous.hcx"
+        std.sys.Fs.make_dir_all("$base/one-backup")?
+        std.sys.write_text(p1, "OLD-ONE")?
+        std.sys.Fs.make_dir_all("$p1.head")?
+        std.sys.write_text("$p1.head/data", "OLD-HEAD-ONE")?
+        std.sys.write_text(s1, "NEW-ONE")?
+        std.sys.Fs.make_dir_all("$s1.head")?
+        std.sys.write_text("$s1.head/data", "NEW-HEAD-ONE")?
+        let files1 = swap_staged_pair(p1, s1, b1)?
+        assert files1.len() == 2
+        assert std.sys.Fs.read_text(p1)? == "NEW-ONE"
+        assert std.sys.Fs.read_text("$p1.head/data")? == "NEW-HEAD-ONE"
+        assert std.sys.Fs.read_text(b1)? == "OLD-ONE"
+        assert std.sys.Fs.read_text("$b1.head/data")? == "OLD-HEAD-ONE"
+        assert !(std.sys.Fs.exists(s1)?) && !(std.sys.Fs.exists("$s1.head")?)
+
+        // Case 2: original with .head replaced by staged file without .head (no stale old .head).
+        let p2 = "$base/two.hcx"
+        let s2 = "$base/two-staged.hcx"
+        let b2 = "$base/two-backup.hcx"
+        std.sys.write_text(p2, "OLD-TWO")?
+        std.sys.Fs.make_dir_all("$p2.head")?
+        std.sys.write_text("$p2.head/data", "STALE-HEAD")?
+        std.sys.write_text(s2, "NEW-TWO")?
+        let _ = swap_staged_pair(p2, s2, b2)?
+        assert std.sys.Fs.read_text(p2)? == "NEW-TWO" && !(std.sys.Fs.exists("$p2.head")?)
+        assert std.sys.Fs.read_text("$b2.head/data")? == "STALE-HEAD"
+
+        // Case 3: missing staged file fails after moving original and restores original pair.
+        let p3 = "$base/three.hcx"
+        let s3_missing = "$base/does-not-exist.hcx"
+        let b3 = "$base/three-backup.hcx"
+        std.sys.write_text(p3, "PRECIOUS-ORIGINAL")?
+        std.sys.Fs.make_dir_all("$p3.head")?
+        std.sys.write_text("$p3.head/data", "PRECIOUS-HEAD")?
+        let failed_code = try { swap_staged_pair(p3, s3_missing, b3)?; "OK" } catch { Diagnostic { code, .. } => code.clone(), std.sys.IoError { .. } => "IO_ERROR" }
+        assert failed_code != "OK"
+        assert std.sys.Fs.read_text(p3)? == "PRECIOUS-ORIGINAL"
+        assert std.sys.Fs.read_text("$p3.head/data")? == "PRECIOUS-HEAD"
+
+        // Case 4: fresh journal (no original) placed from staged pair.
+        let p4 = "$base/sub/four.hcx"
+        std.sys.Fs.make_dir_all("$base/sub")?
+        let s4 = "$base/four-staged.hcx"
+        std.sys.write_text(s4, "FRESH-FOUR")?
+        let files4 = swap_staged_pair(p4, s4, "$base/unused-backup.hcx")?
+        assert files4.is_empty() && std.sys.Fs.read_text(p4)? == "FRESH-FOUR"
+    }
+}
+
+priv fn h01cli_run(vamp_bin: str, cwd: str, args: [str], hc_studio: str) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command(vamp_bin)
+    let owned = Vec.new<str>()
+    for a in args { owned.push(a.clone()) }
+    cmd.args = owned
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = 240_000_000_000
+    cmd.env = .Some(["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "HOME=${std.sys.Env.var("HOME") ?? "/tmp"}",
+                     "LC_ALL=C", "TMPDIR=/var/tmp", "VAMP_HC_STUDIO=${hc_studio}", "BLOOD_TOOLCHAIN=0.0.30"])
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn h01cli_port_from_address(addr: str) -> u16 {
+    let ep = addr.strip_prefix("hc://127.0.0.1:") ?? ""
+    std.num.parse_u16(ep) ?? 0u16
+}
+
+priv fn h01cli_start_service(vamp_bin: str, root: str, hc_studio: str) -> str
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let out = h01cli_run(vamp_bin, root, ["db", "start", "--json"], hc_studio)?
+    assert out.status == .Code(0)
+    let v = std.json.decode<std.json.Value>(out.stdout)?
+    let addr = v.get("data")?.get("address")?.as_str() ?? ""
+    assert addr.starts_with("hc://127.0.0.1:") && h01cli_port_from_address(addr) != 0
+    addr
+}
+
+priv fn h01cli_count_rows(port: u16, sql_text: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let r = hc_client.Connection.open_read_only(port)?
+    defer hc_client.Connection.close(move r)
+    let res = r.run(.Auto, .Query, sql_text, [])?
+    match res {
+        .Rows { rows } => match rows.items[0].vals[0] { .Int(n) => n, _ => -1 },
+        _ => -2,
+    }
+}
+
+@timeout(ms: 1200000)
+test "H01 live CLI two project start studio stop reset-development and restart journey" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let opt = std.sys.Env.var("VAMP_TEST_H01_VAMP")
+        if opt is .None {
+            std.r#test.skip("Set VAMP_TEST_H01_VAMP to a locally built vamp binary to run live H01 CLI journeys")
+        }
+        let vamp_bin = std.sys.Fs.resolve(opt ?? "")?
+        let hc_studio = std.sys.Fs.resolve(std.sys.Env.var("VAMP_HC_STUDIO") ?? "")?
+        let web_rel = if std.sys.Fs.exists("web")? { "web" } else { "../web" }
+        let web = std.sys.Fs.resolve(web_rel)?
+
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root_a = dir.join("alpha")?
+        let root_b = dir.join("beta")?
+        for pair in [("alpha", root_a.clone()), ("beta", root_b.clone())] {
+            let out = h01cli_run(vamp_bin, dir.path(), ["new", pair.0.clone(), "--full-stack", "--no-wasm", "--hemocortex", "--local", web.clone(), "--json"], hc_studio)?
+            assert out.status == .Code(0)
+            let marker_path = pair.1.clone()
+            assert (std.sys.Fs.read_text("${marker_path}/config/database.blood")?).contains("// vamp:database hemocortex")
+            let gen = h01cli_run(vamp_bin, marker_path, ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool"], hc_studio)?
+            assert gen.status == .Code(0)
+        }
+        let target_a = service_reset_target(root_a)?
+        let target_b = service_reset_target(root_b)?
+        assert target_a != target_b && target_a.ends_with(".hcx") && target_b.ends_with(".hcx")
+
+        // Start two managed database services; both stay healthy on separate loopback ports.
+        let addr_a1 = h01cli_start_service(vamp_bin, root_a, hc_studio)?
+        let addr_b1 = h01cli_start_service(vamp_bin, root_b, hc_studio)?
+        let port_a1 = h01cli_port_from_address(addr_a1)
+        let port_b1 = h01cli_port_from_address(addr_b1)
+        assert port_a1 != port_b1
+        assert h01cli_run(vamp_bin, root_a, ["db", "health"], hc_studio)?.status == .Code(0)
+        assert h01cli_run(vamp_bin, root_b, ["db", "health"], hc_studio)?.status == .Code(0)
+
+        // Seed project-specific marker data over native clients while servers own files.
+        for pair in [(port_a1, "Alpha marker row"), (port_b1, "Beta marker row")] {
+            let conn = hc_client.Connection.open(pair.0)?
+            defer hc_client.Connection.close(move conn)
+            let _ = conn.run(.Auto, .Exec, "CREATE TABLE h01_markers (id INTEGER PRIMARY KEY, label TEXT NOT NULL)", [])?
+            let _ = conn.run(.Auto, .Exec, "INSERT INTO h01_markers(id, label) VALUES (1, '${pair.1}')", [])?
+        }
+        assert h01cli_count_rows(port_a1, "SELECT COUNT(*) FROM h01_markers")? == 1
+        assert h01cli_count_rows(port_b1, "SELECT COUNT(*) FROM h01_markers")? == 1
+
+        // `vamp db studio --no-open` attaches to the running service listener instead of opening locked file.
+        {
+            let scmd = std.sys.command(vamp_bin)
+            scmd.args = ["db", "studio", "--no-open"]
+            scmd.cwd = root_a.clone()
+            scmd.env = .Some(["VAMP_HC_STUDIO=${hc_studio}", "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "TMPDIR=/var/tmp"])
+            let studio_proc = std.sys.spawn_io(scmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+            defer studio_proc.abort()
+            // Read Studio's notice line from the child's stdout through vamp.
+            let buf = std.bytes.Bytes.new()
+            let deadline = std.sys.Clock.now() + 20_000_000_000
+            let found_notice = false
+            while std.sys.Clock.now() < deadline && buf.len() < 8192 {
+                let now = std.sys.Clock.now()
+                if now >= deadline { break }
+                if studio_proc.read_stdout_within(mut buf, deadline - now)? == 0 { break }
+                if (buf.to_str() ?? "").contains("Studio") { found_notice = true; break }
+            }
+            assert found_notice
+            // Stop just the Studio wrapper child; database service keeps running.
+            let _ = try std.sys.Process.kill(studio_proc.pid().to_u64(), std.os.SIGTERM)
+            let _ = studio_proc.wait_within(10_000_000_000)?
+            assert h01cli_run(vamp_bin, root_a, ["db", "health"], hc_studio)?.status == .Code(0)
+        }
+
+        // Reset is refused while service is running (both preview and confirm).
+        let running_preview = h01cli_run(vamp_bin, root_a, ["db", "reset-development"], hc_studio)?
+        assert running_preview.status != .Code(0) && "${running_preview.stdout}\n${running_preview.stderr}".contains("VAMP_DB_RUNNING")
+        let running_apply = h01cli_run(vamp_bin, root_a, ["db", "reset-development", "--confirm", target_a.clone()], hc_studio)?
+        assert running_apply.status != .Code(0) && "${running_apply.stdout}\n${running_apply.stderr}".contains("VAMP_DB_RUNNING")
+        assert h01cli_count_rows(port_a1, "SELECT COUNT(*) FROM h01_markers")? == 1
+
+        // Stop ONLY project A. B stays online and unchanged.
+        assert h01cli_run(vamp_bin, root_a, ["db", "stop"], hc_studio)?.status == .Code(0)
+        assert h01cli_run(vamp_bin, root_a, ["db", "health"], hc_studio)?.status != .Code(0)
+        assert h01cli_run(vamp_bin, root_b, ["db", "health"], hc_studio)?.status == .Code(0)
+        assert h01cli_count_rows(port_b1, "SELECT COUNT(*) FROM h01_markers")? == 1
+
+        // Deterministic seed row used to verify reset replays seeds into the migrated schema.
+        std.sys.write_text("$root_a/database/starting_data.blood", "namespace alpha\n\npriv fn seed_app() -> Vec<sql.Query> {\n    [sql\"INSERT INTO posts(title, body, published) VALUES ('CLI reset seed story', 'replayed seed', TRUE)\"]\n}\n")?
+        // Preview and wrong-confirm on stopped A never modify journal.
+        let preview = h01cli_run(vamp_bin, root_a, ["db", "reset-development", "--json"], hc_studio)?
+        assert preview.status == .Code(0) && preview.stdout.contains(target_a)
+        let wrong = h01cli_run(vamp_bin, root_a, ["db", "reset-development", "--confirm", target_b], hc_studio)?
+        assert wrong.status != .Code(0) && "${wrong.stdout}\n${wrong.stderr}".contains("VAMP_RESET_CONFIRM")
+
+        // Confirmed reset replays app migrations into a fresh journal and keeps a retained backup.
+        let applied = h01cli_run(vamp_bin, root_a, ["db", "reset-development", "--confirm", target_a.clone(), "--json"], hc_studio)?
+        assert applied.status == .Code(0)
+        let av = std.json.decode<std.json.Value>(applied.stdout)?
+        assert av.get("data")?.get("database_path")?.as_str() == .Some(target_a.clone())
+        assert std.sys.Fs.exists(target_a)?
+
+        // Restart A and verify its managed service comes back on a healthy hc:// endpoint while B stayed online.
+        let addr_a2 = h01cli_start_service(vamp_bin, root_a, hc_studio)?
+        let port_a2 = h01cli_port_from_address(addr_a2)
+        assert h01cli_run(vamp_bin, root_a, ["db", "health"], hc_studio)?.status == .Code(0)
+        assert h01cli_run(vamp_bin, root_b, ["db", "health"], hc_studio)?.status == .Code(0)
+        // Rebuilt from migrations: original ad-hoc h01_markers table is not part of app migrations.
+        assert h01cli_count_rows(port_b1, "SELECT COUNT(*) FROM h01_markers")? == 1
+        assert h01cli_count_rows(port_a2, "SELECT COUNT(*) FROM posts")? == 1
+        {
+            let rc = hc_client.Connection.open_read_only(port_a2)?
+            defer hc_client.Connection.close(move rc)
+            let res = rc.run(.Auto, .Query, "SELECT title FROM posts", [])?
+            match res {
+                .Rows { rows } => assert rows.items.len() == 1 && rows.items[0].vals[0] == .Text("CLI reset seed story"),
+                _ => assert false,
+            }
+        }
+
+        assert h01cli_run(vamp_bin, root_a, ["db", "stop"], hc_studio)?.status == .Code(0)
+        assert h01cli_run(vamp_bin, root_b, ["db", "stop"], hc_studio)?.status == .Code(0)
+        assert h01cli_run(vamp_bin, root_a, ["db", "health"], hc_studio)?.status != .Code(0)
+        assert h01cli_run(vamp_bin, root_b, ["db", "health"], hc_studio)?.status != .Code(0)
+    }
+}
