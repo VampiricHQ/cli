@@ -302,6 +302,8 @@ while the destination is absent.
 
 ## Preview a deployment
 
+To review Cloud's five managed services, scoped links and the proposed DigitalOcean, Stripe and platform cost allocation offline before connecting a project, run [`vamp cloud review`](docs/cloud-operations.md#review-services-and-quote-offline) with `--project SLUG --service PLAN` (for example `--service storage` on its own or `--service starter --service backend --service storage`). It refuses client writes to Embedded DB and private bearer links on static bundles, separates release rollback from data recovery, and needs no Cloud or provider credentials.
+
 For plain Blood services and Blood Web exports, [select a workspace package
 and verify the result locally](docs/cloud-operations.md) with `vamp cloud verify`.
 You can also follow a specific local Cloud editor check with `--release ID`.
@@ -709,7 +711,7 @@ blood build --frozen --release hc_studio.main -o "$work/framework/tmp/bin/hc_stu
 cd "$work/framework"
 blood run --frozen --slot pack-build vamp_pack.main -- --out tmp/releases
 mkdir -p tmp/extracted
-tar -xf tmp/releases/vamp-0.0.26-linux-x64.tar -C tmp/extracted
+tar -xf tmp/releases/vamp-0.0.27-linux-x64.tar -C tmp/extracted
 VAMP_TEST_STUDIO_BUNDLE="$PWD/tmp/extracted" blood test --frozen --engine native \
   -k "an extracted bundle installs Vamp" test/studio_smoke_tests.blood
 tmp/extracted/bin/vamp install

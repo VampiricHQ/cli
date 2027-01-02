@@ -1,0 +1,403 @@
+namespace vamp
+
+// Offline project review for Cloud's five managed services (decision 012):
+// hosting (static or one server tier), database (Embedded DB or Server backend)
+// and Vampiric Storage. Prices and cost formulas come from Cloud's reviewed
+// catalog (tools/hosting_costs/plans.blood and docs/business.md on pinned pilot
+// 20393348). Nothing here contacts Cloud, creates credentials or deploys code.
+
+priv struct CloudServiceRate {
+    plan: str
+    family: str
+    name: str
+    price: u64
+    direct: u64
+}
+
+@derive(std.Json, Eq)
+priv struct CloudServiceItem {
+    plan: str
+    family: str
+    name: str
+    price_cents: u64
+    digital_ocean_cents: u64
+    direct_cents: u64
+    pool_share_cents: u64
+    standalone_stripe_cents: u64
+    standalone_platform_cents: i64
+}
+
+@derive(std.Json, Eq)
+priv struct CloudServiceLink {
+    kind: str
+    source: str
+    target: str
+    mode: str
+    write: bool
+    environment: str
+    detail: str
+    revocation: str
+}
+
+@derive(std.Json, Eq)
+priv struct CloudServiceQuote {
+    currency: str
+    primary_region: str
+    price_cents: u64
+    digital_ocean_cents: u64
+    stripe_cents: u64
+    platform_cents: i64
+    pool_total_cents: u64
+    pool_units: u64
+    pool_share_cents: u64
+    pool_rounding_cents: i64
+    formula: str
+}
+
+@derive(std.Json, Eq)
+priv struct CloudServiceRecovery {
+    release_rollback: str
+    data_recovery: str
+    rollback_changes_data: bool
+    rollback_reactivates_links: bool
+}
+
+@derive(std.Json, Eq)
+priv struct CloudServiceReview {
+    project: str
+    environment: str
+    database_policy: str
+    services: Vec<CloudServiceItem>
+    links: Vec<CloudServiceLink>
+    quote: CloudServiceQuote
+    recovery: CloudServiceRecovery
+    dry_run: bool
+    offline: bool
+    cloud_contacted: bool
+    remote_verified: bool
+    deployed: bool
+    billing_enabled: bool
+    provider_account_required: bool
+    server_management_in_cloud: bool
+}
+
+priv const CLOUD_POOL_BASE_CENTS: u64 = 1700
+priv const CLOUD_STORAGE_REVOCATION: str = "Revoking this link immediately stops new requests and releases reserved capacity. Stored files and accepted upload receipts stay in the owner's library; restoring a trashed file or rolling back a release never reactivates the link."
+
+priv fn cloud_service_rate(plan: str) -> Option<CloudServiceRate> {
+    match plan {
+        "static" => .Some(CloudServiceRate { plan: plan.clone(), family: "hosting", name: "Static site hosting", price: 700, direct: 0 }),
+        "starter" => .Some(CloudServiceRate { plan: plan.clone(), family: "hosting", name: "Server hosting · Starter · 1 GiB / 1 vCPU", price: 1500, direct: 600 }),
+        "production" => .Some(CloudServiceRate { plan: plan.clone(), family: "hosting", name: "Server hosting · Production · 2 GiB / 1 vCPU", price: 2500, direct: 1200 }),
+        "performance" => .Some(CloudServiceRate { plan: plan.clone(), family: "hosting", name: "Server hosting · Performance · 2 GiB / 2 vCPU", price: 3900, direct: 1800 }),
+        "embedded" => .Some(CloudServiceRate { plan: plan.clone(), family: "database", name: "Embedded DB · 5 GiB volume", price: 1200, direct: 50 }),
+        "backend" => .Some(CloudServiceRate { plan: plan.clone(), family: "database", name: "Server backend · 2 GiB VM + 20 GiB volume", price: 3500, direct: 1400 }),
+        "storage" => .Some(CloudServiceRate { plan: plan.clone(), family: "storage", name: "Vampiric Storage · 25 GiB assets / 100 GiB outbound", price: 700, direct: 0 }),
+        _ => .None,
+    }
+}
+
+priv fn cloud_server_hosting(plan: str) -> bool {
+    plan == "starter" || plan == "production" || plan == "performance"
+}
+
+// Domestic Canadian card, Billing and Tax Basic in USD at illustrative CA$1.36
+// per US$1. Fixed CA$0.30 is about US$0.22; each fee rounds half up to a cent.
+// Mirrors Cloud's plans.blood stripe_estimate exactly.
+priv fn cloud_stripe_cents(price_cents: u64) -> u64 {
+    let fixed = (30u64 * 100 + 68u64) / 136u64
+    let card = fixed + (price_cents * 29 + 500) / 1000
+    let billing = (price_cents * 7 + 500) / 1000
+    let tax = (price_cents * 5 + 500) / 1000
+    card + billing + tax
+}
+
+priv fn cloud_usd_digits(cents: u64) -> str {
+    "${cents / 100}.${cents / 10 % 10}${cents % 10}"
+}
+
+priv fn cloud_money(cents: u64) -> str {
+    let text = "$"
+    text.push(cloud_usd_digits(cents))
+    text
+}
+
+priv fn cloud_signed_money(cents: i64) -> str {
+    if cents < 0 {
+        let text = "-$"
+        text.push(cloud_usd_digits((-cents).to_u64()))
+        return text
+    }
+    cloud_money(cents.to_u64())
+}
+
+priv fn cloud_service_item(plan: str, pool_share_cents: u64) -> Option<CloudServiceItem> {
+    let rate = cloud_service_rate(plan) ?? return .None
+    let do_cents = rate.direct + pool_share_cents
+    let standalone_stripe = cloud_stripe_cents(rate.price)
+    .Some(CloudServiceItem {
+        plan: rate.plan.clone(), family: rate.family.clone(), name: rate.name.clone(),
+        price_cents: rate.price, digital_ocean_cents: do_cents, direct_cents: rate.direct,
+        pool_share_cents, standalone_stripe_cents: standalone_stripe,
+        standalone_platform_cents: rate.price.to_i64() - do_cents.to_i64() - standalone_stripe.to_i64(),
+    })
+}
+
+priv fn cloud_review_usage(name: str, code: str, message: str) -> Action {
+    .Print(usage_error(name, code: code.clone(), message: message.clone(), next: "vamp help $name"))
+}
+
+priv fn valid_link_kind(value: str) -> bool {
+    value == "storage-pin" || value == "storage-read" || value == "storage-write" ||
+        value == "db-read" || value == "db-write"
+}
+
+priv fn parse_cloud_review(name: str, args: Vec<str>) -> Action {
+    let project = ""
+    let environment = "preview"
+    let pool_units = 10u64
+    let pool_extra_cents = 0u64
+    let env_seen = false
+    let units_seen = false
+    let extra_seen = false
+    let plans: Vec<str> = []
+    let links: Vec<str> = []
+
+    if args.len() % 2 != 0 {
+        return cloud_review_usage(name, "VAMP_CLOUD_OPTIONS",
+            "Use option pairs: --project SLUG, --service PLAN, --link KIND, --environment ENV, --pool-units N or --pool-extra-cents CENTS.")
+    }
+    let i = 0u64
+    while i < args.len() {
+        let key = args[i]
+        let value = args[i + 1]
+        i += 2
+        if key == "--project" && project.is_empty() && deploy_slug(value) {
+            project = value.clone()
+        } else if key == "--environment" && !env_seen &&
+            (value == "preview" || value == "staging" || value == "production") {
+            environment = value.clone()
+            env_seen = true
+        } else if key == "--pool-units" && !units_seen {
+            let n = std.num.parse_u64(value) ?? return cloud_review_usage(name, "VAMP_CLOUD_OPTIONS",
+                "Use --pool-units N between 1 and 100000 to model shared-pool occupancy.")
+            if n == 0 || n > 100_000 || value != "$n" {
+                return cloud_review_usage(name, "VAMP_CLOUD_OPTIONS",
+                    "Use --pool-units N between 1 and 100000 as a plain decimal integer.")
+            }
+            pool_units = n
+            units_seen = true
+        } else if key == "--pool-extra-cents" && !extra_seen {
+            let n = std.num.parse_u64(value) ?? return cloud_review_usage(name, "VAMP_CLOUD_OPTIONS",
+                "Use --pool-extra-cents CENTS between 0 and 100000000 for extra shared monthly DigitalOcean cost.")
+            if n > 100_000_000 || value != "$n" {
+                return cloud_review_usage(name, "VAMP_CLOUD_OPTIONS",
+                    "Use --pool-extra-cents CENTS between 0 and 100000000 as a plain decimal integer.")
+            }
+            pool_extra_cents = n
+            extra_seen = true
+        } else if key == "--service" && plans.len() < 3 && !plans.contains(value) {
+            if cloud_service_rate(value) is .None {
+                return cloud_review_usage(name, "VAMP_CLOUD_SERVICE_CHOICE",
+                    "Choose services from static, starter, production, performance, embedded, backend and storage.")
+            }
+            plans.push(value.clone())
+        } else if key == "--link" && links.len() < 5 && !links.contains(value) {
+            if !valid_link_kind(value) {
+                return cloud_review_usage(name, "VAMP_CLOUD_OPTIONS",
+                    "Choose links from storage-pin, storage-read, storage-write, db-read and db-write, each at most once.")
+            }
+            links.push(value.clone())
+        } else {
+            return cloud_review_usage(name, "VAMP_CLOUD_OPTIONS",
+                "Check cloud review options. Never pass login codes, provider tokens or infrastructure credentials as arguments.")
+        }
+    }
+
+    if project.is_empty() || plans.is_empty() {
+        return cloud_review_usage(name, "VAMP_CLOUD_OPTIONS", "Pass --project SLUG and at least one --service PLAN.")
+    }
+
+    let hosting: Option<str> = .None
+    let database: Option<str> = .None
+    let storage = false
+    for plan in plans {
+        if cloud_server_hosting(plan) || plan == "static" {
+            if hosting is .Some(_) {
+                return cloud_review_usage(name, "VAMP_CLOUD_SERVICE_CHOICE",
+                    "Choose at most one hosting service per review: static or one server tier (starter, production, performance).")
+            }
+            hosting = .Some(plan.clone())
+        } else if plan == "embedded" || plan == "backend" {
+            if database is .Some(_) {
+                return cloud_review_usage(name, "VAMP_CLOUD_SERVICE_CHOICE",
+                    "Choose at most one database service per environment: embedded or backend. Review an additional database project separately.")
+            }
+            database = .Some(plan.clone())
+        } else if plan == "storage" {
+            storage = true
+        }
+    }
+
+    let pool_total_cents = CLOUD_POOL_BASE_CENTS + pool_extra_cents
+    // Match Cloud's plans.blood: round the common pool share to cents once, half up.
+    let pool_share_cents = (pool_total_cents * 10_000 + pool_units * 5_000) / (pool_units * 10_000)
+    let pool_rounding_cents = pool_total_cents.to_i64() - (pool_share_cents * pool_units).to_i64()
+
+    let items: Vec<CloudServiceItem> = []
+    if hosting is .Some(h) {
+        let item = cloud_service_item(h, pool_share_cents) ?? return cloud_review_usage(name, "VAMP_CLOUD_SERVICE_CHOICE", "Unknown hosting plan.")
+        items.push(item)
+    }
+    if database is .Some(d) {
+        let item = cloud_service_item(d, pool_share_cents) ?? return cloud_review_usage(name, "VAMP_CLOUD_SERVICE_CHOICE", "Unknown database plan.")
+        items.push(item)
+    }
+    if storage {
+        let item = cloud_service_item("storage", pool_share_cents) ?? return cloud_review_usage(name, "VAMP_CLOUD_SERVICE_CHOICE", "Unknown storage plan.")
+        items.push(item)
+    }
+
+    // Build links in canonical order so equivalent selections are byte-identical.
+    let selected_links: Vec<CloudServiceLink> = []
+    let ordered_kinds: Vec<str> = ["storage-pin", "storage-read", "storage-write", "db-read", "db-write"]
+    for kind in ordered_kinds {
+        if !links.contains(kind) { continue }
+        if kind.starts_with("storage-") {
+            let .Some(h) = hosting else {
+                return cloud_review_usage(name, "VAMP_CLOUD_SERVICE_CHOICE",
+                    "A Storage link needs both --service storage and a hosting service selected.")
+            }
+            if !storage {
+                return cloud_review_usage(name, "VAMP_CLOUD_SERVICE_CHOICE",
+                    "A Storage link needs --service storage selected alongside the target hosting service.")
+            }
+            if kind == "storage-pin" {
+                selected_links.push(CloudServiceLink {
+                    kind: kind.clone(), source: "storage", target: h.clone(), mode: "pinned-version", write: false, environment: environment.clone(),
+                    detail: "Approved Storage asset versions are pinned into the build inventory; no runtime bearer travels in the static bundle.",
+                    revocation: CLOUD_STORAGE_REVOCATION,
+                })
+            } else {
+                if h == "static" {
+                    return cloud_review_usage(name, "VAMP_CLOUD_STORAGE_LINK",
+                        "Static browser bundles cannot hold a private Storage key. Use --link storage-pin for approved build-time versions, or choose server hosting for runtime links.")
+                }
+                if kind == "storage-read" {
+                    selected_links.push(CloudServiceLink {
+                        kind: kind.clone(), source: "storage", target: h.clone(), mode: "private-read", write: false, environment: environment.clone(),
+                        detail: "Server-only bearer scoped to one pinned file version and this environment (up to 1 hour or 64 successful reads). Keep it out of URLs, browser code and logs.",
+                        revocation: CLOUD_STORAGE_REVOCATION,
+                    })
+                } else {
+                    selected_links.push(CloudServiceLink {
+                        kind: kind.clone(), source: "storage", target: h.clone(), mode: "scoped-upload", write: true, environment: environment.clone(),
+                        detail: "Server-only upload bearer scoped to this environment, reserving 4 file slots and 192 KiB for one hour inside library limits. Keep it on the server.",
+                        revocation: CLOUD_STORAGE_REVOCATION,
+                    })
+                }
+            }
+        } else {
+            let .Some(db) = database else {
+                return cloud_review_usage(name, "VAMP_CLOUD_SERVICE_CHOICE",
+                    "A database link needs a database service (--service embedded or --service backend) and a hosting service selected.")
+            }
+            let .Some(h) = hosting else {
+                return cloud_review_usage(name, "VAMP_CLOUD_SERVICE_CHOICE",
+                    "A database link needs a hosting service selected to consume the database service.")
+            }
+            if kind == "db-read" {
+                if db == "embedded" {
+                    selected_links.push(CloudServiceLink {
+                        kind: kind.clone(), source: "embedded", target: h.clone(), mode: "published-read", write: false, environment: environment.clone(),
+                        detail: "Reads only explicitly published, immutable Embedded DB revisions. Studio drafts, hidden fields and session data are never exposed.",
+                        revocation: "Revoking the link or reader grant stops subsequent reads immediately; published revisions and Studio data are unchanged.",
+                    })
+                } else {
+                    selected_links.push(CloudServiceLink {
+                        kind: kind.clone(), source: "backend", target: h.clone(), mode: "policy-read", write: false, environment: environment.clone(),
+                        detail: "Reads through authorized Server backend client sessions under current row and field policy.",
+                        revocation: "Revoking the client grant or link stops subsequent reads immediately; committed rows and checkpoints are unchanged.",
+                    })
+                }
+            } else {
+                // kind == "db-write"
+                if db == "embedded" {
+                    return cloud_review_usage(name, "VAMP_CLOUD_EMBEDDED_WRITE",
+                        "Embedded DB accepts writes only from Studio; client writes are refused. Select Server backend (--service backend) for application writes.")
+                }
+                selected_links.push(CloudServiceLink {
+                    kind: kind.clone(), source: "backend", target: h.clone(), mode: "policy-write", write: true, environment: environment.clone(),
+                    detail: "Authorized app users write through Server backend APIs under explicit row, field and file policy (supported for static and server frontends). Cloud owns the writer and host.",
+                    revocation: "Revoking the client grant or link stops future writes immediately; committed rows and database checkpoints remain intact and unaffected by app release rollback.",
+                })
+            }
+        }
+    }
+
+    let price_total = 0u64
+    let do_total = 0u64
+    for item in items {
+        price_total += item.price_cents
+        do_total += item.digital_ocean_cents
+    }
+    // One combined monthly invoice charges Stripe fixed fees once on the total.
+    let stripe_total = cloud_stripe_cents(price_total)
+    let platform_total = price_total.to_i64() - do_total.to_i64() - stripe_total.to_i64()
+
+    let database_policy = if database == .Some("embedded") {
+        "Embedded DB: writes only from authorized Studio sessions. Client writes are refused and app clients receive no write grant; apps read only published revisions."
+    } else if database == .Some("backend") {
+        "Server backend: Cloud operates the isolated writer and host. App clients read and write only through authorized sessions under explicit policy."
+    } else {
+        "No database service selected."
+    }
+
+    let quote = CloudServiceQuote {
+        currency: "USD", primary_region: "TOR1", price_cents: price_total, digital_ocean_cents: do_total,
+        stripe_cents: stripe_total, platform_cents: platform_total,
+        pool_total_cents, pool_units, pool_share_cents, pool_rounding_cents,
+        formula: "You pay = DigitalOcean + estimated Stripe fees + Vampiric Platform & Operations",
+    }
+    let recovery = CloudServiceRecovery {
+        release_rollback: "Switches the app back to a retained healthy release build and routing target. Database rows, schema and stored Storage assets stay unchanged, and revoked links or grants are never reactivated.",
+        data_recovery: "Restores database checkpoints or exact Storage object versions through Cloud's separate recovery workflow with its own ownership, receipt and approval checks. App release rollback never performs data recovery.",
+        rollback_changes_data: false,
+        rollback_reactivates_links: false,
+    }
+    let review = CloudServiceReview {
+        project: project.clone(), environment: environment.clone(), database_policy,
+        services: items, links: selected_links, quote, recovery,
+        dry_run: true, offline: true, cloud_contacted: false, remote_verified: false, deployed: false,
+        billing_enabled: false, provider_account_required: false, server_management_in_cloud: true,
+    }
+
+    let summary = "Cloud service review  ${review.project} / ${review.environment}  (offline · Cloud not contacted)\nServices"
+    for item in review.services {
+        summary.push("\n  ${item.name} [${item.family}]  You pay ${cloud_money(item.price_cents)} · DigitalOcean ${cloud_money(item.digital_ocean_cents)} (${cloud_money(item.direct_cents)} direct + ${cloud_money(item.pool_share_cents)} pool)")
+        summary.push(" · standalone Stripe ${cloud_money(item.standalone_stripe_cents)} · standalone Vampiric Platform & Operations ${cloud_signed_money(item.standalone_platform_cents)}")
+    }
+    if !review.links.is_empty() {
+        summary.push("\nLinks (in ${review.environment})")
+        for link in review.links {
+            let write_label = if link.write { "writes allowed within grant scope" } else { "read-only" }
+            summary.push("\n  ${link.kind}  ${link.source} → ${link.target}  [${link.mode}, $write_label]  ${link.detail}")
+            summary.push("\n    Revocation: ${link.revocation}")
+        }
+    }
+    summary.push("\nDatabase policy  ${review.database_policy}")
+    summary.push("\nReviewed quote (one combined monthly invoice · USD · proposed primary region TOR1 · billing disabled)")
+    summary.push("\n  You pay (total)                                 ${cloud_money(review.quote.price_cents)}")
+    summary.push("\n  DigitalOcean cost allocation                    ${cloud_money(review.quote.digital_ocean_cents)}  (common pool ${cloud_money(review.quote.pool_total_cents)} across ${review.quote.pool_units} paid services = ${cloud_money(review.quote.pool_share_cents)} each; rounding difference ${cloud_signed_money(review.quote.pool_rounding_cents)})")
+    summary.push("\n  Cloud markup · Vampiric Platform & Operations   ${cloud_signed_money(review.quote.platform_cents)}")
+    summary.push("\n  Estimated Stripe fees (one combined invoice)    ${cloud_money(review.quote.stripe_cents)}")
+    summary.push("\n${review.quote.formula}. Per-service rows show standalone Stripe/Platform comparisons; the invoice charges Stripe once on the combined amount.")
+    summary.push("\nVampiric Platform & Operations funds people and systems (support, security, recovery, development and overhead) before net profit. Internal builds and database backups are not double-billed as Storage.")
+    summary.push("\nRelease rollback vs data recovery")
+    summary.push("\n  Release rollback  ${review.recovery.release_rollback}")
+    summary.push("\n  Data recovery     ${review.recovery.data_recovery}")
+    summary.push("\nCloud manages all servers, providers and infrastructure. No provider account, DigitalOcean token or server login is requested. Nothing was deployed, billed or verified remotely.")
+    let reply = success(name, Data { summary, cloud_services: .Some(review) })
+    reply.body.next = ["vamp help cloud review"]
+    .Print(reply)
+}

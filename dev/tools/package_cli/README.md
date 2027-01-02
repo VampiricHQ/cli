@@ -14,7 +14,7 @@ blood check
 blood lint
 blood test
 blood run
-blood run -- --verify tmp/vamp-0.0.26-linux-x64.tar
+blood run -- --verify tmp/vamp-0.0.27-linux-x64.tar
 ```
 
 To choose another output directory, use `blood run -- --out DIRECTORY`.
@@ -117,7 +117,7 @@ updater performs both checks before installation.
 
 ```sh
 mkdir extracted
-tar -xf tmp/vamp-0.0.26-linux-x64.tar -C extracted
+tar -xf tmp/vamp-0.0.27-linux-x64.tar -C extracted
 extracted/bin/vamp install
 vamp version
 vamp docs db studio

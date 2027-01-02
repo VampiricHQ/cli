@@ -89,6 +89,8 @@ This inventory follows the [registry](../commands.blood) into [dispatch](../main
 | `cloud start`, `cloud restart`, `restart`, `cloud stop`, `cloud resume` | Bind process controls to the reviewed generation and release. Report the serving release separately from a pending or failed candidate. |
 | `cloud domains add`, `cloud domains verify`, `cloud domains status` | Track the production project's proof of ownership and certificate checks. DNS changes and public routing are separate operator actions. |
 | `cloud source status`, `cloud source review`, `cloud source apply` | Inspect and approve the exact Git source snapshot registered for the linked managed preview. Apply records owner approval for the future build worker. |
+| `cloud review` | Review selected hosting, database and Storage services, scoped links and the proposed quote offline. Refuses client writes to Embedded DB and private bearer links on static bundles; explains revocation, release rollback and data recovery separately. Never contacts Cloud or asks for a provider account. See [service review](cloud-operations.md#review-services-and-quote-offline) and [tests](../cloud_services_tests.blood). |
+| `db reset-development` | Preview and reset a development Hemocortex database from migrations and seeds with `--confirm ABSOLUTE_PATH`. Rebuilds through the local Studio server and keeps the previous database. [Tests](../db_service_reset_tests.blood). |
 
 ## Generators
 
@@ -108,6 +110,6 @@ The CLI owns every generator below, including aliases. Preview files, compare th
 
 Use explicit inputs such as `new NAME --yes`, a named profile or a reviewed dry run. With `--json`, read a single versioned response from stdout. Check the exit status before following any suggested commands. Success exits 0, operational failure 1, invalid input 2 and a conflict 3. Long-running commands return the final response on exit. Omit `--json` with MCP. Credentials, job arguments and session links do not belong in captured diagnostics.
 
-The development CLI targets Blood 0.0.30 and Web and Server 0.0.26. Jobs also accept the matching 0.0.20 pair. The [three verified catalog installs](release-verification.md#install-the-catalog-examples) retain their exact 0.0.19 libraries for local tutorial commands and require an explicit `BLOOD_TOOLCHAIN=0.0.24` selection. Run `vamp docs compatibility` for the current binary.
+The development CLI targets Blood 0.0.30 and Web and Server 0.0.27. Jobs also accept the matching 0.0.20 pair. The [three verified catalog installs](release-verification.md#install-the-catalog-examples) retain their exact 0.0.19 libraries for local tutorial commands and require an explicit `BLOOD_TOOLCHAIN=0.0.24` selection. Run `vamp docs compatibility` for the current binary.
 
 For other Blood packages, inspect the project or workspace pin independently of Web. Test a conflicting shell version, mismatched libraries and a missing compiler before changing files. Record the actual test host and unverified targets in the roadmap.

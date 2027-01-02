@@ -1,0 +1,121 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct CsrItem { plan: str, family: str, price_cents: u64, digital_ocean_cents: u64 }
+
+@derive(std.Json)
+priv struct CsrLink { kind: str, mode: str, write: bool, revocation: str }
+
+@derive(std.Json)
+priv struct CsrQuote { price_cents: u64, digital_ocean_cents: u64, stripe_cents: u64, platform_cents: i64 }
+
+@derive(std.Json)
+priv struct CsrReview {
+    project: str
+    environment: str
+    database_policy: str
+    services: Vec<CsrItem>
+    links: Vec<CsrLink>
+    quote: CsrQuote
+    cloud_contacted: bool
+    deployed: bool
+    billing_enabled: bool
+    provider_account_required: bool
+    server_management_in_cloud: bool
+}
+
+@derive(std.Json)
+priv struct CsrCommand { path: str }
+
+@derive(std.Json)
+priv struct CsrError { code: str }
+
+@derive(std.Json)
+priv struct CsrData {
+    cloud_services: Option<CsrReview> = .None
+    commands: Vec<CsrCommand> = []
+}
+
+@derive(std.Json)
+priv struct CsrEnvelope {
+    v: u64
+    ok: bool
+    command: str
+    data: CsrData
+    errors: Vec<CsrError> = []
+}
+
+priv fn csr_run(cli: str, dir: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(cli)
+    command.cwd = dir.clone()
+    command.args = args.clone()
+    // Empty credential environment and unreachable PATH: the review must be
+    // entirely offline and self-contained in the staged CLI executable.
+    command.env = .Some(["HOME=$dir", "TMPDIR=$dir", "PATH=/nonexistent", "NO_COLOR=1"])
+    command.timeout_ns = 20_000_000_000
+    std.sys.Process.run_status(command)?
+}
+
+test "staged CLI reviews Cloud services, links and quotes offline without credentials or provider prompts" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let work = temp.join("non-project")?
+        std.sys.Fs.make_dir_all(work.clone())?
+
+        // 1. Full combined review: Server Starter + Server backend + Storage with two links.
+        let full = csr_run(cli, work, ["cloud", "review", "--project", "shop", "--service", "starter",
+            "--service", "backend", "--service", "storage", "--link", "storage-write", "--link", "db-write", "--json"])?
+        assert full.status == .Code(0) && full.stderr.is_empty() && full.stdout.lines().len() == 1
+        let full_doc = std.json.decode<CsrEnvelope>(full.stdout)?
+        assert full_doc.v == 1 && full_doc.ok && full_doc.command == "cloud review"
+        let full_review = full_doc.data.cloud_services ?? fail std.NotFound {}
+        assert full_review.project == "shop" && full_review.services.len() == 3
+        assert full_review.quote.price_cents == 5700 && full_review.quote.digital_ocean_cents == 2510
+        assert full_review.quote.stripe_cents == 256 && full_review.quote.platform_cents == 2934
+        assert full_review.links.len() == 2 && full_review.links[0].kind == "storage-write" && full_review.links[1].kind == "db-write"
+        assert full_review.links[0].revocation.contains("owner's library")
+        assert !full_review.cloud_contacted && !full_review.deployed && !full_review.billing_enabled
+        assert !full_review.provider_account_required && full_review.server_management_in_cloud
+        assert !full.stdout.contains("DO_TOKEN") && !full.stdout.contains("Bearer ")
+
+        // 2. Storage alone, human output.
+        let alone = csr_run(cli, work, ["cloud", "review", "--project", "assets", "--service", "storage"])?
+        assert alone.status == .Code(0) && alone.stderr.is_empty()
+        assert alone.stdout.contains("Vampiric Storage") && alone.stdout.contains("DigitalOcean cost allocation")
+        assert alone.stdout.contains("Cloud markup") && alone.stdout.contains("Vampiric Platform & Operations")
+        assert alone.stdout.contains("Release rollback") && alone.stdout.contains("Data recovery")
+
+        // 3. Refuse client writes to Embedded DB with exit status 2 and one JSON document.
+        let refused = csr_run(cli, work, ["cloud", "review", "--project", "catalog", "--service", "static",
+            "--service", "embedded", "--link", "db-write", "--json"])?
+        assert refused.status == .Code(2) && refused.stderr.is_empty() && refused.stdout.lines().len() == 1
+        let refused_doc = std.json.decode<CsrEnvelope>(refused.stdout)?
+        assert !refused_doc.ok && refused_doc.errors.len() == 1
+        assert refused_doc.errors[0].code == "VAMP_CLOUD_EMBEDDED_WRITE"
+        assert refused_doc.data.cloud_services is .None
+
+        // 4. Refuse provider credential flags without echoing values.
+        let token = csr_run(cli, work, ["cloud", "review", "--project", "shop", "--service", "static",
+            "--do-token", "do-secret-value-that-must-not-leak", "--json"])?
+        assert token.status == .Code(2) && token.stderr.is_empty()
+        assert !token.stdout.contains("do-secret-value-that-must-not-leak")
+        let token_doc = std.json.decode<CsrEnvelope>(token.stdout)?
+        assert !token_doc.ok && token_doc.errors[0].code == "VAMP_CLOUD_OPTIONS"
+
+        // 5. Help and Cloud group discovery expose `cloud review`.
+        let help = csr_run(cli, work, ["cloud", "review", "--help", "--json"])?
+        assert help.status == .Code(0) && help.stderr.is_empty()
+        let help_doc = std.json.decode<CsrEnvelope>(help.stdout)?
+        assert help_doc.ok && help_doc.command == "help" && help_doc.data.commands.len() == 1
+        assert help_doc.data.commands[0].path == "cloud review"
+
+        let group = csr_run(cli, work, ["cloud", "--json"])?
+        assert group.status == .Code(0) && group.stderr.is_empty()
+        let group_doc = std.json.decode<CsrEnvelope>(group.stdout)?
+        let found = group_doc.data.commands.any({ c => c.path == "cloud review" })
+        assert found
+    }
+}

@@ -33,6 +33,15 @@ priv fn cloud_commands() -> Vec<Command> {
     for item in commands { examples.push(item.info.examples[0].clone()) }
     for command in move domain_commands() { commands.push(command) }
     for command in move source_commands() { commands.push(command) }
+    commands.push(.{ handler: .Cloud, info: .{ path: "cloud review",
+        usage: "vamp cloud review --project SLUG --service PLAN [--service PLAN] [--link KIND] [--environment ENV] [--pool-units N] [--pool-extra-cents CENTS]",
+        description: "Review selected Cloud hosting, database and Storage services, links and DigitalOcean, Stripe and platform cost allocation offline. No credentials or deployment.",
+        arguments: ["--project SLUG --service PLAN [--service PLAN] [--service PLAN]",
+            "[--link storage-pin|storage-read|storage-write|db-read|db-write] [--environment preview|staging|production]",
+            "[--pool-units N] [--pool-extra-cents CENTS]"],
+        examples: ["vamp cloud review --project garden --service storage --json",
+            "vamp cloud review --project garden --service static --service embedded --link db-read --json",
+            "vamp cloud review --project shop --service starter --service backend --service storage --link storage-write --link db-write --json"] } })
     commands.push(.{ handler: .Cloud, info: .{ path: "cloud backend", usage: "vamp cloud backend [COMMAND]",
         description: "Run one backend with a trusted local runtime or manage projects and app registrations in a local Cloud editor.",
         arguments: ["[COMMAND]"], examples } })
@@ -110,6 +119,7 @@ priv fn cloud_options_error(name: str) -> Action {
 }
 
 priv fn parse_cloud(name: str, args: Vec<str>) -> Action {
+    if name == "cloud review" { return parse_cloud_review(name, args) }
     if name.starts_with("cloud source ") { return parse_cloud_source(name, args) }
     if name.starts_with("cloud domains ") { return parse_domain(name, args) }
     if target_command(name) { return parse_cloud_target(name, args) }
