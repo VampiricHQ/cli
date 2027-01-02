@@ -1,0 +1,99 @@
+namespace vamp_test
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct MailRehearseReport {
+    messages: u64
+    server_messages: u64
+    worker_messages: u64
+    browser_signup: bool
+    browser_activation: bool
+    browser_reset: bool
+    relogin_new_password: bool
+    old_session_revoked: bool
+    replay_refused: bool
+    old_password_refused: bool
+    cli_inbox_process: bool
+    logs_clean: bool
+    external_mail_sent: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MailRehearseData {
+    @std.Json(omit_empty) count: Option<u64> = .None
+    @std.Json(omit_empty) mail_rehearsal: Option<MailRehearseReport> = .None
+    @std.Json(omit_empty) inbox: Option<std.json.Value> = .None
+    summary: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MailRehearseEnvelope {
+    v: u8
+    ok: bool
+    command: str
+    data: MailRehearseData
+    errors: Vec<std.json.Value> = []
+    next: Vec<str> = []
+}
+
+priv fn mail_rehearse_output(exe: str, cwd: str, env: Vec<str>, args: [str]) -> std.sys.Output
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(exe)
+    cmd.cwd = cwd.clone()
+    cmd.args = args.to_vec()
+    cmd.env = .Some(env.clone())
+    cmd.timeout_ns = 1_500_000_000_000
+    std.sys.Process.run_status(cmd)?
+}
+
+@timeout(ms: 1_800_000)
+test "vamp mail rehearse runs browser sign-up and reset with app and worker deliveries in one private local inbox" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        if std.sys.Env.var("VAMP_TEST_MAIL_REHEARSE") != .Some("1") {
+            std.r#test.skip("Set VAMP_TEST_MAIL_REHEARSE=1 with Chromium and ChromeDriver on PATH")
+        }
+        let program = std.sys.Env.var("VAMP_CLI") ?? ""
+        let found = std.sys.which(program, .BinaryOnly) ?? fail std.sys.io(.Invalid, "Set VAMP_CLI to the built Vamp CLI")
+        let cli = std.sys.Fs.resolve(found)?
+        let web = std.sys.Fs.resolve(std.sys.Env.var("VAMP_TEST_MAIL_WEB") ?? "web")?
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let empty = "$root/empty"
+        let home = "$root/home"
+        let tmpdir = "$root/tmp"
+        std.sys.Fs.create_dir_mode(empty, 448)?
+        std.sys.Fs.create_dir_mode(home, 448)?
+        std.sys.Fs.create_dir_mode(tmpdir, 448)?
+        let path_env = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+        let env: Vec<str> = ["PATH=$path_env", "HOME=$home", "TMPDIR=$tmpdir", "CI=1"]
+        for key in ["BLOOD_TOOLCHAIN", "BLOOD_PKG_CACHE", "BLOOD_OFFLINE", "BLOOD_JOBS"] {
+            if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+        }
+
+        // Noninteractive option refusal fails before scaffolding and never echoes supplied secrets.
+        let bad = mail_rehearse_output(cli, empty, env, ["mail", "rehearse", "--token", "private-rehearsal-marker", "--json"])?
+        assert bad.status == .Code(2)
+        assert !bad.stdout.contains("private-rehearsal-marker") && !bad.stderr.contains("private-rehearsal-marker")
+
+        let run = mail_rehearse_output(cli, empty, env, ["mail", "rehearse", "--local", web, "--json"])?
+        assert run.status == .Code(0) && run.stderr.is_empty()
+        let reply = std.json.decode<MailRehearseEnvelope>(run.stdout) ?? fail std.sys.io(.Invalid, "Invalid rehearsal JSON")
+        assert reply.v == 1 && reply.ok && reply.command == "mail rehearse" && reply.errors.is_empty()
+        assert reply.data.inbox is .None
+        let report = reply.data.mail_rehearsal ?? fail std.sys.io(.Invalid, "Missing rehearsal report")
+        assert report.messages >= 2 && report.server_messages == 1 && report.worker_messages == 1
+        assert reply.data.count == .Some(report.messages)
+        assert report.browser_signup && report.browser_activation && report.browser_reset
+        assert report.relogin_new_password && report.old_session_revoked && report.replay_refused
+        assert report.old_password_refused && report.cli_inbox_process && report.logs_clean
+        assert !report.external_mail_sent
+        // The rehearsal's own result never exposes links, recovery codes, addresses or letter bodies.
+        assert !run.stdout.contains("/mail-auth/activate/") && !run.stdout.contains("fieldnotes.invalid")
+        assert !run.stdout.contains("recovery code") && !run.stdout.contains("Use this")
+        // Empty working directory stayed untouched: rehearsal left nothing in the caller's project directory.
+        assert std.sys.Fs.list(empty)?.is_empty()
+    }
+}

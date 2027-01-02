@@ -1,0 +1,506 @@
+namespace vamp
+
+@derive(std.Json, Eq, Copy)
+priv struct MailRehearsal {
+    messages: u64
+    server_messages: u64
+    worker_messages: u64
+    browser_signup: bool
+    browser_activation: bool
+    browser_reset: bool
+    relogin_new_password: bool
+    old_session_revoked: bool
+    replay_refused: bool
+    old_password_refused: bool
+    cli_inbox_process: bool
+    logs_clean: bool
+    external_mail_sent: bool
+}
+
+@derive(std.Json)
+priv struct RehearsalCookie { name: str, value: str }
+
+priv fn rehearsal_error(stage: str) -> Diagnostic {
+    Diagnostic {
+        code: "VAMP_MAIL_REHEARSE",
+        message: "Local mail rehearsal did not complete during $stage.",
+        hint: .Some("Run with Chromium and ChromeDriver on PATH and pass --local with this CLI's matching framework/web directory."),
+    }
+}
+
+priv fn rehearsal_hex64(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for i in 0..64 {
+        let b = value.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn rehearsal_max_version(text: str, current: i64) -> i64 {
+    let best = current
+    let parts = text.split("version:")
+    let i = 1u64
+    while i < parts.len() {
+        let digits = parts[i].trim()
+        let n = 0u64
+        while n < digits.len() && digits.byte(n) >= '0' && digits.byte(n) <= '9' { n += 1 }
+        if n > 0 {
+            let value = std.num.parse_i64(digits[0..n]) ?? 0i64
+            if value > best { best = value }
+        }
+        i += 1
+    }
+    best
+}
+
+priv fn rehearsal_before_marker(source: str, marker: str, addition: str) -> Option<str> {
+    if source.count(marker) != 1 || !addition.ends_with("\n") { return .None }
+    let pair = source.split_once(marker) ?? return .None
+    if !pair.before.ends_with("\n") { return .None }
+    .Some("${pair.before}$addition$marker${pair.after}")
+}
+
+priv fn rehearsal_replace_once(source: str, old: str, replacement: str) -> Option<str> {
+    if old.is_empty() || source.count(old) != 1 { return .None }
+    .Some(source.replace(old, replacement))
+}
+
+priv fn rehearsal_log_leaks(logs: str, secrets: [str]) -> bool {
+    for secret in secrets {
+        if secret.len() >= 8 && logs.contains(secret) { return true }
+    }
+    false
+}
+
+priv fn rehearsal_signup_token(letter: vamp_web.MailEnvelope, origin: str) -> Option<str> {
+    for raw in letter.text.split("\n") {
+        let line = raw.trim()
+        let prefix = "$origin/mail-auth/activate/"
+        if line.starts_with(prefix) {
+            let token = line.strip_prefix(prefix) ?? return .None
+            if rehearsal_hex64(token) && line == "$prefix$token" { return .Some(token) }
+        }
+    }
+    .None
+}
+
+priv fn rehearsal_recovery_code(letter: vamp_web.MailEnvelope) -> Option<str> {
+    for raw in letter.text.split("\n") {
+        let line = raw.trim()
+        if rehearsal_hex64(line) { return .Some(line) }
+    }
+    .None
+}
+
+priv fn rehearsal_copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    if (std.sys.Fs.lstat(from)?.kind) != .Dir { fail rehearsal_error("copy") }
+    std.sys.Fs.make_dir_all(to)?
+    for entry in std.sys.Fs.list(from)? {
+        let src = "$from/${entry.name}"
+        let dst = "$to/${entry.name}"
+        if entry.kind == .Dir {
+            rehearsal_copy_tree(src, dst)?
+        } else if entry.kind == .File {
+            let _ = std.sys.Fs.copy_file_with(src, dst, .{ overwrite: .FailIfExists })?
+        } else {
+            fail rehearsal_error("copy")
+        }
+    }
+}
+
+priv fn rehearsal_wb_fill(session: str, selector: str, value: str)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector)?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$id/clear")?
+    let body = "{\"text\":${std.json.encode(value)}}"
+    let _ = vamp_browser.webdriver("POST", "$session/element/$id/value", body)?
+}
+
+priv fn rehearsal_wb_click(session: str, selector: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector)?
+    vamp_browser.navigate(session, "$session/element/$id/click")?
+}
+
+priv fn rehearsal_try_text(session: str, selector: str) -> Option<str> needs { http.Client } {
+    let text: Option<str> = try {
+        let id = vamp_browser.element(session, selector)?
+        let value = vamp_browser.webdriver("GET", "$session/element/$id/text")?
+        let text = value.as_str() ?? ""
+        text
+    }
+    text
+}
+
+priv fn rehearsal_wb_text(session: str, selector: str, expected: str)
+    needs { http.Client, std.sys.Clock } fails { Diagnostic } {
+    let deadline = std.perf.now_ns() + 15_000_000_000
+    loop {
+        if rehearsal_try_text(session, selector) == .Some(expected.clone()) { return }
+        if std.perf.now_ns() >= deadline { fail rehearsal_error("browser-check") }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+priv fn rehearsal_ready_origin(mut child: std.sys.IoChild) -> (str, str) fails { Diagnostic, std.sys.IoError } {
+    let bad = rehearsal_error("server-startup")
+    let start = std.perf.now_ns()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let elapsed = std.perf.now_ns() - start
+        if elapsed >= 30_000_000_000 { fail bad }
+        let count = child.read_stdout_within(mut bytes, 30_000_000_000 - elapsed)?
+        if count == 0 || bytes.len() > 65_536 { fail bad }
+        if bytes.view_of()[bytes.len() - 1] == '\n' {
+            let line = std.bytes.to_str(bytes.view_of()) ?? fail bad
+            let ready = std.json.decode<vamp_web.ServerReady>(line) ?? fail bad
+            if ready.event != "ready" || ready.port == 0 { fail bad }
+            return ("http://127.0.0.1:${ready.port}", line)
+        }
+        if child.try_wait()? is .Some { fail bad }
+    }
+}
+
+priv fn rehearsal_collect_logs(mut child: std.sys.IoChild) -> str {
+    let out = std.bytes.Bytes.new()
+    let errb = std.bytes.Bytes.new()
+    for _ in 0..64 {
+        let a = child.read_stdout_within(mut out, 100_000_000) ?? 0
+        let b = child.read_stderr_within(mut errb, 100_000_000) ?? 0
+        if a == 0 && b == 0 { break }
+        if out.len() > 1_048_576 || errb.len() > 1_048_576 { break }
+    }
+    let text = std.bytes.to_str(out.view_of()) ?? ""
+    let errors = std.bytes.to_str(errb.view_of()) ?? ""
+    "$text\n$errors"
+}
+
+priv fn rehearsal_drain(mut child: std.sys.IoChild) -> bool needs { std.sys.Process } {
+    let status: Option<std.sys.Exit> = try drain(mut child, .Term, 10_000)
+    status == .Some(.Code(0))
+}
+
+
+priv fn execute_mail_rehearse(request: MailRequest) -> Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll,
+            ToolRunner, http.Client } {
+    let stage = "browser-tools"
+    try {
+        let browser_path = std.sys.which("chromium", .BinaryOnly) ?? fail rehearsal_error(stage)
+        let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? fail rehearsal_error(stage)
+        stage = "web-sources"
+        let local = if request.local.is_empty() { distribution_web() ?? fail rehearsal_error(stage) } else { request.local.clone() }
+        let web = std.sys.Fs.resolve(local)?
+        let parent_web = std.path.parent(web) ?? fail rehearsal_error(stage)
+        if (std.sys.Fs.lstat("$web/package.blood") ?? fail rehearsal_error(stage)).kind != .File ||
+           (std.sys.Fs.lstat("$parent_web/server") ?? fail rehearsal_error(stage)).kind != .Dir {
+            fail rehearsal_error(stage)
+        }
+        stage = "scaffold"
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let base = std.sys.Fs.resolve(temp.path())?
+        let db_path = "$base/rehearsal.sqlite3"
+        let scratch_home = "$base/home"
+        let scratch_tmp = "$base/tmp"
+        std.sys.Fs.create_dir_mode(scratch_home, 448)?
+        std.sys.Fs.create_dir_mode(scratch_tmp, 448)?
+        let app_name = "mailfixture"
+        let created = create_app(base, NewRequest { app: app_name.clone(), local: web, dry_run: false, no_seo: true })
+        if !created.body.ok {
+            fail rehearsal_error(stage)
+        }
+        let app_root = "$base/$app_name"
+
+        // Patch only the disposable worker copy; the server runs a separate local HTTP package
+        // that links the same production spool and local account domain code.
+        stage = "fixture-migrations"
+        let migrations_path = "$app_root/database/migrations.blood"
+        let migrations_source = std.sys.Fs.read_text(migrations_path)?
+        let sql_scan = migrations_source.clone()
+        let changes_dir = "$app_root/database/changes"
+        if std.sys.Fs.exists(changes_dir)? {
+            for entry in std.sys.Fs.list(changes_dir)? {
+                if entry.name.ends_with(".blood") && entry.kind == .File {
+                    sql_scan.push("\n")
+                    sql_scan.push(std.sys.Fs.read_text("$changes_dir/${entry.name}")?)
+                }
+            }
+        }
+        let has_jobs = sql_scan.contains("job_schema(") || sql_scan.contains("vamp_jobs")
+        let next_v = rehearsal_max_version(sql_scan, 0) + 1
+        let jobs_v = next_v
+        let accounts_v = if has_jobs { next_v } else { next_v + 1 }
+        let fns_text = ""
+        let entries_text = ""
+        if !has_jobs {
+            fns_text.push("priv fn local_mail_jobs_migration() -> sql.Migration {\n    sql.Migration { version: $jobs_v, name: \"local_mail_jobs\", up: vamp_web.job_schema(false) }\n}\n\n")
+            entries_text.push("        local_mail_jobs_migration(),\n")
+        }
+        fns_text.push("priv fn local_mail_accounts_migration() -> sql.Migration {\n    sql.Migration { version: $accounts_v, name: \"local_mail_accounts\", up: vamp_server.account_schema() }\n}\n\n")
+        entries_text.push("        local_mail_accounts_migration(),\n")
+
+        let worker_source = "namespace $app_name\n\n$LOCAL_MAIL_DOMAIN_BODY\n$LOCAL_MAIL_WORKER_JOB_BODY\n$fns_text"
+        std.sys.write_text("$app_root/local_mail_worker.blood", worker_source)?
+        std.sys.write_text(migrations_path, rehearsal_before_marker(migrations_source, "        // vamp:end migrations", entries_text) ?? fail rehearsal_error(stage))?
+
+        stage = "fixture-jobs"
+        let jobs_path = "$app_root/config/jobs.blood"
+        let j1 = std.sys.Fs.read_text(jobs_path)?
+        let j2 = rehearsal_before_marker(j1, "        // vamp:end jobs", "        vamp_web.JobKind { name: \"LocalRecoveryMail\" },\n") ?? fail rehearsal_error(stage)
+        let j3 = rehearsal_before_marker(j2, "    // vamp:end job_handlers",
+            "    if kind == \"LocalRecoveryMail\" { return perform_local_recovery_mail(tx, id, data)? }\n") ?? fail rehearsal_error(stage)
+        std.sys.write_text(jobs_path, j3)?
+
+        // Standalone local HTTP package sharing the worker DB and spool directory.
+        stage = "fixture-spool"
+        let mail_template_source = std.sys.Fs.read_text("$app_root/config/mail.blood")?
+        let appmail_mid = mail_template_source.split_once("priv service AppMail {") ?? fail rehearsal_error(stage)
+        let appmail_end = appmail_mid.after.split_once("priv layer OfflineMail") ?? fail rehearsal_error(stage)
+        let appmail_block = "priv service AppMail {${appmail_end.before}"
+        let local_mid = mail_template_source.split_once("// vamp:local-mail 1") ?? fail rehearsal_error(stage)
+        let local_end = local_mid.after.split_once("@derive(std.Json)\npriv struct OfflineNotice") ?? fail rehearsal_error(stage)
+        let srv_spool = "namespace mailfixture_srv\n\n$appmail_block\n// vamp:local-mail 1${local_end.before}"
+
+        stage = "fixture-package"
+        let srv_root = "$base/srvws"
+        std.sys.Fs.create_dir_mode(srv_root, 448)?
+        rehearsal_copy_tree("$app_root/framework", "$srv_root/framework")?
+        let ws_source = std.sys.Fs.read_text("$app_root/workspace.blood")?
+        let ws_members = ws_source.split_once("members: [") ?? fail rehearsal_error(stage)
+        let ws_rest = ws_members.after.split_once("\n") ?? fail rehearsal_error(stage)
+        std.sys.write_text("$srv_root/workspace.blood",
+            "${ws_members.before}members: [\".\", \"framework/vamp_web\", \"framework/vamp_server\"]\n${ws_rest.after}")?
+        let app_pkg = std.sys.Fs.read_text("$app_root/package.blood")?
+        let p1 = rehearsal_replace_once(app_pkg, "    name: \"$app_name\"", "    name: \"mailfixture_srv\"") ?? fail rehearsal_error(stage)
+        let p2 = rehearsal_replace_once(p1, "    entry: \"${app_name}.main\"", "    entry: \"mailfixture_srv.main\"") ?? fail rehearsal_error(stage)
+        let p3 = rehearsal_replace_once(p2, "        Dep { name: \"vamp_public\", caps: [] },\n", "") ?? fail rehearsal_error(stage)
+        std.sys.write_text("$srv_root/package.blood", p3)?
+        std.sys.write_text("$srv_root/spool.blood", srv_spool)?
+        std.sys.write_text("$srv_root/domain.blood", "namespace mailfixture_srv\n\n$LOCAL_MAIL_DOMAIN_BODY")?
+        std.sys.write_text("$srv_root/server.blood", "namespace mailfixture_srv\n\n$LOCAL_MAIL_SERVER_BODY")?
+        std.sys.write_text("$srv_root/main.blood", LOCAL_MAIL_SERVER_MAIN)?
+
+        stage = "build"
+        let app = compatible_project(app_root)?
+        let assets = execute_assets_at("build", app.root)
+        if !assets.body.ok {
+            fail rehearsal_error(stage)
+        }
+        let lock_child = ToolRunner.run(tool_command(srv_root, "blood", ["pkg", "lock"]))?
+        if lock_child.status != 0 { fail rehearsal_error(stage) }
+        let srv_exe = "$base/srv-server"
+        let srv_build = ToolRunner.run(tool_command(srv_root, "blood",
+            ["--json", "build", "--frozen", "mailfixture_srv.main", "-o", srv_exe.clone()]))?
+        let srv_reply = adapt_report(app, "build", ChildReport { status: srv_build.status, stdout: srv_build.stdout })
+        if !srv_reply.body.ok {
+            fail rehearsal_error(stage)
+        }
+        let app_exe = "$base/app-worker"
+        let compiled = compile_app(app, app_exe, .{}, false, false)?
+        if !compiled.body.ok {
+            fail rehearsal_error(stage)
+        }
+        let prepared = ToolRunner.run(tool_command(app.root, app_exe, ["db", "prepare", "--database", db_path.clone()]))?
+        if prepared.status != 0 || !std.sys.Fs.exists(db_path)? { fail rehearsal_error(stage) }
+
+        stage = "server-startup"
+        let path_env = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+        let child_env: Vec<str> = ["PATH=$path_env", "HOME=$scratch_home", "TMPDIR=$scratch_tmp", "VAMP_LOCAL_MAIL=1"]
+        let server_cmd = std.sys.command(srv_exe)
+        server_cmd.cwd = app.root.clone()
+        server_cmd.args = ["serve", db_path.clone()]
+        server_cmd.env = .Some(child_env.clone())
+        server_cmd.timeout_ns = 0
+        let server_child = std.sys.spawn_io(server_cmd, stdin: .Null, stdout: .Capture, stderr: .Capture,
+            own_group: true, reset_sigpipe: true)?
+        defer server_child.abort()
+
+        let worker_cmd = std.sys.command(app_exe)
+        worker_cmd.cwd = app.root.clone()
+        worker_cmd.args = ["jobs", "work", db_path.clone(), "mail", "0"]
+        worker_cmd.env = .Some(child_env)
+        worker_cmd.timeout_ns = 0
+        let worker_child = std.sys.spawn_io(worker_cmd, stdin: .Null, stdout: .Capture, stderr: .Capture,
+            own_group: true, reset_sigpipe: true)?
+        defer worker_child.abort()
+
+        stage = "driver"
+        let (driver_child, driver_origin) = vamp_browser.start_driver(driver_path, scratch_home)?
+        defer driver_child.abort()
+        let session = vamp_browser.open_session(driver_origin, browser_path, "$base/browser-profile", .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+
+        let (origin, ready_raw) = rehearsal_ready_origin(mut server_child)?
+        let email = "reader@fieldnotes.invalid"
+        let first_password = "FirstLocalPass_9a7f"
+        let second_password = "SecondLocalPass_4b8e"
+        let third_password = "ThirdLocalPass_7c2d"
+        let secrets: Vec<str> = [email.clone(), first_password.clone(), second_password.clone(), third_password.clone()]
+
+        stage = "browser-signup"
+        let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/mail-auth\"}")?
+        rehearsal_wb_fill(session, "#signup-address", email)?
+        rehearsal_wb_fill(session, "#signup-password", first_password)?
+        rehearsal_wb_click(session, "#signup-submit")?
+        rehearsal_wb_text(session, "#status", "Check your local inbox")?
+        let signup_letter: Option<vamp_web.MailEnvelope> = .None
+        for item in read_inbox(app.root)?.messages {
+            if item.kind == "signup" && item.letter.recipient == email { signup_letter = .Some(item.letter.clone()) }
+        }
+        let signup_message = signup_letter ?? fail rehearsal_error(stage)
+        let ticket = rehearsal_signup_token(signup_message, origin) ?? fail rehearsal_error(stage)
+        secrets.push(ticket.clone())
+        secrets.push("$origin/mail-auth/activate/$ticket")
+        secrets.push(signup_message.text.clone())
+        secrets.push(signup_message.html.clone())
+        let link = "$origin/mail-auth/activate/$ticket"
+
+        stage = "browser-activation"
+        let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":${std.json.encode(link)}}")?
+        rehearsal_wb_click(session, "#activate-submit")?
+        rehearsal_wb_text(session, "#status", "Account activated")?
+
+        stage = "browser-signin-first"
+        let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/mail-auth\"}")?
+        rehearsal_wb_fill(session, "#signin-address", email)?
+        rehearsal_wb_fill(session, "#signin-password", first_password)?
+        rehearsal_wb_click(session, "#signin-submit")?
+        rehearsal_wb_text(session, "#account-title", "Account active")?
+
+        stage = "browser-reset-request"
+        // Capture the pre-reset session handle from WebDriver to prove server-side revocation later.
+        let cookie_value = vamp_browser.webdriver("GET", "$session/cookie")?
+        let cookies = std.json.decode<Vec<RehearsalCookie>>(std.json.encode(cookie_value)) ?? fail rehearsal_error(stage)
+        let old_handle = ""
+        for cookie in cookies {
+            if cookie.name == "vamp_session" { old_handle = cookie.value.clone() }
+        }
+        if old_handle.len() < 32 { fail rehearsal_error(stage) }
+        secrets.push(old_handle.clone())
+
+        rehearsal_wb_click(session, "#recovery-submit")?
+        rehearsal_wb_text(session, "#status", "If the account is eligible, check your local inbox.")?
+
+        stage = "worker-delivery"
+        let reset_deadline = std.perf.now_ns() + 30_000_000_000
+        let reset_code = ""
+        let reset_before_signup = false
+        loop {
+            let inbox = read_inbox(app.root)?
+            for i in 0..inbox.messages.len() {
+                let item = inbox.messages[i]
+                if item.kind != "reset" || item.letter.recipient != email { continue }
+                let code = rehearsal_recovery_code(item.letter) ?? continue
+                reset_code = code
+                // Newest-first inbox places the later worker reset before the earlier server sign-up.
+                for j in 0..inbox.messages.len() {
+                    if inbox.messages[j].kind == "signup" && i < j { reset_before_signup = true }
+                }
+            }
+            if !reset_code.is_empty() && reset_before_signup { break }
+            if std.perf.now_ns() >= reset_deadline { fail rehearsal_error(stage) }
+            if (worker_child.try_wait()? is .Some) || (server_child.try_wait()? is .Some) { fail rehearsal_error(stage) }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        secrets.push(reset_code.clone())
+        let final_inbox_count = read_inbox(app.root)?.messages.len()
+
+        // A fresh Vamp CLI process must read both live producers' messages from the shared inbox.
+        stage = "cli-inbox-process"
+        let self_vamp = std.sys.Fs.resolve("/proc/self/exe") ?? fail rehearsal_error(stage)
+        let show = ToolRunner.run(tool_command(app.root, self_vamp, ["mail", "inbox", "--json"]))?
+        if show.status != 0 { fail rehearsal_error(stage) }
+        let decoded = std.json.decode<Envelope>(show.stdout) ?? fail rehearsal_error(stage)
+        let shown_inbox = decoded.data.inbox.clone() ?? fail rehearsal_error(stage)
+        let saw_signup = false
+        let saw_reset = false
+        for item in shown_inbox.messages {
+            if item.kind == "signup" && item.letter.recipient == email { saw_signup = true }
+            if item.kind == "reset" && item.letter.recipient == email { saw_reset = true }
+        }
+        if !decoded.ok || !saw_signup || !saw_reset { fail rehearsal_error(stage) }
+
+        stage = "browser-reset"
+        let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/mail-auth/reset\"}")?
+        rehearsal_wb_fill(session, "#reset-address", email)?
+        rehearsal_wb_fill(session, "#reset-code", reset_code)?
+        rehearsal_wb_fill(session, "#reset-password", second_password)?
+        rehearsal_wb_click(session, "#reset-submit")?
+        rehearsal_wb_text(session, "#status", "Password reset complete")?
+
+        // Direct HTTP request with the pre-reset cookie proves revocation on the server, not just cookie clearing.
+        stage = "old-session-check"
+        let old_req = http.ClientRequest.get("$origin/mail-auth/account").with_timeout(.{ total_ms: 5_000 })
+        old_req.headers.append("Cookie", "vamp_session=$old_handle") ?? fail rehearsal_error(stage)
+        let old_response = http.Client.execute(old_req)?
+        if old_response.status != 403 { fail rehearsal_error(stage) }
+
+        stage = "replay-check"
+        let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/mail-auth/reset\"}")?
+        rehearsal_wb_fill(session, "#reset-address", email)?
+        rehearsal_wb_fill(session, "#reset-code", reset_code)?
+        rehearsal_wb_fill(session, "#reset-password", third_password)?
+        rehearsal_wb_click(session, "#reset-submit")?
+        rehearsal_wb_text(session, "#status", "Unable to reset")?
+
+        stage = "old-password-check"
+        let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/mail-auth\"}")?
+        rehearsal_wb_fill(session, "#signin-address", email)?
+        rehearsal_wb_fill(session, "#signin-password", first_password)?
+        rehearsal_wb_click(session, "#signin-submit")?
+        rehearsal_wb_text(session, "#status", "Unable to sign in")?
+
+        stage = "new-password-check"
+        let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/mail-auth\"}")?
+        rehearsal_wb_fill(session, "#signin-address", email)?
+        rehearsal_wb_fill(session, "#signin-password", second_password)?
+        rehearsal_wb_click(session, "#signin-submit")?
+        rehearsal_wb_text(session, "#account-title", "Account active")?
+
+        // Browser console logs and both child process streams must never contain secrets or links.
+        let console_log = vamp_browser.webdriver("POST", "$session/se/log", "{\"type\":\"browser\"}")?
+        let browser_logs = std.json.encode(console_log)
+        let worker_ok = rehearsal_drain(mut worker_child)
+        let server_ok = rehearsal_drain(mut server_child)
+        if !worker_ok || !server_ok { fail rehearsal_error("shutdown") }
+        let server_logs = "$ready_raw\n${rehearsal_collect_logs(mut server_child)}"
+        let worker_logs = rehearsal_collect_logs(mut worker_child)
+        if rehearsal_log_leaks("$server_logs\n$worker_logs\n$browser_logs", secrets) {
+            fail rehearsal_error("log-redaction")
+        }
+
+        let report = MailRehearsal {
+            messages: final_inbox_count,
+            server_messages: 1,
+            worker_messages: 1,
+            browser_signup: true,
+            browser_activation: true,
+            browser_reset: true,
+            relogin_new_password: true,
+            old_session_revoked: true,
+            replay_refused: true,
+            old_password_refused: true,
+            cli_inbox_process: true,
+            logs_clean: true,
+            external_mail_sent: false,
+        }
+        success("mail rehearse", Data {
+            summary: "Offline mail rehearsal passed · server and worker deliveries in one inbox · browser sign-up and reset verified",
+            count: .Some(final_inbox_count),
+            mail_rehearsal: .Some(report),
+        })
+    } catch {
+        std.sys.IoError { .. } => failure("mail rehearse", rehearsal_error(stage)),
+        http.ClientError.Request { .. } => failure("mail rehearse", rehearsal_error(stage)),
+        http.ClientError.Response { .. } => failure("mail rehearse", rehearsal_error(stage)),
+        vamp_browser.BrowserError.Startup => failure("mail rehearse", rehearsal_error(stage)),
+        vamp_browser.BrowserError.Request(_) => failure("mail rehearse", rehearsal_error(stage)),
+        vamp_browser.BrowserError.Unexpected(_) => failure("mail rehearse", rehearsal_error(stage)),
+        std.Malformed { .. } => failure("mail rehearse", rehearsal_error(stage)),
+        Diagnostic { code, message, hint } => failure("mail rehearse", Diagnostic {
+            code, message, hint: .Some("During rehearsal stage $stage. ${hint ?? ""}")
+        }),
+    }
+}

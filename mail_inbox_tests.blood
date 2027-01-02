@@ -78,7 +78,8 @@ test "the private inbox is bounded, project local, newest first and preserves a 
         let inbox = read_inbox(root)?
         assert inbox.messages.len() == 20
         assert inbox.messages[0].letter.subject == "Message 22" && inbox.messages[19].letter.subject == "Message 3"
-        assert render(inbox_reply(inbox)).contains("Message 22")
+        let terminal = render(inbox_reply(inbox))
+        assert terminal.contains("reset") && !terminal.contains("Message 22") && !terminal.contains("Local message")
         assert (std.sys.Fs.lstat(file)?.mode & 63) == 0
         std.sys.Fs.create_dir("$root/second")?
         assert read_inbox("$root/second")?.messages.is_empty()
@@ -115,5 +116,187 @@ test "mail never follows an aliased inbox directory or file" {
         let file: Option<Reply> = try record_notice(root, "signup", child)
         assert file is .None
         assert std.sys.Fs.read_text("$root/other/keep")? == "private"
+    }
+}
+
+priv fn inbox_test_write(path: str, content: str, mode: u32 = 384) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?
+    let result = try std.sys.Fs.write_all(fd, content)
+    std.sys.Fs.close(move fd)?
+    if result is .Err(err) { fail err }
+}
+
+priv fn inbox_test_spool(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$root/tmp")? { std.sys.Fs.create_dir_mode("$root/tmp", 448)? }
+    if !std.sys.Fs.exists("$root/$MAIL_DIR")? { std.sys.Fs.create_dir_mode("$root/$MAIL_DIR", 448)? }
+    if !std.sys.Fs.exists("$root/$SPOOL_DIR")? { std.sys.Fs.create_dir_mode("$root/$SPOOL_DIR", 448)? }
+    "$root/$SPOOL_DIR"
+}
+
+priv fn inbox_test_name(label: str) -> str {
+    "${std.enc.hex_str(std.crypto.sha256(label))}.json"
+}
+
+priv fn inbox_test_letter(label: str, link: str = "https://reader.example.invalid") -> MailNotice {
+    let letter = test_notice("app.account", label)
+    letter.letter.recipient = "reader@fieldnotes.invalid"
+    if !link.is_empty() {
+        letter.letter.text = "Confirm privately at $link"
+        letter.letter.html = "<p><a href=\"$link\">Confirm</a></p>"
+    }
+    letter
+}
+
+test "spool deliveries from any fictional address share one ordered bounded inbox" {
+    let synthetic: Vec<DatedNotice> = [
+        DatedNotice { at_ns: 10, seq: 0, item: test_notice("reset", "ten") },
+        DatedNotice { at_ns: 30, seq: 1, item: test_notice("reset", "thirty") },
+        DatedNotice { at_ns: 20, seq: 2, item: test_notice("reset", "twenty") },
+    ]
+    let ordered = newest_notices(mut synthetic, 2)
+    assert ordered.len() == 2 && ordered[0].letter.subject == "thirty" && ordered[1].letter.subject == "twenty"
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        assert read_inbox(root)?.messages.is_empty() && !std.sys.Fs.exists("$root/tmp")?
+        let empty_child = ChildReport { status: 0, stdout: std.json.encode(test_notice("reset", "Legacy")) }
+        assert record_notice(root, "reset", empty_child)?.body.ok
+        let dir = inbox_test_spool(root)?
+        let first = inbox_test_letter("App sign-up", "http://127.0.0.1:4100/mail-auth/activate/private-token")
+        inbox_test_write("$dir/${inbox_test_name("one")}", std.json.encode(first))?
+        let second = inbox_test_letter("Worker delivery")
+        inbox_test_write("$dir/${inbox_test_name("two")}", std.json.encode(second))?
+        let merged = read_inbox(root)?
+        assert merged.messages.len() == 3
+        let subjects: Vec<str> = []
+        for item in merged.messages { subjects.push(item.letter.subject.clone()) }
+        assert subjects.contains("Worker delivery") && subjects.contains("App sign-up") && subjects.contains("Legacy")
+        let reply = inbox_reply(merged)
+        reply.json = false
+        let terminal = render(reply)
+        assert terminal.contains("app.account") && terminal.contains("reset")
+        assert !terminal.contains("private-token") && !terminal.contains("reader@fieldnotes.invalid") && !terminal.contains("App sign-up")
+        reply.json = true
+        let machine = render(reply)
+        assert machine.contains("private-token") && machine.contains("reader@fieldnotes.invalid")
+        // Bound the merged inbox to the newest 20 messages.
+        for i in 0..25u64 {
+            let item = inbox_test_letter("Extra $i")
+            inbox_test_write("$dir/${inbox_test_name("extra-$i")}", std.json.encode(item))?
+        }
+        assert read_inbox(root)?.messages.len() == 20
+    }
+}
+
+test "spool reader ignores non-hash scratch names but fails closed on tampered, permissive or aliased files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let dir = inbox_test_spool(root)?
+        let valid_name = inbox_test_name("valid")
+        let item = inbox_test_letter("Clean")
+        let canonical = std.json.encode(item)
+        inbox_test_write("$dir/$valid_name", canonical)?
+        inbox_test_write("$dir/notes.json", "not an inbox record")?
+        inbox_test_write("$dir/${std.text.repeat("b", 64)}.json.part", "in progress")?
+        assert read_inbox(root)?.messages.len() == 1
+
+        // Non-canonical bytes under a delivery name are refused without leaking content.
+        std.sys.Fs.remove("$dir/$valid_name")?
+        inbox_test_write("$dir/$valid_name", " $canonical")?
+        let noncanonical: Option<MailInbox> = try read_inbox(root)
+        assert noncanonical is .None
+
+        std.sys.Fs.remove("$dir/$valid_name")?
+        inbox_test_write("$dir/$valid_name", canonical, 420)?
+        assert (try read_inbox(root)) is .Err(_)
+        std.sys.Fs.remove("$dir/$valid_name")?
+
+        // A symlinked delivery file is never followed.
+        inbox_test_write("$root/outside.json", canonical)?
+        std.sys.Fs.symlink("$root/outside.json", "$dir/$valid_name")?
+        assert (try read_inbox(root)) is .Err(_)
+        std.sys.Fs.remove("$dir/$valid_name")?
+
+        // Non-.invalid recipients and private subjects are never exposed in errors.
+        let external = inbox_test_letter("private-subject-marker")
+        external.letter.recipient = "reader@example.org"
+        inbox_test_write("$dir/$valid_name", std.json.encode(external))?
+        let caught = try {
+            let _ = read_inbox(root)?
+            false
+        } catch {
+            issue => {
+                assert issue.code == "VAMP_MAIL_INBOX"
+                assert !render(failure("mail inbox", issue)).contains("private-subject-marker")
+                true
+            }
+        }
+        assert caught
+    }
+}
+
+test "mail rehearse accepts only explicit local source options and never echoes invalid values" {
+    let plain = dispatch(["mail", "rehearse"])
+    assert plain.action is .Mail(item) && item.command == "mail rehearse" && item.local.is_empty()
+    let local = dispatch(["--json", "mail", "rehearse", "--local", "../project space/web"])
+    assert local.json && local.action is .Mail(item) && item.local == "../project space/web"
+    let help = immediate(["help", "mail", "rehearse"])
+    assert help.body.ok && help.body.data.commands.len() == 1
+    assert !help.body.data.commands[0].requires_app && help.body.data.commands[0].mutating
+    let invalid: Vec<Vec<str>> = [
+        ["mail", "rehearse", "extra"],
+        ["mail", "rehearse", "--local"],
+        ["mail", "rehearse", "--local", "--json"],
+        ["mail", "rehearse", "--code", "private-secret-marker"],
+        ["mail", "rehearse", "--password", "private-secret-marker"],
+    ]
+    for args in invalid {
+        let reply = immediate(args)
+        assert reply.status is .Usage && !reply.body.ok
+        assert !render(reply).contains("private-secret-marker") && !render(reply).contains("../project space")
+    }
+}
+
+test "rehearsal helpers parse versions, markers, links and codes and flag secrets in logs" {
+    assert rehearsal_max_version("version: 3, version: 41, version: nope", 5) == 41
+    assert rehearsal_max_version("none here", 7) == 7
+    assert rehearsal_before_marker("a\nMARKER\nb", "MARKER", "x\n") == .Some("a\nx\nMARKER\nb")
+    assert rehearsal_before_marker("MARKER MARKER", "MARKER", "x\n") is .None
+    assert rehearsal_before_marker("a MARKER\nb", "MARKER", "x\n") is .None
+
+    let token = std.text.repeat("a", 64)
+    let origin = "http://127.0.0.1:4321"
+    let link = "$origin/mail-auth/activate/$token"
+    let letter = vamp_web.MailEnvelope {
+        sender: "accounts@example.invalid", recipient: "reader@fieldnotes.invalid",
+        subject: "Confirm", text: "Confirm your account at\n$link\n", html: "<p>Confirm</p>",
+    }
+    assert rehearsal_signup_token(letter, origin) == .Some(token.clone())
+    assert rehearsal_signup_token(letter, "http://127.0.0.1:9999") is .None
+    let recovery = vamp_web.MailEnvelope {
+        sender: "accounts@example.invalid", recipient: "reader@fieldnotes.invalid",
+        subject: "Recovery", text: "Use this recovery code within 15 minutes.\n$token", html: "<p>$token</p>",
+    }
+    assert rehearsal_recovery_code(recovery) == .Some(token.clone())
+    assert !rehearsal_log_leaks("clean process output", [token.clone(), "secret-password-123"])
+    assert rehearsal_log_leaks("worker logged $link by mistake", [link])
+}
+
+test "template local mail writer and rehearsal fixture carry no network or release-build capability" {
+    provide { std.sys.SystemFs } {
+    let template = std.sys.Fs.read_text("vamp/templates/app/config/mail.blood.in")?
+    let start = template.split_once("priv fn local_mail_write(") ?? fail std.NotFound {}
+    let body = start.after.split_once("priv layer LocalInboxMail") ?? fail std.NotFound {}
+    assert !body.before.contains("std.sys.Net") && !body.before.contains("http.Client")
+    let layer_head = template.split_once("priv layer LocalInboxMail:") ?? fail std.NotFound {}
+    let line = layer_head.after.split_once("\n") ?? fail std.NotFound {}
+    assert !line.before.contains("std.sys.Net") && !line.before.contains("http.Client")
+    assert template.contains("// vamp:local-mail 1") && template.contains("VAMP_LOCAL_MAIL")
+    let fixture_all = "$LOCAL_MAIL_DOMAIN_BODY$LOCAL_MAIL_WORKER_JOB_BODY$LOCAL_MAIL_SERVER_BODY$LOCAL_MAIL_SERVER_MAIN"
+    assert !fixture_all.contains("RELEASE_BUILD") && !fixture_all.contains("http.Client")
+    assert !fixture_all.contains(".localhost") && fixture_all.contains(".invalid")
     }
 }

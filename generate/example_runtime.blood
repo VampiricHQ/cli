@@ -5,7 +5,7 @@ namespace vamp
 priv const EXAMPLE_RUNTIME: str = "0.0.19"
 priv const EXAMPLE_BLOOD: str = "0.0.24"
 
-priv fn supports_catalog_runtime() -> bool { vamp_web.version() == "0.0.21" }
+priv fn supports_catalog_runtime() -> bool { vamp_web.version() == "0.0.25" }
 
 // A project pin cannot authorize running an older compiler. Require the
 // same explicit shell selection for installation and each tutorial command.

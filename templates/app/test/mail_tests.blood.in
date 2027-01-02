@@ -15,3 +15,48 @@ test "offline sign-up and reset mail use the app hooks without a real provider" 
         assert signup_notice(target) is .None && reset_notice(target) is .None
     }
 }
+
+test "local spool refuses non-.invalid addresses, invalid kinds, empty keys and opt-out without touching files" {
+    let good = vamp_web.MailEnvelope {
+        sender: "accounts@example.invalid", recipient: "reader@example.invalid",
+        subject: "Local test", text: "Local body", html: "<p>Local body</p>",
+    }
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let external = good.clone()
+        external.recipient = "reader@example.com"
+        assert !local_mail_write("signup", "k1", external)
+        let bad_sender = vamp_web.MailEnvelope {
+            sender: "accounts@example.com", recipient: "reader@example.invalid",
+            subject: "Local", text: "Body", html: "<p>Body</p>",
+        }
+        assert !local_mail_write("signup", "k1", bad_sender)
+        assert !local_mail_write("app.Bad", "k1", good)
+        assert !local_mail_write("app.", "k1", good)
+        assert !local_mail_write("app.bad-name", "k1", good)
+        assert !local_mail_write("signup", "", good)
+        assert !local_mail_kind("app._bad") && !local_mail_kind("app.bad_") && !local_mail_kind("app.two__under")
+        assert local_mail_kind("app.digest") && local_mail_kind("signup") && local_mail_kind("reset")
+        assert !std.sys.Fs.exists("tmp")?
+    }
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("VAMP_LOCAL_MAIL", "0")
+        assert !local_mail_write("signup", "k2", good)
+        assert !std.sys.Fs.exists("tmp")?
+    }
+}
+
+test "the process-local MailSpool buffer drains atomically between job attempts" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, LocalMailSpool } {
+        let letter = vamp_web.MailEnvelope {
+            sender: "accounts@example.invalid", recipient: "reader@example.invalid",
+            subject: "Queued", text: "Queued body", html: "<p>Queued</p>",
+        }
+        assert MailSpool.take().is_empty()
+        MailSpool.stage("job:1", "app.digest", letter)
+        assert MailSpool.take().len() == 1
+        assert MailSpool.take().is_empty()
+        for i in 0..70u64 { MailSpool.stage("job:$i", "app.digest", letter) }
+        assert MailSpool.take().len() == 64
+        assert MailSpool.take().is_empty()
+    }
+}

@@ -124,7 +124,7 @@ The community trial also passed with an author's example package beside the publ
 3. Verify the resulting artifacts independently, bind them to the source commit and admit them to the managed release queue. Exercise deploy, failure recovery, promotion and rollback for both Blood Web and Vampiric Web.
 4. Repeat on an authorized public test deployment. Verify custom-domain ownership, trusted HTTPS, recovery while the previous release is serving, and cleanup of the disposable environment.
 
-Two other CLI follow-ups are tracked under Hemocortex Studio. The [offline mail inbox](#local-development) still needs browser sign-up and reset coverage from the running app and worker. [Schema comparison](#from-local-development-to-production) still needs separate key and index checks once the shared schema format supports them.
+One CLI follow-up is tracked under Hemocortex Studio: [schema comparison](#from-local-development-to-production) still needs separate key and index checks once the shared schema format supports them.
 
 **Voxel Sites compatibility** remains part of the end-to-end developer workflow. The `vamp cloud canvas` commands use the site editor's MCP interface and publisher grants.
 
@@ -402,7 +402,7 @@ The [source commands](README.md#manage-blood-toolchains) use the installed Blood
 - [x] Show bounded startup and shutdown history with `vamp db logs`. Keep private Studio links and application data out of the log.
 - [x] Start the development app and its prepared Hemocortex database together with `vamp dev --with-db`. If a Web port is occupied, report the service. Stop only the database listener started by this invocation.
 - [x] Render sign-up and reset messages for a fictional recipient in the development build's [offline inbox](docs/offline-mail.md). These tests exercise mail hooks without creating an account or sending email.
-- [ ] Capture messages from the running app and its workers in the same inbox. Exercise a sign-up and reset through the browser with a local provider. Verify that no external mail is sent and keep private links out of logs.
+- [x] Capture messages from the running app and its workers in the same inbox. Exercise a sign-up and reset through the browser with a local provider. Verify that no external mail is sent and keep private links out of logs. The [offline mail guide](docs/offline-mail.md#rehearse-browser-sign-up-and-reset), [inbox tests](mail_inbox_tests.blood) and [browser rehearsal test](dev/framework/test/mail_rehearsal_smoke_tests.blood) cover the shared spool, redacted terminal inbox, post-commit worker staging, loopback server and separate worker deliveries, browser sign-up, activation, worker-delivered reset, old-session revocation, replay and old-password refusal, and clean server, worker and console logs. **Passed on Linux x64 · 2027-01-02** (Blood 0.0.30, Vamp 0.0.25): 11/11 inbox tests and 899 passed / 0 failed / 3 opt-in skipped across 902 `vamp/` native tests, and executable inbox, browser rehearsal, storage/variants, command contract and relocated release-archive (`distribution_smoke_tests`) checks all passed.
 - [x] Rebuild the disposable SQLite test database from migrations and seeds. Preview the target and require its exact path to confirm. Keep the previous database. Hemocortex requires its own coordinated reset for the database, head and journal.
 
 ### Studio · local and hosted

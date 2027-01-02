@@ -123,7 +123,7 @@ test "__RECORD__ enqueues one typed record per key and leaves dispatch until com
     if spec.names.record == "PublishPost" {
         template.push(r#"
 test "PublishPost reloads its target and keeps one effect after a crash before acknowledgement" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled, vamp_server.BlobStorage.Memory, LocalMailSpool } {
         let _ = sql.migrate([sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(false) }])?
         let _ = sql"CREATE TABLE posts (id INTEGER PRIMARY KEY)".exec()?
         let id = vamp_server.enqueue(app_jobs(), vamp_web.record_job("PublishPost", 42))?

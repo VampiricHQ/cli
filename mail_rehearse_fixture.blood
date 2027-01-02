@@ -1,0 +1,574 @@
+namespace vamp
+
+// Disposable local-only account provider and browser forms staged only by
+// `vamp mail rehearse` into a temporary rehearsal workspace. Never part of `vamp new`.
+// Core domain pieces below are referenced by both the worker job handler and the
+// local HTTP server so neither package carries dead helper functions.
+
+priv const LOCAL_MAIL_DOMAIN_BODY: str = r#"priv const LOCAL_DIRECTORY_FILE: str = "tmp/vamp-mail/directory.json"
+
+@derive(std.Json)
+priv struct LocalDirectoryRow {
+    actor: i64
+    address: str
+    salt: str
+    pass_digest: str
+    ticket_digest: str
+}
+
+@derive(std.Json)
+priv struct LocalDirectoryBook {
+    rows: Vec<LocalDirectoryRow> = []
+}
+
+priv fn local_mail_sha(text: str) -> str {
+    std.enc.hex_str(std.crypto.sha256(text))
+}
+
+priv fn local_mail_password_digest(salt: str, password: str) -> str {
+    let digest = local_mail_sha("$salt:$password")
+    for _ in 0..64 { digest = local_mail_sha("$digest:$salt") }
+    digest
+}
+
+priv fn local_mail_password_valid(password: str) -> bool {
+    if password.len() < 12 || password.len() > 128 { return false }
+    for i in 0..password.len() {
+        let b = password.byte(i)
+        if b < 33 || b == 127 { return false }
+    }
+    true
+}
+
+priv fn local_mail_hex64(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for i in 0..64 {
+        let b = value.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv layer LocalMailClock: vamp_web.SessionClock needs { std.sys.Clock } {
+    fn now_ms() -> u64 {
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        if now < 0 { 0u64 } else { now.to_u64() }
+    }
+}
+
+priv layer LocalMailTokens: vamp_web.SessionTokens needs { std.sys.Random } {
+    fn issue() -> str fails { vamp_web.SessionError } {
+        let bytes = try { std.sys.Random.bytes(32)? } catch { _ => fail vamp_web.SessionError.Unavailable }
+        let token = std.enc.hex_str(bytes)
+        if !local_mail_hex64(token) { fail vamp_web.SessionError.Unavailable }
+        token
+    }
+    fn matches(stored: str, supplied: str) -> bool {
+        stored.len() == supplied.len() && std.crypto.ct_eq(stored, supplied)
+    }
+}
+
+priv fn local_directory_read() -> LocalDirectoryBook needs { std.sys.Fs } {
+    let raw: Option<str> = try { std.sys.Fs.read_text(LOCAL_DIRECTORY_FILE)? }
+    let text = raw ?? return .{}
+    std.json.decode<LocalDirectoryBook>(text) ?? .{}
+}
+
+priv fn local_directory_dir() -> bool needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists("tmp") ?? false) { std.sys.Fs.create_dir_mode("tmp", 448) ?? return false }
+    if !(std.sys.Fs.exists("tmp/vamp-mail") ?? false) { std.sys.Fs.create_dir_mode("tmp/vamp-mail", 448) ?? return false }
+    true
+}
+
+priv fn local_directory_save(book: LocalDirectoryBook) -> bool needs { std.sys.Fs } {
+    if !local_directory_dir() { return false }
+    let saved: Option<()> = try { std.sys.write_text(LOCAL_DIRECTORY_FILE, std.json.encode(book))? }
+    saved is .Some
+}
+
+priv fn local_directory_find_address(address: str) -> Option<LocalDirectoryRow> needs { std.sys.Fs } {
+    let book = local_directory_read()
+    for row in book.rows {
+        if row.address == address { return .Some(row.clone()) }
+    }
+    .None
+}
+
+priv fn local_directory_find_actor(actor: i64) -> Option<LocalDirectoryRow> needs { std.sys.Fs } {
+    let book = local_directory_read()
+    for row in book.rows {
+        if row.actor == actor { return .Some(row.clone()) }
+    }
+    .None
+}
+
+priv fn local_directory_find_ticket(digest: str) -> Option<LocalDirectoryRow> needs { std.sys.Fs } {
+    let book = local_directory_read()
+    for row in book.rows {
+        if !row.ticket_digest.is_empty() && row.ticket_digest == digest { return .Some(row.clone()) }
+    }
+    .None
+}
+
+priv fn local_directory_create(address: str, salt: str, pass_digest: str, ticket_digest: str) -> Option<i64>
+    needs { std.sys.Fs } {
+    let book = local_directory_read()
+    for row in book.rows {
+        if row.address == address { return .None }
+    }
+    let next = 1i64
+    for row in book.rows {
+        if row.actor >= next { next = row.actor + 1 }
+    }
+    let rows = book.rows.clone()
+    rows.push(LocalDirectoryRow { actor: next, address: address.clone(), salt: salt.clone(),
+        pass_digest: pass_digest.clone(), ticket_digest: ticket_digest.clone() })
+    if local_directory_save(LocalDirectoryBook { rows }) { .Some(next) } else { .None }
+}
+
+priv fn local_directory_remove_actor(actor: i64) needs { std.sys.Fs } {
+    let book = local_directory_read()
+    let rows: Vec<LocalDirectoryRow> = []
+    for row in book.rows {
+        if row.actor != actor { rows.push(row.clone()) }
+    }
+    let _ = local_directory_save(LocalDirectoryBook { rows })
+}
+
+priv fn local_directory_activate(address: str) -> bool needs { std.sys.Fs } {
+    let book = local_directory_read()
+    let rows = book.rows
+    for i in 0..rows.len() {
+        if rows[i].address == address {
+            rows[i].ticket_digest = ""
+            return local_directory_save(LocalDirectoryBook { rows })
+        }
+    }
+    false
+}
+
+priv fn local_directory_set_password(address: str, salt: str, pass_digest: str) -> bool needs { std.sys.Fs } {
+    let book = local_directory_read()
+    let rows = book.rows
+    for i in 0..rows.len() {
+        if rows[i].address == address {
+            rows[i].salt = salt.clone()
+            rows[i].pass_digest = pass_digest.clone()
+            return local_directory_save(LocalDirectoryBook { rows })
+        }
+    }
+    false
+}
+
+priv layer LocalMailAccounts: vamp_web.AccountProvider needs { std.sys.Fs } {
+    fn identity(subject: str) -> Option<vamp_web.AccountIdentity> {
+        let row_opt = local_directory_find_address(subject)
+        let row = row_opt ?? return .None
+        .Some(vamp_web.AccountIdentity { actor: row.actor, address: row.address.clone(), factor_required: false })
+    }
+
+    fn verify(identity: vamp_web.AccountIdentity, purpose: vamp_web.AccountPurpose, proof: str) -> Option<vamp_web.ProofLevel> {
+        if !local_mail_password_valid(proof) && purpose != .Activate { return .None }
+        let row_opt = local_directory_find_actor(identity.actor)
+        let row = row_opt ?? return .None
+        if row.address != identity.address { return .None }
+        let ok = match purpose {
+            .SignIn => std.crypto.ct_eq(row.pass_digest, local_mail_password_digest(row.salt, proof)),
+            .Activate => !row.ticket_digest.is_empty() && std.crypto.ct_eq(row.ticket_digest, local_mail_sha(proof)),
+            .Recover => local_mail_password_valid(proof),
+        }
+        if ok { .Some(vamp_web.ProofLevel.Primary) } else { .None }
+    }
+}
+"#
+
+priv const LOCAL_MAIL_WORKER_JOB_BODY: str = r#"priv fn local_mail_recovery_notice_for(identity: vamp_web.AccountIdentity)
+    -> Option<(str, vamp_web.MailEnvelope)> needs { vamp_web.SessionTokens } {
+    let made: Option<(str, vamp_web.MailEnvelope)> = try {
+        let code = vamp_web.SessionTokens.issue()?
+        let digest = vamp_web.session_digest(code)?
+        let letter = vamp_web.recovery_notice("accounts@example.invalid", identity, code)?
+        (digest, letter)
+    }
+    made
+}
+
+priv fn perform_local_recovery_mail(tx: sql.Tx, job_id: i64, data: vamp_web.RecordJob)
+    -> vamp_web.JobResult needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, MailSpool } fails { sql.Error } {
+    if tx.scalar_opt<i64>(sql"SELECT record_id FROM vamp_job_effects WHERE job_id = $job_id")? == .Some(data.record_id) {
+        return .Complete
+    }
+    let found = local_directory_find_actor(data.record_id) ?? return .Missing
+    provide { LocalMailClock, LocalMailTokens, LocalMailAccounts, vamp_web.Attempts.Window(120, 60_000) } {
+        let identity = vamp_web.account_identity(found.address)
+        if identity is .None {
+            let _ = tx.exec(sql"INSERT INTO vamp_job_effects(job_id, record_id) VALUES ($job_id, ${data.record_id}) ON CONFLICT (job_id) DO NOTHING")?
+            return .Complete
+        }
+        let who = identity ?? return .Missing
+        let pair = local_mail_recovery_notice_for(who) ?? return .Retry
+        let now = vamp_web.SessionClock.now_ms()
+        if now > 9_223_372_036_853_875_807u64 { return .Retry }
+        let expires = now + 900_000u64
+        let digest = pair.0.clone()
+        let letter = pair.1.clone()
+        let inserted = tx.exec(sql"INSERT INTO vamp_recoveries (actor, digest, revision, expires_ms)
+            SELECT actor, $digest, revision, $expires FROM vamp_accounts
+            WHERE actor = ${who.actor} AND state = 'active'
+            ON CONFLICT (actor) DO UPDATE SET digest = excluded.digest,
+                revision = excluded.revision, expires_ms = excluded.expires_ms")?
+        let mail = vamp_web.RecordingMail.new()
+        if inserted == 1 {
+            let target = vamp_web.MailTarget { address: who.address.clone(), title: "Recovery", visible: true, consent: true }
+            let _ = mail.deliver(digest, target, letter)
+        }
+        let sent = mail.messages()
+        if inserted == 1 && sent.is_empty() { return .Retry }
+        let _ = tx.exec(sql"INSERT INTO vamp_job_effects(job_id, record_id) VALUES ($job_id, ${data.record_id}) ON CONFLICT (job_id) DO NOTHING")?
+        for item in sent { MailSpool.stage("recovery:$job_id:${item.recipient}", "reset", item) }
+        .Complete
+    }
+}
+"#
+
+// Server-only forms, handlers and HTTP layer for the standalone local server
+// process. Its main entry provides root capabilities; this layer only needs
+// domain services plus the random source used for new tokens.
+priv const LOCAL_MAIL_SERVER_BODY: str = r#"priv fn local_mail_random_hex() -> Option<str> needs { std.sys.Random } {
+    let bytes = try { std.sys.Random.bytes(32)? } catch { _ => return .None }
+    .Some(std.enc.hex_str(bytes))
+}
+
+priv fn local_mail_address_valid(address: str) -> bool {
+    if address.len() > 254 || !address.ends_with(".invalid") { return false }
+    let parts = address.split_once("@") ?? return false
+    let name = parts.before
+    let domain = parts.after
+    if name.is_empty() || name.len() > 64 || name.starts_with(".") || name.ends_with(".") || name.contains("..") { return false }
+    if domain.is_empty() || domain.contains("@") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' && b != '_' { return false }
+    }
+    for label in domain.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            let b = label.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' { return false }
+        }
+    }
+    true
+}
+
+priv fn local_mail_policy() -> vamp_web.SessionPolicy {
+    vamp_web.SessionPolicy { secure: false, idle_ms: 600_000, absolute_ms: 3_600_000, capacity: 16 }
+}
+
+priv fn local_mail_host(req: http.Request) -> Option<str> {
+    let host = req.header("Host") ?? return .None
+    let port_text = host.strip_prefix("127.0.0.1:") ?? return .None
+    let port = std.num.parse_u16(port_text) ?? return .None
+    if port == 0 || port_text != "$port" { return .None }
+    .Some("127.0.0.1:$port")
+}
+
+priv fn local_mail_cookie_token(cookies: str, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for part in cookies.split(";") {
+        let crumb = part.trim()
+        let pair = crumb.split_once("=") ?? continue
+        if pair.before != name { continue }
+        if found is .Some { return .None }
+        found = .Some(pair.after.clone())
+    }
+    found
+}
+
+priv fn local_mail_csrf(req: http.Request, form_token: str) -> bool {
+    let host = local_mail_host(req) ?? return false
+    // Referrer-Policy: no-referrer makes Chromium send Origin: null on form POSTs;
+    // pair the same-origin Fetch Metadata header with the double-submit token.
+    let origin_ok = req.header("Origin") == .Some("http://$host") ||
+        ((req.header("Origin") == .Some("null") || req.header("Origin") is .None) &&
+         req.header("Sec-Fetch-Site") == .Some("same-origin"))
+    if !origin_ok { return false }
+    let cookie_token = local_mail_cookie_token(req.header("Cookie") ?? "", "mail_form") ?? return false
+    form_token.len() == 64 && std.crypto.ct_eq(cookie_token, form_token)
+}
+
+priv fn local_mail_form(req: http.Request, names: [str]) -> Option<Vec<str>> {
+    let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return .None
+    let pairs = http.parse_query_pairs(text) ?? return .None
+    let values = vamp_web.checked_fields(pairs, names) ?? return .None
+    .Some(values)
+}
+
+priv fn local_mail_html(status: u16, title: str, body: html.Html, extra_cookie: str = "") -> http.Response {
+    let page = vamp_web.page_layout(title, "mailfixture_srv", body) ?? return http.Response.status(500)
+    let markup = page.as_str().to_owned()
+    let base = http.Response.text(status, markup).with_content_type("text/html; charset=utf-8")
+        .with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer")
+    if extra_cookie.is_empty() { base } else { base.with_header("Set-Cookie", extra_cookie) }
+}
+
+priv fn local_mail_redirect(location: str, cookie: str = "") -> http.Response {
+    let response = http.Response.status(303).with_header("Location", location)
+        .with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer")
+    if cookie.is_empty() { response } else { response.with_header("Set-Cookie", cookie) }
+}
+
+priv fn local_mail_form_token(req: http.Request) -> str needs { std.sys.Random } {
+    if local_mail_cookie_token(req.header("Cookie") ?? "", "mail_form") is .Some(token) {
+        if local_mail_hex64(token) { return token }
+    }
+    local_mail_random_hex() ?? ""
+}
+
+priv fn local_mail_form_cookie(token: str) -> str {
+    "mail_form=$token; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600"
+}
+
+priv fn local_mail_home_form(req: http.Request) -> http.Response needs { std.sys.Random } {
+    let token = local_mail_form_token(req)
+    let body = html"""
+<h1>Local mail rehearsal</h1>
+<form method="post" action="/mail-auth/signup">
+  <input type="hidden" name="form_token" value="$token">
+  <label>Email <input id="signup-address" type="email" name="address" required></label>
+  <label>Password <input id="signup-password" type="password" name="password" required></label>
+  <button id="signup-submit" type="submit">Sign up</button>
+</form>
+<form method="post" action="/mail-auth/signin">
+  <input type="hidden" name="form_token" value="$token">
+  <label>Email <input id="signin-address" type="email" name="address" required></label>
+  <label>Password <input id="signin-password" type="password" name="password" required></label>
+  <button id="signin-submit" type="submit">Sign in</button>
+</form>
+<p><a id="reset-link" href="/mail-auth/reset">Reset password</a> · <a href="/mail-auth/account">Account</a></p>
+"""
+    local_mail_html(200, "Local mail rehearsal", body, local_mail_form_cookie(token))
+}
+
+priv fn local_mail_signup(req: http.Request, host: str)
+    -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random, vamp_web.Attempts, vamp_web.AccountProvider, AppMail } {
+    let values = local_mail_form(req, ["form_token", "address", "password"]) ?? return local_mail_html(400, "Invalid", html"<p id='status'>Invalid form</p>")
+    if !local_mail_csrf(req, values[0]) { return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>") }
+    let address = values[1].clone()
+    let password = values[2].clone()
+    if !local_mail_address_valid(address) || !local_mail_password_valid(password) {
+        return local_mail_html(400, "Invalid", html"<p id='status'>Invalid details</p>")
+    }
+    let salt = local_mail_random_hex() ?? return local_mail_html(500, "Unavailable", html"<p id='status'>Unavailable</p>")
+    let ticket = local_mail_random_hex() ?? return local_mail_html(500, "Unavailable", html"<p id='status'>Unavailable</p>")
+    let pass_digest = local_mail_password_digest(salt, password)
+    let ticket_digest = local_mail_sha(ticket)
+    let actor = local_directory_create(address, salt, pass_digest, ticket_digest) ?? return local_mail_html(409, "Conflict", html"<p id='status'>Unable to sign up</p>")
+    let enrolled: Option<bool> = try { vamp_server.enroll_account(address)? }
+    if !(enrolled ?? false) {
+        local_directory_remove_actor(actor)
+        return local_mail_html(409, "Conflict", html"<p id='status'>Unable to sign up</p>")
+    }
+    let link = "http://$host/mail-auth/activate/$ticket"
+    let letter = vamp_web.mail_envelope(.{
+        sender: "accounts@example.invalid", recipient: address.clone(), subject: "Confirm sign-up",
+        text: "Confirm your sign-up at\n$link\n",
+        html: "<p><a href='$link'>Confirm your email</a></p>",
+    }) ?? return local_mail_html(500, "Unavailable", html"<p id='status'>Mail unavailable</p>")
+    let target = vamp_web.MailTarget { address: address.clone(), title: "Reader", consent: true, visible: true }
+    let saved = AppMail.deliver("signup:$actor", target, letter)
+    if saved is .None { return local_mail_html(500, "Unavailable", html"<p id='status'>Mail unavailable</p>") }
+    local_mail_html(200, "Check inbox", html"<p id='status'>Check your local inbox</p>")
+}
+
+priv fn local_mail_activate_form(req: http.Request) -> http.Response needs { std.sys.Random } {
+    let ticket = req.param(0) ?? return local_mail_html(404, "Missing", html"<p id='status'>Missing</p>")
+    if !local_mail_hex64(ticket) { return local_mail_html(404, "Missing", html"<p id='status'>Missing</p>") }
+    let token = local_mail_form_token(req)
+    let body = html"""
+<h1>Confirm sign-up</h1>
+<form method="post" action="/mail-auth/activate">
+  <input type="hidden" name="form_token" value="$token">
+  <input type="hidden" name="ticket" value="$ticket">
+  <button id="activate-submit" type="submit">Confirm email</button>
+</form>
+"""
+    local_mail_html(200, "Confirm", body, local_mail_form_cookie(token))
+}
+
+priv fn local_mail_activate(req: http.Request) -> http.Response needs { sql.Db, std.sys.Fs, vamp_web.Attempts, vamp_web.AccountProvider } {
+    let values = local_mail_form(req, ["form_token", "ticket"]) ?? return local_mail_html(400, "Invalid", html"<p id='status'>Invalid form</p>")
+    if !local_mail_csrf(req, values[0]) { return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>") }
+    let ticket = values[1].clone()
+    if !local_mail_hex64(ticket) { return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>") }
+    let digest = local_mail_sha(ticket)
+    let row = local_directory_find_ticket(digest) ?? return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>")
+    let activated: Option<bool> = try { vamp_server.activate_account(row.address.clone(), ticket)? }
+    if !(activated ?? false) {
+        return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>")
+    }
+    if !local_directory_activate(row.address) {
+        return local_mail_html(500, "Unavailable", html"<p id='status'>Unavailable</p>")
+    }
+    local_mail_redirect("/mail-auth/activated")
+}
+
+priv fn local_mail_signin(req: http.Request)
+    -> http.Response needs { sql.Db, vamp_web.SessionClock, vamp_web.SessionTokens, vamp_web.Attempts, vamp_web.AccountProvider } {
+    let values = local_mail_form(req, ["form_token", "address", "password"]) ?? return local_mail_html(400, "Invalid", html"<p id='status'>Invalid form</p>")
+    if !local_mail_csrf(req, values[0]) { return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>") }
+    let visit = vamp_server.sign_in_device(values[1], values[2], local_mail_policy()) ?? return local_mail_html(403, "Denied", html"<p id='status'>Unable to sign in</p>")
+    let cookie = vamp_web.session_cookie(visit.handle, local_mail_policy()) ?? return local_mail_html(500, "Unavailable", html"<p id='status'>Session unavailable</p>")
+    local_mail_redirect("/mail-auth/account", cookie)
+}
+
+priv fn local_mail_account(req: http.Request) -> http.Response needs { sql.Db, vamp_web.SessionClock } {
+    let parsed = vamp_web.session_handle(req.header("Cookie") ?? "") ?? return local_mail_html(403, "Denied", html"<p id='status'>Sign in required</p>")
+    let handle = parsed ?? return local_mail_html(403, "Denied", html"<p id='status'>Sign in required</p>")
+    let pair = vamp_server.account_devices(handle, local_mail_policy()) ?? return local_mail_html(403, "Denied", html"<p id='status'>Sign in required</p>")
+    let token = pair.0.form_token.clone()
+    let body = html"""
+<h1 id="account-title">Account active</h1>
+<form method="post" action="/mail-auth/recovery">
+  <input type="hidden" name="form_token" value="$token">
+  <button id="recovery-submit" type="submit">Email reset code</button>
+</form>
+"""
+    local_mail_html(200, "Account", body, local_mail_form_cookie(token))
+}
+
+priv fn local_mail_recovery(req: http.Request) -> http.Response needs { sql.Db, vamp_web.SessionClock, vamp_web.Events } {
+    let values = local_mail_form(req, ["form_token"]) ?? return local_mail_html(400, "Invalid", html"<p id='status'>Invalid form</p>")
+    if !local_mail_csrf(req, values[0]) { return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>") }
+    let parsed = vamp_web.session_handle(req.header("Cookie") ?? "") ?? return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>")
+    let handle = parsed ?? return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>")
+    let pair = vamp_server.account_devices(handle, local_mail_policy()) ?? return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>")
+    let actor = pair.0.actor ?? return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>")
+    let record_id = actor.to_i64()
+    let key = "recovery:$record_id:${values[0]}"
+    let queued: Option<(i64, vamp_web.PendingChanges)> = try {
+        sql.tx_write(|mut tx: sql.Tx| -> (i64, vamp_web.PendingChanges) {
+            let pending = vamp_web.PendingChanges {}
+            let job = vamp_web.record_job("LocalRecoveryMail", record_id, queue: "mail", key: .Some(key))
+            let id = vamp_server.enqueue_in(tx, fixture_jobs(), job, mut pending)?
+            (id, pending)
+        })?
+    }
+    let (_id, changes) = queued ?? return local_mail_html(503, "Unavailable", html"<p id='status'>Try again</p>")
+    changes.dispatch()
+    local_mail_html(202, "Recovery requested", html"<p id='status'>If the account is eligible, check your local inbox.</p>")
+}
+
+priv fn local_mail_reset_form(req: http.Request) -> http.Response needs { std.sys.Random } {
+    let token = local_mail_form_token(req)
+    let body = html"""
+<h1>Reset password</h1>
+<form method="post" action="/mail-auth/reset">
+  <input type="hidden" name="form_token" value="$token">
+  <label>Email <input id="reset-address" type="email" name="address" required></label>
+  <label>Recovery code <input id="reset-code" type="password" name="code" required></label>
+  <label>New password <input id="reset-password" type="password" name="password" required></label>
+  <button id="reset-submit" type="submit">Reset password</button>
+</form>
+"""
+    local_mail_html(200, "Reset password", body, local_mail_form_cookie(token))
+}
+
+priv fn local_mail_reset(req: http.Request)
+    -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random, vamp_web.SessionClock, vamp_web.AccountProvider, vamp_web.Attempts } {
+    let values = local_mail_form(req, ["form_token", "address", "code", "password"]) ?? return local_mail_html(400, "Invalid", html"<p id='status'>Invalid form</p>")
+    if !local_mail_csrf(req, values[0]) { return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>") }
+    if !local_mail_password_valid(values[3]) { return local_mail_html(403, "Denied", html"<p id='status'>Unable to reset</p>") }
+    let address = values[1].clone()
+    let code = values[2].clone()
+    let password = values[3].clone()
+    let salt = local_mail_random_hex() ?? return local_mail_html(500, "Unavailable", html"<p id='status'>Unavailable</p>")
+    let digest = local_mail_password_digest(salt, password)
+    let redeemed: Option<bool> = try { vamp_server.redeem_account(address.clone(), password, code)? }
+    if !(redeemed ?? false) { return local_mail_html(403, "Denied", html"<p id='status'>Unable to reset</p>") }
+    if !local_directory_set_password(address, salt, digest) {
+        return local_mail_html(500, "Unavailable", html"<p id='status'>Unable to reset</p>")
+    }
+    local_mail_redirect("/mail-auth/reset-complete", vamp_web.clear_session_cookie(local_mail_policy()))
+}
+
+priv fn fixture_jobs() -> Vec<vamp_web.JobKind> {
+    [vamp_web.JobKind { name: "LocalRecoveryMail" }]
+}
+
+priv fn fixture_dispatch(req: http.Request) -> http.Response
+    needs { sql.Db, std.sys.Fs, std.sys.Random, AppMail, vamp_web.AccountProvider, vamp_web.SessionTokens,
+            vamp_web.SessionClock, vamp_web.Attempts, vamp_web.Events } {
+    let route = req.route_id.to_u64()
+    if route == 1 { return local_mail_home_form(req) }
+    if route == 3 { return local_mail_activate_form(req) }
+    if route == 5 { return local_mail_html(200, "Activated", html"<p id='status'>Account activated</p>") }
+    if route == 7 { return local_mail_account(req) }
+    if route == 9 { return local_mail_reset_form(req) }
+    if route == 11 { return local_mail_html(200, "Reset complete", html"<p id='status'>Password reset complete</p>") }
+    if req.method() != .Post { return local_mail_html(404, "Missing", html"<p id='status'>Not found</p>") }
+    if route == 2 {
+        let host = local_mail_host(req) ?? return local_mail_html(403, "Denied", html"<p id='status'>Denied</p>")
+        return local_mail_signup(req, host)
+    }
+    if route == 4 { return local_mail_activate(req) }
+    if route == 6 { return local_mail_signin(req) }
+    if route == 8 { return local_mail_recovery(req) }
+    if route == 10 { return local_mail_reset(req) }
+    local_mail_html(404, "Missing", html"<p id='status'>Not found</p>")
+}
+
+priv layer FixtureHttp: http.App needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, AppMail } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/mail-auth", 1)?
+        router.add(.Post, "/mail-auth/signup", 2)?
+        router.add(.Get, "/mail-auth/activate/{ticket}", 3)?
+        router.add(.Post, "/mail-auth/activate", 4)?
+        router.add(.Get, "/mail-auth/activated", 5)?
+        router.add(.Post, "/mail-auth/signin", 6)?
+        router.add(.Get, "/mail-auth/account", 7)?
+        router.add(.Post, "/mail-auth/recovery", 8)?
+        router.add(.Get, "/mail-auth/reset", 9)?
+        router.add(.Post, "/mail-auth/reset", 10)?
+        router.add(.Get, "/mail-auth/reset-complete", 11)?
+        router.add(.Get, "/ready", 12)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        if req.route_id == 12 { return http.Response.empty(200) }
+        provide { LocalMailClock, LocalMailTokens, LocalMailAccounts,
+                  vamp_web.Attempts.Window(120, 60_000), vamp_web.Events.Disabled } {
+            fixture_dispatch(req)
+        }
+    }
+}
+"#
+
+priv const LOCAL_MAIL_SERVER_MAIN: str = r#"namespace mailfixture_srv
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 2 || args[0] != "serve" { return 2 }
+    let db = args[1].clone()
+    let code: u8 = try {
+        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live,
+                  std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live } {
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer { let _ = try signals.close() }
+            provide { sql.sqlite.Open(db, busy_ms: 5000) } {
+                provide { LocalInboxMail, LocalMailSpool, FixtureHttp } {
+                    provide { http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.WorkerLane.None,
+                              http.PipeLane.None, std.tasks.PoolTasks } {
+                        let (server, handle) = vamp_server.bind(.{ port: 0, drain_ms: 5_000 })?
+                        defer handle.release()
+                        vamp_server.serve(move server, signals, .None)?
+                        0u8
+                    }
+                }
+            }
+        }
+    } catch {
+        _ => 1u8,
+    }
+    code
+}
+"#

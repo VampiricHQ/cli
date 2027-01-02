@@ -17,36 +17,102 @@ priv fn inbox_problem() -> Diagnostic {
         message: "Cannot use the private local inbox. Check the file, directory permissions and any concurrent delivery." }
 }
 
-priv fn valid_notice(item: MailNotice) -> bool {
-    // App workers can contribute fictional deliveries without making arbitrary
-    // application events executable through the account test command.
+priv const SPOOL_DIR: str = "tmp/vamp-mail/spool"
+priv const SPOOL_MAX_FILES: u64 = 256
+
+priv fn stored_notice_valid(item: MailNotice) -> bool {
+    // App processes and workers can contribute fictional deliveries without
+    // making arbitrary application events executable through `mail test`.
     let event = item.kind.strip_prefix("app.") ?? ""
     let custom = event.len() <= 48 && valid_identifier(event)
     item.version == 1 && (item.kind == "signup" || item.kind == "reset" || custom) &&
-        item.letter.recipient == "alex@example.invalid" && item.letter.sender.ends_with(".invalid") &&
+        item.letter.recipient.ends_with(".invalid") && item.letter.sender.ends_with(".invalid") &&
         (try vamp_web.validate_mail(item.letter)) is .Ok(_) && std.json.encode(item).len() <= NOTICE_BYTES
+}
+
+priv fn valid_notice(item: MailNotice) -> bool {
+    stored_notice_valid(item) && item.letter.recipient == "alex@example.invalid"
+}
+
+priv fn spool_entry_name(name: str) -> bool {
+    if name.len() != 69 || !name.ends_with(".json") { return false }
+    for i in 0..64 {
+        let b = name.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv struct DatedNotice { at_ns: i64, seq: u64, item: MailNotice }
+
+priv fn read_legacy_notices(dir: str, mut dated: Vec<DatedNotice>) needs { std.sys.Fs } fails { Diagnostic } {
+    let issue = inbox_problem()
+    if !(inspect_path(dir, "inbox.json", false) ?? fail issue) { return }
+    let path = "$dir/inbox.json"
+    let info = std.sys.Fs.lstat(path) ?? fail issue
+    if info.kind != .File || info.nlink != 1 || (info.mode & 63) != 0 { fail issue }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAIL_LIMIT * (NOTICE_BYTES + 1) + 16) ?? fail issue
+    let inbox = std.json.decode_bytes<MailInbox>(bytes) ?? fail issue
+    if inbox.messages.len() > MAIL_LIMIT { fail issue }
+    let i = 0u64
+    for item in inbox.messages {
+        let owned = item.clone()
+        if !valid_notice(owned) { fail issue }
+        dated.push(DatedNotice { at_ns: info.modified.ns - i.to_i64(), seq: i, item: owned })
+        i += 1
+    }
+}
+
+priv fn read_spool_notices(root: str, mut dated: Vec<DatedNotice>, next_seq: u64) needs { std.sys.Fs } fails { Diagnostic } {
+    let issue = inbox_problem()
+    if !(inspect_path(root, SPOOL_DIR, true) ?? fail issue) { return }
+    let dir = "$root/$SPOOL_DIR"
+    let dir_info = std.sys.Fs.lstat(dir) ?? fail issue
+    if dir_info.kind != .Dir || (dir_info.mode & 63) != 0 { fail issue }
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(dir) ?? fail issue {
+        if spool_entry_name(entry.name) { names.push(entry.name.clone()) }
+    }
+    if names.len() > SPOOL_MAX_FILES * 2 { fail issue }
+    let seq = next_seq
+    for name in names {
+        let path = "$dir/$name"
+        let info = std.sys.Fs.lstat(path) ?? fail issue
+        if info.kind != .File || info.nlink != 1 || (info.mode & 63) != 0 { fail issue }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, NOTICE_BYTES + 1) ?? fail issue
+        let item = std.json.decode_bytes<MailNotice>(bytes) ?? fail issue
+        let text = std.bytes.to_str(bytes.view_of()) ?? fail issue
+        if std.json.encode(item) != text || !stored_notice_valid(item) { fail issue }
+        dated.push(DatedNotice { at_ns: info.modified.ns, seq, item })
+        seq += 1
+    }
 }
 
 priv fn read_inbox(root: str) -> MailInbox needs { std.sys.Fs } fails { Diagnostic } {
     let issue = inbox_problem()
-    let empty = MailInbox { messages: [] }
-    if !(inspect_path(root, MAIL_DIR, true) ?? fail issue) { return empty }
+    if !(inspect_path(root, MAIL_DIR, true) ?? fail issue) { return MailInbox { messages: [] } }
     let dir = "$root/$MAIL_DIR"
     if ((std.sys.Fs.lstat(dir) ?? fail issue).mode & 63) != 0 { fail issue }
-    if !(inspect_path(dir, "inbox.json", false) ?? fail issue) { return empty }
-    let path = "$dir/inbox.json"
-    let info = std.sys.Fs.lstat(path) ?? fail issue
-    if info.nlink > 1 || (info.mode & 63) != 0 { fail issue }
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAIL_LIMIT * (NOTICE_BYTES + 1) + 16) ?? fail issue
-    let inbox = std.json.decode_bytes<MailInbox>(bytes) ?? fail issue
-    if inbox.messages.len() > MAIL_LIMIT { fail issue }
-    for item in inbox.messages { if !valid_notice(item) { fail issue } }
-    inbox
+    let dated: Vec<DatedNotice> = []
+    read_legacy_notices(dir, mut dated)?
+    read_spool_notices(root, mut dated, 10_000)?
+    MailInbox { messages: newest_notices(mut dated, MAIL_LIMIT) }
+}
+
+priv fn newest_notices(mut dated: Vec<DatedNotice>, limit: u64) -> Vec<MailNotice> {
+    dated.sort_by { a, b => if a.at_ns != b.at_ns { b.at_ns.cmp(a.at_ns) } else { a.seq.cmp(b.seq) } }
+    let messages: Vec<MailNotice> = []
+    for entry in dated {
+        if messages.len() == limit { break }
+        messages.push(entry.item.clone())
+    }
+    messages
 }
 
 priv fn inbox_reply(inbox: MailInbox) -> Reply {
     let count = inbox.messages.len()
-    let summary = if count == 0 { "The offline inbox is empty." } else { "Offline inbox · newest first" }
+    // Terminal output never includes subjects, bodies, addresses or private links.
+    let summary = if count == 0 { "The offline inbox is empty (0 messages)." } else { "Offline inbox · $count message(s), newest first" }
     success("mail inbox", Data { summary, count: .Some(count), inbox: .Some(inbox.clone()) })
 }
 

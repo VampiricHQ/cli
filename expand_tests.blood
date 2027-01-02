@@ -29,7 +29,9 @@ test "installed template revisions include typed routes, migrations and asset UR
     assert generator_template("generate model") == 4
     assert generator_template("generate controller") == 2
     assert generator_template("generate engine") == 2
-    assert generator_template("generate job") == 2
+    assert generator_template("generate job") == 3
+    assert generator_template("generate mailer") == 2
+    assert generator_template("generate mailbox") == 2
     assert generator_template("generate scaffold") == 14
     assert generator_template("generate behavior") == 1
     assert generator_template("generate route") == 5

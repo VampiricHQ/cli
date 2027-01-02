@@ -39,6 +39,144 @@ priv fn reset_notice(target: vamp_web.MailTarget) -> Option<vamp_web.MailEnvelop
     })
 }
 
+// vamp:local-mail 1
+// Shared project-local spool for messages from the running server and its
+// workers. The filesystem writer has no network capability and only accepts
+// reserved .invalid addresses, so it cannot send external mail.
+priv const LOCAL_MAIL_MAX_BYTES: u64 = 16_384
+priv const LOCAL_MAIL_SPOOL_MAX: u64 = 256
+
+@derive(std.Json)
+priv struct LocalMailNotice { version: u64 = 1, kind: str, letter: vamp_web.MailEnvelope }
+
+priv struct StagedLocalMail { key: str, kind: str, letter: vamp_web.MailEnvelope }
+priv struct LocalMailBook { items: Vec<StagedLocalMail> = [] }
+
+priv service MailSpool {
+    fn stage(key: str, kind: str, letter: vamp_web.MailEnvelope)
+    fn take() -> Vec<StagedLocalMail>
+    fn flush()
+}
+
+priv fn drop_local_mail_book(move state: std.sync.Mutex<LocalMailBook>) {
+    let _ = std.sync.Mutex.into_inner<LocalMailBook>(move state)
+}
+
+priv layer LocalMailSpool: MailSpool needs { std.sys.Fs, std.sys.Env } {
+    let state: std.sync.Mutex<LocalMailBook> = std.sync.Mutex.new(LocalMailBook {})
+    defer drop_local_mail_book(move state)
+
+    fn stage(key: str, kind: str, letter: vamp_web.MailEnvelope) {
+        let _ = std.sync.Mutex.with<LocalMailBook, bool>(state, |mut book: LocalMailBook| -> bool {
+            if book.items.len() < 64 { book.items.push(StagedLocalMail { key: key.clone(), kind: kind.clone(), letter: letter.clone() }) }
+            true
+        })
+    }
+
+    fn take() -> Vec<StagedLocalMail> {
+        std.sync.Mutex.with<LocalMailBook, Vec<StagedLocalMail>>(state, |mut book: LocalMailBook| -> Vec<StagedLocalMail> {
+            std.mem.take(mut book.items)
+        })
+    }
+
+    fn flush() {
+        let items = std.sync.Mutex.with<LocalMailBook, Vec<StagedLocalMail>>(state, |mut book: LocalMailBook| -> Vec<StagedLocalMail> {
+            std.mem.take(mut book.items)
+        })
+        for item in items { let _ = local_mail_write(item.kind, item.key, item.letter) }
+    }
+}
+
+priv fn local_mail_kind(kind: str) -> bool {
+    if kind == "signup" || kind == "reset" { return true }
+    let event = kind.strip_prefix("app.") ?? return false
+    if event.is_empty() || event.len() > 48 { return false }
+    for part in event.split("_") {
+        if part.is_empty() { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < 'a' || b > 'z' { return false }
+        }
+    }
+    true
+}
+
+priv fn local_mail_spool_file(name: str) -> bool {
+    if name.len() != 69 || !name.ends_with(".json") { return false }
+    for i in 0..64 {
+        let b = name.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn local_mail_private_dir(path: str, private: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.sys.Fs.lstat(path)) is .Err(_) {
+        std.sys.Fs.create_dir_mode(path, 448)?
+    }
+    let info = std.sys.Fs.lstat(path)?
+    if info.kind != .Dir { return false }
+    if private && (info.mode & 63) != 0 { return false }
+    true
+}
+
+priv fn local_mail_write(kind: str, key: str, letter: vamp_web.MailEnvelope)
+    -> bool needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("VAMP_LOCAL_MAIL") == .Some("0") { return false }
+    if !local_mail_kind(kind) || key.is_empty() || key.len() > 192 { return false }
+    if !letter.sender.ends_with(".invalid") || !letter.recipient.ends_with(".invalid") { return false }
+    if (try vamp_web.validate_mail(letter)) is .Err(_) { return false }
+    let encoded = std.json.encode(LocalMailNotice { kind: kind.clone(), letter: letter.clone() })
+    if encoded.len() > LOCAL_MAIL_MAX_BYTES { return false }
+    let digest = std.enc.hex_str(std.crypto.sha256("vamp-local-mail-v1\n$kind\n$key"))
+    let dir = "tmp/vamp-mail/spool"
+    let target = "$dir/$digest.json"
+    let part = "$dir/.$digest.part"
+    let saved: bool = try {
+        if !local_mail_private_dir("tmp", false)? || !local_mail_private_dir("tmp/vamp-mail", true)? ||
+           !local_mail_private_dir(dir, true)? { return false }
+        let lock = std.sys.Fs.try_lock_path("$dir/.lock") ?? return false
+        let .Some(guard) = lock else { return false }
+        defer guard.release()
+        if (try std.sys.Fs.lstat(target)) is .Ok(info) {
+            if info.kind != .File || info.nlink != 1 || (info.mode & 63) != 0 { return false }
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(target, LOCAL_MAIL_MAX_BYTES + 1) ?? return false
+            return (std.bytes.to_str(bytes.view_of()) ?? "") == encoded
+        }
+        if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 384)?
+        let written = try std.sys.Fs.write_all(fd, encoded)
+        std.sys.Fs.close(move fd)?
+        if written is .Err(error) { fail error }
+        std.sys.Fs.rename(part, target)?
+        let names: Vec<str> = []
+        for entry in std.sys.Fs.list(dir)? {
+            if local_mail_spool_file(entry.name) { names.push(entry.name.clone()) }
+        }
+        names.sort_by { a, b => a.cmp(b) }
+        if names.len() > LOCAL_MAIL_SPOOL_MAX {
+            let excess = names.len() - LOCAL_MAIL_SPOOL_MAX
+            for i in 0..excess { std.sys.Fs.remove("$dir/${names[i]}")? }
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    saved
+}
+
+priv layer LocalInboxMail: AppMail needs { std.sys.Fs, std.sys.Env } {
+    fn deliver(key: str, target: vamp_web.MailTarget, letter: vamp_web.MailEnvelope) -> Option<vamp_web.MailEnvelope> {
+        if !letter.sender.ends_with(".invalid") || !letter.recipient.ends_with(".invalid") { return .None }
+        let recorder = vamp_web.RecordingMail.new()
+        if recorder.deliver(key, target, letter) != .Accepted { return .None }
+        let saved = recorder.messages()[0].clone()
+        let kind = if key.starts_with("signup") { "signup" } else if key.starts_with("reset") { "reset" } else { "app.account" }
+        if !local_mail_write(kind, key, saved) { return .None }
+        .Some(saved)
+    }
+}
+
 @derive(std.Json)
 priv struct OfflineNotice { version: u64 = 1, kind: str, letter: vamp_web.MailEnvelope }
 
