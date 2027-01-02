@@ -156,7 +156,24 @@ priv fn server_command(app: Project, options: ServerOptions, watching: bool = fa
     let cmd = tool_command(app.root, "${app.root}/tmp/bin/${app.name}", move args)
     let env = cmd.env ?? []
     for item in move runtime_environment(app.root, options.max_request_bytes, options.requests_per_minute)? { env.push(item) }
-    if !watching { forward_app_settings(mut env)? }
+    if !watching {
+        forward_app_settings(mut env)?
+        // The operator opts in for this invocation. Keep the store out of the
+        // common tool and runtime environments used for builds and workers.
+        if options.editor && options.tls_cert is .Some && std.sys.Env.var("VAMP_BACKEND_STORE") is .Some(store) {
+            if !store.starts_with("/") || store == "/" || !tls_path(store) || std.path.normalize(store) != store {
+                fail Diagnostic { code: "VAMP_BACKEND_STORE", message: "Use an absolute local directory without dot segments for VAMP_BACKEND_STORE." }
+            }
+            env.push("VAMP_BACKEND_STORE=$store")
+            if std.sys.Env.var("VAMP_BACKEND_MAINTENANCE") is .Some(path) {
+                let invalid = Diagnostic { code: "VAMP_BACKEND_MAINTENANCE",
+                    message: "Set VAMP_BACKEND_MAINTENANCE to the absolute path of the trusted maintenance executable." }
+                if !path.starts_with("/") || !tls_path(path) || std.path.normalize(path) != path { fail invalid }
+                let program = backend_executable(app.root, path, "VAMP_BACKEND_MAINTENANCE") ?? fail invalid
+                env.push("VAMP_BACKEND_MAINTENANCE=$program")
+            }
+        }
+    }
     cmd.env = .Some(env)
     cmd.timeout_ns = 0
     cmd
@@ -316,7 +333,8 @@ priv fn server_commands() -> Vec<Command> {
     for name in ["server", "dev"] {
         let info = CommandInfo {
             path: name.clone(), usage: "vamp $name [--port N] [--database PATH] [--tls-cert PATH --tls-key PATH] [--editor] [--workers N] [--max-in-flight N] [--drain-ms N] [--realtime off|sse] [--max-request-bytes N] [--requests-per-minute N]",
-            description: if name == "dev" { "Restart on source changes." } else { "Run the local server." },
+            description: if name == "dev" { "Restart on source changes." }
+                else { "Run the local server. Only an HTTPS editor receives VAMP_BACKEND_STORE and, when that store is set, the optional VAMP_BACKEND_MAINTENANCE executable." },
             arguments: ["[--port N]", "[--database PATH]", "[--tls-cert PATH --tls-key PATH]", "[--editor]", "[--workers N]", "[--max-in-flight N]", "[--drain-ms N]", "[--realtime off|sse]", "[--max-request-bytes N]", "[--requests-per-minute N]"],
             requires_app: true, examples: ["vamp $name --port 3000", "vamp $name --workers 2 --max-in-flight 8 --drain-ms 5000 --realtime sse",
                 "vamp $name --tls-cert ../cert.pem --tls-key ../key.pem"],

@@ -5,9 +5,17 @@ priv const BRANCH_REPORT_BYTES: u64 = 16_384
 // The operator uses hc_schema.policy_alias for branch names, the same
 // grammar as a history alias. A branch always selects an explicit instant.
 priv fn branch_arguments(verb: str, fields: [str]) -> bool {
-    if verb == "branch-list" { return fields.len() == 1 }
+    if verb == "branch-list" || verb == "branch-reap" { return fields.len() == 1 }
     if fields.len() < 2 || !history_alias(fields[1]) { return false }
     match verb {
+        "branch-lease-plan" | "branch-lease" => {
+            if verb == "branch-lease-plan" {
+                if fields.len() != 4 { return false }
+            } else if fields.len() != 5 || !protection_digest(fields[4]) { return false }
+            let expiry = std.num.parse_i64(fields[3]) ?? return false
+            fields[2] != "latest" && protection_time(fields[2]) &&
+                expiry > 0 && expiry <= 9_223_372_036 && "$expiry" == fields[3]
+        },
         "branch-plan" | "branch-hold" => {
             if verb == "branch-plan" {
                 if fields.len() != 3 { return false }
@@ -36,6 +44,17 @@ priv fn branch_release_process(program: str, args: Vec<str>) -> std.sys.Command 
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
+priv struct BranchTerm {
+    id: str
+    expires_at: i64
+}
+
+priv fn branch_term(term: BranchTerm) -> bool {
+    protection_digest(term.id) && term.expires_at > 0 && term.expires_at <= 9_223_372_036
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
 priv struct BranchReview {
     status: str
     branch: str
@@ -45,6 +64,7 @@ priv struct BranchReview {
     objects: u64
     bytes: u64
     approval: str
+    @std.Json(omit_empty) lease: Option<BranchTerm> = .None
 }
 
 @derive(std.Json)
@@ -56,23 +76,33 @@ priv struct BranchHold {
     copy_id: str
     objects: u64
     bytes: u64
+    @std.Json(omit_empty) lease: Option<BranchTerm> = .None
 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct BranchList { branches: Vec<BranchHold> }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BranchExpiry { checked_at: i64, expired: Vec<BranchHold> }
+
 priv fn branch_evidence(at_ns: i64, sequence: u64, copy_id: str, objects: u64, bytes: u64) -> bool {
     at_ns >= 0 && sequence > 0 && cleanup_approval(copy_id) && objects > 0 && objects <= 4096 &&
         bytes > 0 && bytes <= 1_073_741_824
 }
 
-priv fn branch_list_result(raw: str) -> bool {
-    let list = std.json.decode<BranchList>(raw) ?? return false
-    if list.branches.len() > 16 || std.json.encode(list) != raw { return false }
+priv fn branch_records(branches: [BranchHold], reaped: Option<i64>) -> bool {
+    if branches.len() > 16 { return false }
     let seen = Vec.new<str>()
+    let leases = Vec.new<str>()
     let total = 0u64
-    for hold in list.branches {
+    for hold in branches {
+        if hold.lease is .Some(term) {
+            if !branch_term(term) || leases.contains(term.id) { return false }
+            if reaped is .Some(now) && now < term.expires_at { return false }
+            leases.push(term.id.clone())
+        } else if reaped.is_some() { return false }
         if !history_alias(hold.branch) || seen.contains(hold.branch) ||
             !branch_evidence(hold.at_ns,hold.sequence,hold.copy_id,hold.objects,hold.bytes) { return false }
         seen.push(hold.branch.clone())
@@ -84,11 +114,28 @@ priv fn branch_list_result(raw: str) -> bool {
 
 priv fn branch_result(args: [str], raw: str) -> bool {
     if raw.len() > BRANCH_REPORT_BYTES || args.len() < 3 || !branch_arguments(args[1],args[2..]) { return false }
-    if args[1] == "branch-list" { return branch_list_result(raw) }
+    if args[1] == "branch-list" {
+        let list = std.json.decode<BranchList>(raw) ?? return false
+        return std.json.encode(list) == raw && branch_records(list.branches,.None)
+    }
+    if args[1] == "branch-reap" {
+        let report = std.json.decode<BranchExpiry>(raw) ?? return false
+        return report.checked_at >= 0 && report.checked_at <= 10_000_000_000 &&
+            std.json.encode(report) == raw && branch_records(report.expired,.Some(report.checked_at))
+    }
     let report = std.json.decode<BranchReview>(raw) ?? return false
     if report.branch != args[3] || !protection_digest(report.approval) ||
         !branch_evidence(report.at_ns,report.sequence,report.copy_id,report.objects,report.bytes) ||
         std.json.encode(report) != raw { return false }
+    if report.lease is .Some(term) {
+        if !branch_term(term) || term.id == report.approval { return false }
+        if args[1] == "branch-lease" || args[1] == "branch-lease-plan" {
+            if "${report.at_ns}" != args[4] || "${term.expires_at}" != args[5] { return false }
+            if args[1] == "branch-lease" { return report.status == "held" && report.approval == args[6] }
+            return report.status == "review"
+        }
+        if !args[1].starts_with("branch-release") { return false }
+    }
     match args[1] {
         "branch-plan" => report.status == "review" && "${report.at_ns}" == args[4],
         "branch-hold" => report.status == "held" && "${report.at_ns}" == args[4] && report.approval == args[5],

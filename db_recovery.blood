@@ -28,8 +28,14 @@ priv fn db_recovery_commands() -> Vec<Command> {
         ("graph-outgoing", "EARLIER CURRENT ACCESS_FILE SEARCH_FILE",
             "Find the parents an earlier SQL row referenced and check their current revisions with recovery_outgoing=1.",
             "before current access.json outgoing.json"),
+        ("graph-incoming-keys", "EARLIER CURRENT ACCESS_FILE SEARCH_FILE NEW_DIRECTORY",
+            "Save the matching primary keys in a new private directory using recovery_key_search=1.",
+            "before current access.json incoming.json private-children"),
+        ("graph-outgoing-keys", "EARLIER CURRENT ACCESS_FILE SEARCH_FILE NEW_DIRECTORY",
+            "Save the earlier parent keys in a new private directory using recovery_key_search=1.",
+            "before current access.json outgoing.json private-parents"),
         ("graph-plan", "EARLIER CURRENT NEW_DIRECTORY ACCESS_FILE SELECTION_FILE",
-            "Rehearse recovery of 2 to 16 connected SQL rows using a trusted operator with recovery_graph=1.",
+            "Rehearse recovery of up to 16 connected SQL rows using a trusted operator with recovery_graph=1.",
             "before current recovered access.json graph.json"),
         ("graph-preview", "PRIVATE_PLAN_FILE",
             "Export numbered rows and dependencies for Studio using a trusted operator with recovery_graph=1.",
@@ -55,7 +61,8 @@ priv fn db_recovery_commands() -> Vec<Command> {
         examples.push(example.clone())
         commands.push(Command { handler: .DbRecovery, info: CommandInfo {
             path: name.clone(), usage: "vamp $name $fields", arguments: fields.split(" "),
-            description: description.clone(), examples: [example], mutating: verb == "apply" || verb.ends_with("-apply")
+            description: description.clone(), examples: [example],
+            mutating: verb == "apply" || verb.ends_with("-apply") || verb.ends_with("-keys")
         } })
     }
     commands.push(Command { handler: .DbRecovery, info: CommandInfo {
@@ -72,6 +79,9 @@ priv fn parse_db_recovery(info: CommandInfo, args: Vec<str>) -> Action {
     let valid = if preview { args.len() == 1 }
     else if info.path == "db recovery graph-incoming" || info.path == "db recovery graph-outgoing" {
         args.len() == 4 && args[2] != "studio"
+    }
+    else if info.path == "db recovery graph-incoming-keys" || info.path == "db recovery graph-outgoing-keys" {
+        args.len() == 5 && args[2] != "studio"
     }
     else if info.path == "db recovery related-plan" || info.path == "db recovery related-apply" ||
         info.path == "db recovery graph-plan" || info.path == "db recovery graph-apply" {
@@ -304,6 +314,9 @@ priv fn recovery_probe(args: [str]) -> (str, str) {
     let verb = args[1]
     if verb == "graph-incoming" { return ("--incoming-version", "recovery_incoming=1") }
     if verb == "graph-outgoing" { return ("--outgoing-version", "recovery_outgoing=1") }
+    if verb == "graph-incoming-keys" || verb == "graph-outgoing-keys" {
+        return ("--key-search-version", "recovery_key_search=1")
+    }
     if verb.starts_with("graph-") { return ("--graph-version", "recovery_graph=1") }
     if verb.starts_with("related-") { return ("--related-version", "recovery_related=1") }
     if verb == "row-list" || (verb == "row-plan" && args.len() == 9) {
@@ -332,9 +345,11 @@ priv fn recovery_output(name: str, args: [str], result: std.sys.BytesOutput) -> 
     let row = args.len() >= 2 && args[1].starts_with("row-")
     let listing = row && args[1] == "row-list"
     let discovery = args.len() >= 2 && (args[1] == "graph-incoming" || args[1] == "graph-outgoing")
+    let exporting = args.len() >= 2 && (args[1] == "graph-incoming-keys" || args[1] == "graph-outgoing-keys")
     let bad = Diagnostic { code: "VAMP_RECOVERY_REPORT",
         message: if listing { "The operator did not return a matching Studio row comparison." }
             else if discovery { "The operator did not return a complete list of references." }
+            else if exporting { "The key export could not be verified. Keep any new directory isolated and retry with a fresh path." }
             else if preview { "The operator did not return a valid recovery preview." }
             else { "The operator did not return a complete matching receipt. Keep any new directory isolated." } }
     if result.spawn is .Some || result.truncated || result.timed_out ||
@@ -343,6 +358,7 @@ priv fn recovery_output(name: str, args: [str], result: std.sys.BytesOutput) -> 
         return usage_error(name, code: "VAMP_RECOVERY_USAGE",
             message: if listing { "Check both backups, the project, table and optional private title file." }
                 else if discovery { "Check backup ancestry, the current access file and the parent and child grants in the search file." }
+                else if exporting { "Check backup ancestry, current grants and the version 2 search. Choose a fresh output directory." }
                 else if preview && row { "Supply the private JSON plan from vamp db recovery row-plan." }
                 else if preview && args[1] == "graph-preview" {
                     "Supply the private JSON plan from vamp db recovery graph-plan."
@@ -366,6 +382,7 @@ priv fn recovery_output(name: str, args: [str], result: std.sys.BytesOutput) -> 
     if result.status != .Code(0) {
         return failure(name, Diagnostic { code: "VAMP_RECOVERY_FAILED",
             message: if listing || discovery { "Check backup integrity, private file permissions and available space." }
+                else if exporting { "Check permissions, backup integrity and free space. Keep any new directory isolated and retry with a fresh path." }
                 else if preview { "Check the private plan file, permissions and review approval." }
                 else { "Check the backup, current permissions, free space and approval. Keep any new directory isolated." } })
     }

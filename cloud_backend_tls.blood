@@ -1,0 +1,27 @@
+namespace vamp
+
+// The trusted runtime writes the local identity. Only the host and lifetime
+// are public results. The CLI never opens the certificate or key files.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct BackendTlsReport {
+    host: str
+    valid_for_seconds: u64
+}
+
+priv fn backend_tls_reply(raw: [u8]) -> Reply fails { Diagnostic } {
+    let report = std.json.decode_bytes<BackendTlsReport>(raw) ?? fail backend_runtime_invalid()
+    if report.host != "127.0.0.1" || report.valid_for_seconds != 86_400 { fail backend_runtime_invalid() }
+    success("cloud backend tls", Data {
+        summary: "Created a one-day TLS identity for 127.0.0.1. Trust the public CA for this connection and keep the private key on the server.",
+        backend_tls: .Some(report),
+    })
+}
+
+// Only inspection discovers the scheme. Both launch modes must receive the
+// exact scheme they requested, including the canonical default port.
+priv fn backend_api_url(project: u64, port: u16, tls: bool) -> str {
+    let scheme = if tls { "https" } else { "http" }
+    let suffix = if (tls && port == 443) || (!tls && port == 80) { "" } else { ":$port" }
+    "$scheme://127.0.0.1$suffix/api/v1/$project"
+}

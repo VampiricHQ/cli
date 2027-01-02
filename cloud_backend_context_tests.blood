@@ -1,0 +1,376 @@
+namespace vamp
+
+priv const ENTRY_PATH: str = "/cli/v1/backends/7/environments/staging/enter"
+priv const CHILD_EDITOR: str = "https://127.0.0.1:4382"
+
+priv fn entry_child() -> EnteredBackend {
+    EnteredBackend { project: 7, environment: "staging", origin: CHILD_EDITOR.clone(), actor: 42,
+                     token: std.text.repeat("d", 64) }
+}
+
+priv fn entry_ticket() -> BackendHandoff {
+    BackendHandoff { origin: CHILD_EDITOR.clone(), project: 7, environment: "staging",
+                     code: std.text.repeat("e", 64), expires: 2100000000 }
+}
+
+priv fn entry_grant() -> BackendEntryGrant {
+    BackendEntryGrant { actor: 42, email: "owner@fixture.test", token: std.text.repeat("d", 64), expires: 2100000060 }
+}
+
+priv fn entry_page() -> CloudBackendReport {
+    let report = backend_cli_report("list", "list")
+    report.actor = 42
+    report.projects.push(.{ id: 7, name: "Field Notes" })
+    report
+}
+
+priv fn entry_config(root: str, entered: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/vamp")?
+    let file = "$root/vamp/cloud-backend.json"
+    let parent = managed_session()
+    if entered { parent.entered = .Some(entry_child()) }
+    cloud_save(file, std.json.encode(parent))?
+    file
+}
+
+priv fn entry_assert_private(reply: Reply) needs { std.r#test.Asserts } {
+    let raw = std.json.encode(reply.body)
+    let text = render(reply)
+    for private_value in [entry_child().token, managed_session().token, entry_ticket().code,
+                          "CERTIFICATE", "AQIDBA==", "owner@fixture.test", "private notice"] {
+        assert !raw.contains(private_value) && !text.contains(private_value)
+    }
+}
+
+test "enter takes only the parent project and environment and leave takes no options" {
+    for verb in ["enter", "leave"] {
+        let info = immediate(["cloud", "backend", verb.clone(), "--help", "--json"]).body.data.commands[0]
+        assert info.mutating && !info.requires_app
+        let input: Vec<str> = ["cloud", "backend", verb.clone()]
+        if verb == "enter" {
+            assert info.usage.ends_with("--project ID --environment staging|production")
+            input.push("--project"); input.push("7"); input.push("--environment"); input.push("production")
+        } else { assert info.usage == "vamp cloud backend leave" }
+        for flag in ["--project", "--environment", "--apply", "--ca", "--runtime", "--origin", "--token", "--code", "--key"] {
+            let extra = input.clone()
+            extra.push(flag.clone())
+            extra.push("private notice")
+            let denied = immediate(extra)
+            assert denied.status is .Usage
+            entry_assert_private(denied)
+        }
+    }
+    assert managed_request("enter", "production")?.environment == "production"
+    assert immediate(["cloud", "backend", "enter", "--project", "7"]).status is .Usage
+    assert immediate(["cloud", "backend", "enter", "--project", "7", "--environment", "preview"]).status is .Usage
+    assert immediate(["cloud", "backend", "enter", "--project", "0", "--environment", "staging"]).status is .Usage
+    assert immediate(["cloud", "backend", "leave", "--project", "7"]).status is .Usage
+}
+
+test "enter verifies the one-project session and leave revokes only the child before restoring management" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-enter")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        let file = entry_config(root, false)?
+        let original = std.sys.Fs.read_text(file)?
+        let parent = managed_session()
+        let child = entry_child()
+        let ticket = entry_ticket()
+        http.ClientStubCtrl.on_json(.Post, ENTRY_PATH, 200, ticket.clone())
+        http.ClientStubCtrl.on_json(.Post, "/cli/v1/backends/enter", 200, entry_grant())
+        http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends", 200, entry_page())
+        let reply = run_cloud(managed_request("enter")?)
+        assert reply.body.ok && reply.body.data.backend_context == .Some(backend_context(child, "entered"))
+        assert reply.body.next == ["vamp cloud backend show --project 7"]
+        entry_assert_private(reply)
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 3
+        assert calls[0].url == "$TRUST_EDITOR$ENTRY_PATH" && calls[0].body is .Empty
+        assert calls[0].headers.get("Authorization") == .Some("Bearer ${parent.token}")
+        assert calls[1].url == "$CHILD_EDITOR/cli/v1/backends/enter" && calls[1].body is .Empty
+        assert calls[1].headers.get("Authorization") == .Some("Bearer ${ticket.code}")
+        assert calls[2].url == "$CHILD_EDITOR/cli/v1/backends" && calls[2].body is .Empty
+        assert calls[2].headers.get("Authorization") == .Some("Bearer ${child.token}")
+        let saved = cloud_session(file, true)?
+        let .Some(current) = saved.entered else { fail std.NotFound {} }
+        assert current.token == child.token && current.actor == 42 && saved.actor == 11
+        assert saved.token == parent.token && saved.ca_pem == parent.ca_pem
+        assert (std.sys.Fs.stat(file)?.mode & 511) == 384
+        assert !std.sys.Fs.read_text(file)?.contains(ticket.code)
+        let listed = run_cloud(backend_cli_request(["list"])?)
+        assert listed.body.ok && listed.body.data.backend == .Some(entry_page())
+        assert listed.body.data.backend_context == reply.body.data.backend_context
+        let show = backend_cli_example("show", "current")
+        show.actor = 42
+        show.project = 7
+        show.url = "$CHILD_EDITOR/api/v1/7"
+        http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends/7", 200, show)
+        let shown = run_cloud(backend_cli_request(["show", "--project", "7"])?)
+        assert shown.body.ok && shown.body.next == ["vamp db connect --managed staging --project 7 --client 7"]
+        assert render(shown).contains("staging")
+        entry_assert_private(shown)
+        http.ClientStubCtrl.on_post("/cli/v1/backends/logout", 200, "{}")
+        let left = run_cloud(backend_cli_request(["leave"])?)
+        assert left.body.ok && left.body.data.backend_context == .Some(backend_context(child, "left"))
+        assert left.body.next == ["vamp cloud backend list"]
+        entry_assert_private(left)
+        assert std.sys.Fs.read_text(file)? == original
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends", 200, backend_cli_report("list", "list"))
+        assert run_cloud(backend_cli_request(["list"])?).body.ok
+        let after = http.ClientStubCtrl.requests()
+        assert after.len() == 7 && after[5].url == "$CHILD_EDITOR/cli/v1/backends/logout"
+        for i in 3..6 {
+            assert after[i].headers.get("Authorization") == .Some("Bearer ${child.token}")
+        }
+        assert after[6].url == "$TRUST_EDITOR/cli/v1/backends"
+        assert after[6].headers.get("Authorization") == .Some("Bearer ${parent.token}")
+    }
+}
+
+test "enter and leave never switch targets implicitly on denied access or nested management" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-context")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        let file = entry_config(root, false)?
+        let enter = managed_request("enter")?
+        let leave = backend_cli_request(["leave"])?
+        assert run_cloud(leave).body.errors[0].code == "VAMP_CLOUD_CONTEXT"
+        cloud_save(file, std.json.encode(backend_cli_session()))?
+        assert run_cloud(enter).body.errors[0].code == "VAMP_CLOUD_HTTPS"
+        let _ = entry_config(root, true)?
+        let prior = std.sys.Fs.read_text(file)?
+        for request in [enter, managed_request("environment")?, managed_request("suspend")?, managed_request("resume")?,
+                        managed_request("provision")?, managed_request("checkpoint")?,
+                        backend_cli_request(["checkpoint", "--project", "7", "--environment", "staging", "--status"])?,
+                        backend_cli_request(["show", "--project", "8"])?,
+                        backend_cli_request(["revoke", "--project", "8", "--client", "1"])?,
+                        backend_cli_request(["register", "--project", "8", "--client-name", "Web", "--app-origin", "http://localhost:3000"])?,
+                        backend_cli_request(["create", "--name", "Field Notes"])?] {
+            let denied = run_cloud(request)
+            assert denied.body.errors[0].code == "VAMP_CLOUD_CONTEXT"
+            entry_assert_private(denied)
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_get("/cli/v1/backends/7", 403, "private notice")
+        let denied = run_cloud(backend_cli_request(["show", "--project", "7"])?)
+        assert denied.body.errors[0].code == "VAMP_CLOUD_DENIED" && render(denied).contains("backend leave")
+        assert std.sys.Fs.read_text(file)? == prior
+        assert run_cloud(managed_request("provision")?).body.errors[0].code == "VAMP_CLOUD_CONTEXT"
+        http.ClientStubCtrl.on_post("/cli/v1/backends/logout", 403, "private notice")
+        assert run_cloud(leave).body.ok && http.ClientStubCtrl.request_count() == 2
+        assert std.sys.Fs.read_text(file)? == std.json.encode(managed_session())
+    }
+}
+
+test "invalid handoffs cannot send a credential to a different origin or overwrite management" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-entry-ticket")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        let file = entry_config(root, false)?
+        let prior = std.sys.Fs.read_text(file)?
+        let enter = managed_request("enter")?
+        let ticket = entry_ticket()
+        let raw = std.json.encode(ticket)
+        let invalid: Vec<str> = [raw.replace("staging", "production"), raw.replace("\"project\":7", "\"project\":8"),
+            raw.replace(ticket.code, "bad"), raw.replace(ticket.code, managed_session().token),
+            raw.replace("2100000000", "0"), raw.replace("}", ",\"extra\":1}"), raw.replace("}", ",\"project\":7}")]
+        for origin in [TRUST_EDITOR.clone(), "https://127.0.0.1:443", "https://127.0.0.1/other",
+                       "https://localhost:4498", "https://example.test", "http://127.0.0.1:4382", "https://127.0.0.1:04382"] {
+            invalid.push(raw.replace(ticket.origin, origin))
+        }
+        for bad in invalid {
+            http.ClientStubCtrl.on_post(ENTRY_PATH, 200, bad)
+            let reply = run_cloud(enter)
+            assert reply.body.errors[0].code == "VAMP_CLOUD_RESPONSE"
+            entry_assert_private(reply)
+            http.ClientStubCtrl.clear_routes()
+        }
+        assert http.ClientStubCtrl.request_count() == invalid.len()
+        for status in [403u16, 307u16, 503u16] {
+            http.ClientStubCtrl.on_post(ENTRY_PATH, 200, raw)
+            http.ClientStubCtrl.on_post("/cli/v1/backends/enter", status, "private notice")
+            let reply = run_cloud(enter)
+            assert !reply.body.ok && std.sys.Fs.read_text(file)? == prior
+            entry_assert_private(reply)
+            http.ClientStubCtrl.clear_routes()
+        }
+        assert http.ClientStubCtrl.request_count() == invalid.len() + 6
+    }
+}
+
+test "failed identity and scope checks revoke the child grant and leave management unchanged" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-entry-scope")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        let file = entry_config(root, false)?
+        let prior = std.sys.Fs.read_text(file)?
+        let enter = managed_request("enter")?
+        for mode in ["expired", "actor", "empty", "wrong", "multiple"] {
+            let page = entry_page()
+            let grant = entry_grant()
+            if mode == "expired" { grant.expires = 0 }
+            if mode == "actor" { page.actor = 41 }
+            if mode == "empty" { page.projects = [] }
+            if mode == "wrong" { page.projects[0].id = 8 }
+            if mode == "multiple" { page.projects.push(.{ id: 8, name: "Another" }) }
+            http.ClientStubCtrl.on_json(.Post, ENTRY_PATH, 200, entry_ticket())
+            http.ClientStubCtrl.on_json(.Post, "/cli/v1/backends/enter", 200, grant)
+            http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends", 200, page)
+            http.ClientStubCtrl.on_post("/cli/v1/backends/logout", 200, "{}")
+            let reply = run_cloud(enter)
+            assert reply.body.errors[0].code == "VAMP_CLOUD_RESPONSE" && std.sys.Fs.read_text(file)? == prior
+            entry_assert_private(reply)
+            let calls = http.ClientStubCtrl.requests()
+            let last = calls[calls.len() - 1]
+            assert last.url == "$CHILD_EDITOR/cli/v1/backends/logout"
+            assert last.headers.get("Authorization") == .Some("Bearer ${entry_child().token}")
+            http.ClientStubCtrl.clear_routes()
+        }
+    }
+}
+
+test "entered client writes target only the dedicated listener and use its actor and grant" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-entry-writes")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        let file = entry_config(root, true)?
+        let prior = std.sys.Fs.read_text(file)?
+        let child = entry_child()
+        for verb in ["register", "revoke"] {
+            let review = backend_cli_example(verb, "review")
+            review.actor = child.actor
+            review.project = child.project
+            review.url = "$CHILD_EDITOR/api/v1/7"
+            review.origin = "http://localhost:3000"
+            review.client_name = "Web"
+            let words: Vec<str> = [verb.clone(), "--project", "7"]
+            if verb == "register" {
+                review.clients = []
+                words.push("--client-name"); words.push("Web")
+                words.push("--app-origin"); words.push(review.origin.clone())
+            } else {
+                review.client = 7
+                words.push("--client"); words.push("7")
+            }
+            http.ClientStubCtrl.on_json(.Post, "/cli/v1/backends/7", 200, review.clone())
+            let reply = run_cloud(backend_cli_request(words)?)
+            assert reply.body.ok && reply.body.data.backend == .Some(review.clone())
+            assert reply.body.data.backend_context == .Some(backend_context(child, "entered"))
+            assert render(reply).contains("staging") && render(reply).contains("--apply")
+            entry_assert_private(reply)
+            http.ClientStubCtrl.clear_routes()
+        }
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 2 && std.sys.Fs.read_text(file)? == prior
+        for call in calls {
+            assert call.url == "$CHILD_EDITOR/cli/v1/backends/7"
+            assert call.headers.get("Authorization") == .Some("Bearer ${child.token}")
+            let .Json { data } = call.body else { fail std.NotFound {} }
+            assert !data.contains("token") && !data.contains("environment")
+        }
+    }
+}
+
+test "leave restores management offline and logout attempts both grants before local cleanup" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-entry-logout")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        let file = entry_config(root, true)?
+        let hosting = "$root/vamp/cloud.json"
+        let original = std.json.encode(backend_cli_session())
+        cloud_save(hosting, original)?
+        http.ClientStubCtrl.on_post("/cli/v1/backends/logout", 503, "private notice")
+        let offline = run_cloud(backend_cli_request(["leave"])?)
+        assert offline.body.errors[0].code == "VAMP_CLOUD_LOGOUT" && exit_code(offline.status) == 1
+        assert std.sys.Fs.read_text(file)? == std.json.encode(managed_session())
+        entry_assert_private(offline)
+        assert http.ClientStubCtrl.request_count() == 1
+        for status in [503u16, 307u16, 403u16, 200u16] {
+            http.ClientStubCtrl.clear_routes()
+            let _ = entry_config(root, true)?
+            http.ClientStubCtrl.on_post("/cli/v1/backends/logout", status, "{}")
+            let reply = run_cloud(backend_cli_request(["logout"])?)
+            assert reply.body.ok == (status == 200 || status == 403)
+            if !reply.body.ok { assert reply.body.errors[0].code == "VAMP_CLOUD_LOGOUT" }
+            entry_assert_private(reply)
+            assert !std.sys.Fs.exists(file)? && std.sys.Fs.read_text(hosting)? == original
+            let calls = http.ClientStubCtrl.requests()
+            let first = calls[calls.len() - 2]
+            let second = calls[calls.len() - 1]
+            assert first.url == "$CHILD_EDITOR/cli/v1/backends/logout"
+            assert first.headers.get("Authorization") == .Some("Bearer ${entry_child().token}")
+            assert second.url == "$TRUST_EDITOR/cli/v1/backends/logout"
+            assert second.headers.get("Authorization") == .Some("Bearer ${managed_session().token}")
+        }
+        assert http.ClientStubCtrl.request_count() == 9
+    }
+}
+
+test "malformed stored contexts cannot route a backend or hosting request" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-entry-store")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        let file = entry_config(root, true)?
+        let raw = std.sys.Fs.read_text(file)?
+        let child = entry_child()
+        for invalid in [raw.replace(CHILD_EDITOR, CLI_ORIGIN), raw.replace(CHILD_EDITOR, TRUST_EDITOR),
+                        raw.replace(CHILD_EDITOR, "https://example.test"), raw.replace("staging", "preview"),
+                        raw.replace("\"project\":7", "\"project\":0"), raw.replace("\"actor\":42", "\"actor\":0"),
+                        raw.replace(child.token, managed_session().token), raw.replace(child.token, "bad"),
+                        raw.replace("\"actor\":42", "\"unexpected\":0,\"actor\":42")] {
+            cloud_save(file, invalid)?
+            let denied = run_cloud(backend_cli_request(["list"])?)
+            assert denied.body.errors[0].code == "VAMP_CLOUD_STORAGE"
+            entry_assert_private(denied)
+        }
+        let host = backend_cli_session()
+        host.entered = .Some(child)
+        cloud_save("$root/vamp/cloud.json", std.json.encode(host))?
+        assert run_cloud(CloudRequest { name: "cloud whoami" }).body.errors[0].code == "VAMP_CLOUD_STORAGE"
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a failed atomic switch revokes the verified child grant and leaves the manager intact" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, http.Client.Stub(.{}) } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-entry-storage")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let file = entry_config(root, false)?
+        let original = std.sys.Fs.read_text(file)?
+        let parent = managed_session()
+        let child = entry_child()
+        let request = managed_request("enter")?
+        for status in [200u16, 503u16] {
+            http.ClientStubCtrl.on_json(.Post, ENTRY_PATH, 200, entry_ticket())
+            http.ClientStubCtrl.on_json(.Post, "/cli/v1/backends/enter", 200, entry_grant())
+            http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends", 200, entry_page())
+            http.ClientStubCtrl.on_post("/cli/v1/backends/logout", status, "{}")
+            // A directory cannot be atomically replaced with a regular session file.
+            let .Err(issue) = try backend_enter(request, "$root/vamp", parent) else { fail std.NotFound {} }
+            assert issue.code == (if status == 200 { "VAMP_CLOUD_STORAGE" } else { "VAMP_CLOUD_LOGOUT" })
+            entry_assert_private(failure("cloud backend enter", issue))
+            assert std.sys.Fs.read_text(file)? == original
+            let calls = http.ClientStubCtrl.requests()
+            let last = calls[calls.len() - 1]
+            assert last.url == "$CHILD_EDITOR/cli/v1/backends/logout"
+            assert last.headers.get("Authorization") == .Some("Bearer ${child.token}")
+            http.ClientStubCtrl.clear_routes()
+        }
+    }
+}

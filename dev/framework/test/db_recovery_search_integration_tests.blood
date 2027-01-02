@@ -1,0 +1,78 @@
+namespace vamp_test
+
+@timeout(ms: 180_000)
+test "discover both ends of a private text key, then restore only the selected comment with its parent" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let operator = std.sys.Env.var("VAMP_TEST_HC_MAINTAIN")
+        let client = std.sys.Env.var("VAMP_TEST_HC_HISTORY_EXAMPLE")
+        if operator is .None || client is .None {
+            std.r#test.skip("Select a key discovery operator and the matching hc_example")
+        }
+        let helper = operator ?? fail std.NotFound {}
+        let example = client ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let fixture = std.sys.command(example)
+        fixture.env = .Some([])
+        fixture.cwd = root.clone()
+        fixture.timeout_ns = 30_000_000_000
+        let direct = std.sys.command(helper)
+        direct.env = .Some([])
+        direct.cwd = root.clone()
+        direct.timeout_ns = 30_000_000_000
+        let cmd = std.sys.command(cli)
+        cmd.env = .Some(["VAMP_HC_MAINTAIN=$helper"])
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 30_000_000_000
+        let base = "$root/fixture-private example"
+        let _ = recovery_process(fixture,["recover-key",base.clone()])?
+        std.sys.Fs.remove("$base/live.hcx")?
+        let earlier = "$base/earlier"
+        let current = "$base/current"
+        let access = "$base/access.json"
+        let target = "$root/fixture-private prepared"
+        let selection = "$base/graph.json"
+        let expected = std.json.Value.parse(std.sys.Fs.read_text(selection)?)?
+        let primary = expected.get("rows")?.at(1)?.get("key")?.get("source")?
+        for direction in ["outgoing","incoming"] {
+            let search = "$base/$direction.json"
+            let verb = "graph-$direction"
+            let raw = recovery_process(direct,["recovery",verb.clone(),earlier.clone(),current.clone(),access.clone(),search.clone()])?
+            let plain = recovery_process(cmd,["db","recovery",verb.clone(),earlier.clone(),current.clone(),access.clone(),search.clone()])?
+            assert raw == plain && !raw.contains("tide") && !raw.contains("language") && !raw.contains("grant")
+            let dest = "$root/fixture-private $direction"
+            let args: Vec<str> = ["db","recovery","$verb-keys",earlier.clone(),current.clone(),access.clone(),search,dest.clone(),"--json"]
+            let reply = std.json.decode<CliResponse>(recovery_process(cmd,args)?)?
+            let report = reply.data.get("recovery")?
+            assert reply.ok && raw == "${std.json.encode(report)}\n" && report.get("version")?.as_u64() == .Some(2)
+            let file = "$dest/keys.json"
+            let data = std.sys.Fs.read_text(file)?
+            let saved = std.json.Value.parse(data)?
+            assert saved.get(direction)? == report && saved.get("keys")?.at(0)?.get("source")? == primary
+            assert !data.contains("Morning tide") && !data.contains("Les marées") && !data.contains("approval")
+            if direction == "outgoing" {
+                assert report.get("links")?.at(0)?.get("entry")?.as_u64() == .Some(1)
+            } else {
+                assert report.get("matches")?.at(0)?.get("row")?.as_u64() == .Some(41)
+                assert report.get("matches")?.at(1)?.get("row")?.as_u64() == .Some(42)
+            }
+            assert !std.json.decode<CliResponse>(recovery_process(cmd,args,2)?)?.ok
+            assert std.sys.Fs.read_text(file)? == data && !std.sys.Fs.exists(target)?
+        }
+        let args: Vec<str> = ["db","recovery","graph-plan",earlier,current,target.clone(),access,selection]
+        let plan = std.json.Value.parse(recovery_process(cmd,args)?)?
+        let approval = plan.get("approval")?.as_str() ?? fail std.NotFound {}
+        args[2] = "graph-apply"
+        args.push(approval.clone())
+        for status in ["prepared","replayed"] {
+            let output = std.json.Value.parse(recovery_process(cmd,args)?)?
+            assert output.get("status")? == .Str(status.clone())
+        }
+        let checked = std.json.Value.parse(recovery_process(fixture,["check-key",target])?)?
+        assert checked.get("comment")?.as_u64() == .Some(73) && checked.get("other_revision")?.as_u64() == .Some(6)
+        assert checked.get("former_reader_rows")?.as_u64() == .Some(0)
+    }
+}

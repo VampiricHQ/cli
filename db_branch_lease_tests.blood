@@ -1,0 +1,152 @@
+namespace vamp
+
+test "branch lease commands keep publication nanoseconds and expiry seconds separate" {
+    let approval = std.text.repeat("b",64)
+    for verb in ["branch-lease-plan","branch-lease","branch-reap"] {
+        let apply = verb == "branch-lease"
+        let reap = verb == "branch-reap"
+        let help = immediate(["help","db","protection",verb.clone()])
+        assert help.body.ok && help.body.data.commands.len() == 1
+        let info = help.body.data.commands[0]
+        assert info.path == "db protection $verb" && !info.requires_app && info.mutating == (apply || reap)
+        assert info.usage.contains("UTC_NS EXPIRES_AT") == !reap && info.usage.contains("APPROVAL") == apply
+        let expected: Vec<str> = ["protection",verb.clone(),"private state"]
+        if !reap {
+            expected.push("draft-1")
+            expected.push("1798783500000000000")
+            expected.push("1799388300")
+        }
+        if apply { expected.push(approval.clone()) }
+        let words: Vec<str> = ["db","--json"]
+        for word in expected { words.push(word.clone()) }
+        let request = dispatch(words)
+        let .DbProtection(name,args) = request.action else { fail std.NotFound {} }
+        assert request.json && name == info.path && args == expected
+        let missing = words.clone()
+        missing.truncate(words.len()-1)
+        assert immediate(missing).status is .Usage
+        if !reap {
+            for (index,value) in [(5u64,"draft/name"),(5,"Draft"),(6,"latest"),(6,"01"),(6,"-1"),
+                (6,"9223372036854775808"),(7,"0"),(7,"-1"),(7,"+1"),(7,"01"),(7,"1.5"),(7,"latest"),
+                (7,"9223372037"),(7,"1799388300000000000")] {
+                let bad = words.clone()
+                bad[index] = value.clone()
+                assert immediate(bad).status is .Usage
+            }
+        }
+        if apply {
+            for token in [approval.upper(),std.text.repeat("b",63),std.text.repeat("z",64)] {
+                let bad = words.clone()
+                bad[8] = token.clone()
+                assert immediate(bad).status is .Usage
+            }
+        }
+        words.push("extra")
+        assert immediate(words).status is .Usage
+    }
+    assert branch_arguments("branch-lease-plan",["state","draft","0","1"])
+    assert branch_arguments("branch-lease",["state","draft","9223372035000000000","9223372036",approval])
+}
+
+test "branch lease operations probe separately and only planning and holding receive key aliases" {
+    provide { std.sys.Env.Test } {
+        for name in ["HC_BACKUP_DEST_VAULT","HC_BACKUP_ORIGINALS_MEDIA","HC_BACKUP_KEY_MAIN",
+            "HC_BACKUP_RECEIPTS_SAFE","HC_BACKUP_OTHER","DATABASE_URL","VAMP_HC_MAINTAIN"] {
+            std.sys.Env.Test.set(name,"/private/$name")
+        }
+        for verb in ["branch-lease-plan","branch-lease","branch-reap"] {
+            let (probe,capability,limit) = protection_probe(verb)
+            assert probe == "--branch-lease-version" && capability == "protection_branch_lease=1" && limit == 16_385
+            assert maintenance_invocation("/operator",["protection",probe]).env == .Some([])
+            let cmd = protection_command("/operator",["protection",verb.clone(),"state"])
+            let aliases = cmd.env ?? fail std.NotFound {}
+            assert aliases.contains("HC_BACKUP_DEST_VAULT=/private/HC_BACKUP_DEST_VAULT")
+            assert aliases.contains("HC_BACKUP_ORIGINALS_MEDIA=/private/HC_BACKUP_ORIGINALS_MEDIA")
+            if verb == "branch-reap" { assert aliases.len() == 2 }
+            else { assert aliases.len() == 3 && aliases.contains("HC_BACKUP_KEY_MAIN=/private/HC_BACKUP_KEY_MAIN") }
+        }
+        assert protection_probe("branch-list") == ("--branch-version","protection_branch=1",16_385u64)
+        assert protection_command("/operator",["protection","branch-list","state"]).env == .Some([])
+    }
+}
+
+priv fn refused_lease(args: [str], raw: str) needs { std.r#test.Asserts } {
+    let denied = protection_output("db protection ${args[1]}",args,branch_stdout(raw))
+    assert !denied.body.ok
+    for json in [false,true] {
+        denied.json = json
+        let text = render(denied)
+        assert !text.contains("fixture-private") && !text.contains(std.text.repeat("b",64)) &&
+            !text.contains(std.text.repeat("c",64))
+    }
+}
+
+test "branch lease replies validate the lease ID and match the requested expiry and approval" {
+    let id = std.text.repeat("c",64)
+    let term = BranchTerm { id: id.clone(), expires_at: 1799388300 }
+    for (verb,status) in [("branch-lease-plan","review"),("branch-lease","held"),
+        ("branch-release-plan","release_review"),("branch-release","released")] {
+        let report = branch_fixture(status)
+        let manual = std.json.encode(report)
+        report.lease = .Some(term.clone())
+        let raw = std.json.encode(report)
+        let args: Vec<str> = ["protection",verb.clone(),"fixture-private","draft-1"]
+        let lease = verb.starts_with("branch-lease")
+        if lease { args.push("1798783500000000000"); args.push("1799388300") }
+        if !verb.ends_with("-plan") { args.push(report.approval.clone()) }
+        let reply = protection_output("db protection $verb",args,branch_stdout(raw))
+        assert reply.body.ok && render(reply) == "$raw\n"
+        assert branch_result(args,manual) == !lease
+        for bad in [raw.replace(id,id.upper()),raw.replace(id,report.approval),raw.replace(id,"short"),
+            raw.replace("1799388300","0"),raw.replace("1799388300","9223372037"),
+            raw.replace(status,"other"),raw.replace("draft-1","other"),
+            raw.replace("\"expires_at\":","\"path\":\"fixture-private\",\"expires_at\":")] {
+            refused_lease(args,bad)
+        }
+        if !verb.ends_with("-plan") { refused_lease(args,raw.replace(report.approval,std.text.repeat("d",64))) }
+        if lease {
+            refused_lease(args,manual)
+            refused_lease(args,raw.replace("1799388300","1799388301"))
+            refused_lease(args,raw.replace("1798783500000000000","1798783500000000001"))
+            let ordinary = args.clone()
+            ordinary[1] = if verb == "branch-lease" { "branch-hold" } else { "branch-plan" }
+            ordinary.truncate(5)
+            if verb == "branch-lease" { ordinary.push(report.approval.clone()) }
+            assert branch_result(ordinary,manual) && !branch_result(ordinary,raw)
+        }
+    }
+}
+
+test "branch reaping reports only unique expired leases and listing still accepts mixed holds" {
+    let list = ["protection","branch-list","fixture-private"]
+    let reap = ["protection","branch-reap","fixture-private"]
+    let id = std.text.repeat("c",64)
+    let first = BranchHold { branch: "one", at_ns: 0, sequence: 2, copy_id: std.text.repeat("a",32),
+        objects: 2, bytes: 9, lease: .Some(BranchTerm { id: id.clone(), expires_at: 101 }) }
+    let second = first.clone()
+    second.branch = "two"
+    second.lease = .Some(BranchTerm { id: std.text.repeat("d",64), expires_at: 100 })
+    let both = [first.clone(),second.clone()]
+    let expired = std.json.encode(BranchExpiry { checked_at: 101, expired: both.to_vec() })
+    let listed = std.json.encode(BranchList { branches: both.to_vec() })
+    second.lease = .None
+    let mixed = std.json.encode(BranchList { branches: [first.clone(),second.clone()] })
+    assert branch_result(list,mixed) && branch_result(list,listed)
+    assert branch_result(reap,r#"{"checked_at":0,"expired":[]}"#)
+    let reply = protection_output("db protection branch-reap",reap,branch_stdout(expired))
+    assert reply.body.ok && render(reply) == "$expired\n"
+    for bad in [listed.clone(),expired.replace("\"checked_at\":101","\"checked_at\":100"),
+        expired.replace("\"checked_at\":101","\"checked_at\":10000000001"),
+        expired.replace("two","one"),expired.replace(std.text.repeat("d",64),id),
+        expired.replace("\"objects\":2","\"objects\":2049"),
+        expired.replace("\"expired\":","\"path\":\"fixture-private\",\"expired\":"),
+        std.json.encode(BranchExpiry { checked_at: 101, expired: [first.clone(),second.clone()] })] {
+        refused_lease(reap,bad)
+    }
+    refused_lease(list,listed.replace(std.text.repeat("d",64),id))
+    refused_lease(list,mixed.replace(id,"bad"))
+    refused_lease(list,expired)
+    let truncated = branch_stdout(expired)
+    truncated.truncated = true
+    assert !protection_output("db protection branch-reap",reap,truncated).body.ok
+}

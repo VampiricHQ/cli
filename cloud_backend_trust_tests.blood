@@ -1,0 +1,168 @@
+namespace vamp
+
+// Stub transport cases exercise certificate boundaries and session handling.
+// The paired Cloud test exercises TLS verification with real certificates.
+priv const TRUST_EXAMPLE: str = "-----BEGIN CERTIFICATE-----\nAQIDBA==\n-----END CERTIFICATE-----\n"
+priv const TRUST_EDITOR: str = "https://127.0.0.1:4181"
+
+test "backend HTTPS login requires a public CA and exactly one numeric loopback origin" {
+    let help = immediate(["cloud", "backend", "login", "--help"])
+    assert help.body.data.commands[0].usage.contains("--ca PATH")
+    for origin in ["https://127.0.0.1", "https://127.0.0.1:4443"] {
+        let request = backend_cli_request(["login", "--ca", "public/ca.pem", "--origin", origin.clone()])?
+        assert request.origin == origin && request.ca == .Some("public/ca.pem")
+    }
+    for origin in ["http://127.0.0.1", "http://127.0.0.1:80", "http://127.0.0.1:4100"] {
+        let request = backend_cli_request(["login", "--origin", origin.clone()])?
+        assert request.origin == origin && request.ca is .None
+    }
+    for origin in ["https://127.0.0.1:443", "https://localhost:4181", "https://editor.test", "https://127.0.0.1:0",
+                   "https://127.0.0.1:004", "https://127.0.0.1:65536", "https://127.0.0.1:4181/",
+                   "https://127.0.0.1:4181?x=1", "https://user@127.0.0.1", "https://127.0.0.2", CLI_ORIGIN.clone()] {
+        let error = immediate(["cloud", "backend", "login", "--origin", origin.clone(), "--ca", "/private/example"])
+        assert error.status is .Usage && !std.json.encode(error.body).contains("/private/example")
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["cloud", "backend", "login", "--origin", TRUST_EDITOR.clone()],
+        ["cloud", "backend", "login", "--origin", TRUST_EDITOR.clone(), "--ca", ""],
+        ["cloud", "backend", "login", "--origin", TRUST_EDITOR.clone(), "--ca", "a", "--ca", "b"],
+        ["cloud", "backend", "login", "--ca", "a", "--origin", TRUST_EDITOR.clone(), "--origin", CLI_ORIGIN.clone()],
+        ["cloud", "backend", "list", "--ca", "a"], ["cloud", "backend", "logout", "--ca", "a"],
+        ["cloud", "login", "--origin", TRUST_EDITOR.clone(), "--ca", "a"],
+        ["cloud", "login", "--origin", CLI_ORIGIN.clone(), "--ca", "a"],
+    ]
+    for words in invalid { assert immediate(words).status is .Usage }
+}
+
+test "backend trust accepts one public certificate and rejects extra material before HTTP or storage" {
+    assert backend_public_ca(TRUST_EXAMPLE)
+    assert backend_public_ca(TRUST_EXAMPLE.replace("\n", "\r\n"))
+    let private = TRUST_EXAMPLE.replace("CERTIFICATE", "PRIVATE KEY")
+    for invalid in ["", private.clone(), "$TRUST_EXAMPLE$private", "$private$TRUST_EXAMPLE", "$TRUST_EXAMPLE$TRUST_EXAMPLE",
+                    TRUST_EXAMPLE.replace("AQIDBA==", "bad!"), TRUST_EXAMPLE.replace("AQIDBA==", ""),
+                    TRUST_EXAMPLE.replace("AQIDBA==", std.text.repeat("A", 65_536))] {
+        assert !backend_public_ca(invalid)
+    }
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-bad-trust")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        std.sys.Env.Test.set("VAMP_CLOUD_CODE", std.text.repeat("a", 64))
+        std.sys.write_text("$root/bad", private)?
+        std.sys.write_text("$root/ca", TRUST_EXAMPLE)?
+        std.sys.Fs.symlink("ca", "$root/link")?
+        for filename in ["bad", "link", "missing"] {
+            let login = backend_cli_request(["login", "--origin", TRUST_EDITOR.clone(), "--ca", "$root/$filename"])?
+            let rejected = run_cloud(login)
+            assert rejected.body.errors[0].code == "VAMP_CLOUD_CA"
+            assert !std.json.encode(rejected.body).contains(root)
+        }
+        assert http.ClientStubCtrl.request_count() == 0 && !std.sys.Fs.exists("$root/vamp/cloud-backend.json")?
+    }
+}
+
+test "HTTPS backend sessions pin the selected PEM, never mix it with HTTP or hosting and remove it on logout" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-secure")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let ca = "$root/private-ca.pem"
+        let file = "$root/vamp/cloud-backend.json"
+        let token = std.text.repeat("b", 64)
+        let code = std.text.repeat("a", 64)
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        std.sys.Env.Test.set("VAMP_CLOUD_CODE", code)
+        std.sys.write_text(ca, TRUST_EXAMPLE)?
+        let login = backend_cli_request(["login", "--origin", TRUST_EDITOR.clone(), "--ca", ca.clone()])?
+        let grant = "{\"actor\":11,\"email\":\"owner@field.test\",\"expires\":123,\"token\":\"$token\"}"
+        http.ClientStubCtrl.on_post("/cli/v1/backends/login", 200, grant)
+        let signed = run_cloud(login)
+        assert signed.body.ok && (std.sys.Fs.stat(file)?.mode & 511) == 384
+        assert !std.sys.Fs.read_text(file)?.contains(ca)
+        std.sys.Fs.remove(ca)?
+        let session = cloud_session(file, true)?
+        assert session.ca_pem == TRUST_EXAMPLE && session.origin == TRUST_EDITOR
+        assert (try cloud_session(file, false)) is .Err(_)
+        let show = backend_cli_request(["show", "--project", "2"])?
+        let report = backend_cli_example("show", "current")
+        report.url = "$TRUST_EDITOR/api/v1/2"
+        report.clients.push(.{ id: 9, name: "Site", origin: "https://app.test" })
+        http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends/2", 200, report)
+        let shown = run_cloud(show)
+        assert shown.body.ok && shown.body.next.len() == 2
+        assert shown.body.next[1].ends_with(r#"--app-origin https://app.test --ca "$CA""#)
+        let logout = backend_cli_request(["logout"])?
+        http.ClientStubCtrl.on_post("/cli/v1/backends/logout", 200, "{}")
+        let done = run_cloud(logout)
+        assert done.body.ok && !std.sys.Fs.exists(file)?
+        for reply in [signed.body, shown.body, done.body] {
+            let raw = std.json.encode(reply)
+            for hidden in [ca.clone(), code.clone(), token.clone(), "CERTIFICATE", "AQIDBA=="] { assert !raw.contains(hidden) }
+        }
+        let altered = session.clone()
+        altered.origin = CLI_ORIGIN.clone()
+        cloud_save(file, std.json.encode(altered))?
+        assert (try cloud_session(file, true)) is .Err(_) && (try cloud_session(file, false)) is .Err(_)
+        altered.origin = TRUST_EDITOR.clone()
+        altered.ca_pem = ""
+        cloud_save(file, std.json.encode(altered))?
+        assert (try cloud_session(file, true)) is .Err(_)
+    }
+}
+
+test "HTTPS management permits exact external HTTPS clients while HTTP management refuses them before sending" {
+    let origin = "https://app.example.test:4443"
+    for bad in ["https://example", "https://name.localhost", "https://app.test:443", "http://app.test",
+                "https://a..test", "https://-a.test", "https://127.0.0.2", "https://app.test/path"] {
+        assert !backend_app_origin(bad, true)
+    }
+    provide { http.Client.Stub(.{}) } {
+        let register = backend_cli_request(["register", "--project", "2", "--client-name", "Site", "--app-origin", origin.clone()])?
+        let create = backend_cli_request(["create", "--name", "Field", "--client-name", "Site", "--app-origin", origin.clone()])?
+        let session = backend_cli_session()
+        assert (try cloud_backend_execute(register, session)) is .Err(Diagnostic { code: "VAMP_CLOUD_BACKEND", .. })
+        assert (try cloud_backend_execute(create, session)) is .Err(Diagnostic { code: "VAMP_CLOUD_BACKEND", .. })
+        assert http.ClientStubCtrl.request_count() == 0
+        session.origin = TRUST_EDITOR.clone()
+        let draft = backend_cli_example("register", "review")
+        draft.url = "$TRUST_EDITOR/api/v1/2"
+        draft.origin = origin.clone()
+        draft.client_name = "Site"
+        http.ClientStubCtrl.on_json(.Post, "/cli/v1/backends/2", 200, draft)
+        assert cloud_backend_execute(register, session)?.body.ok
+        assert http.ClientStubCtrl.requests()[0].url == "$TRUST_EDITOR/cli/v1/backends/2"
+    }
+}
+
+test "an unconfirmed backend logout clears only the local backend session and reports a warning" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-logout")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        std.sys.Fs.create_dir("$root/vamp")?
+        let file = "$root/vamp/cloud-backend.json"
+        let hosting = "$root/vamp/cloud.json"
+        let original = std.json.encode(backend_cli_session())
+        cloud_save(hosting, original)?
+        let session = backend_cli_session()
+        session.origin = TRUST_EDITOR.clone()
+        session.ca_pem = TRUST_EXAMPLE.clone()
+        let logout = backend_cli_request(["logout"])?
+        for code in [503u16, 307u16, 200u16, 403u16] {
+            cloud_save(file, std.json.encode(session))?
+            http.ClientStubCtrl.on_post("/cli/v1/backends/logout", code, "private reply")
+            let reply = run_cloud(logout)
+            assert reply.body.ok == (code == 403)
+            if code != 403 {
+                assert reply.body.errors[0].code == "VAMP_CLOUD_LOGOUT"
+                assert render(reply).contains("revocation was not confirmed")
+            }
+            assert !std.json.encode(reply.body).contains("private reply")
+            assert !std.sys.Fs.exists(file)? && std.sys.Fs.read_text(hosting)? == original
+            http.ClientStubCtrl.clear_routes()
+        }
+        assert http.ClientStubCtrl.request_count() == 4
+    }
+}

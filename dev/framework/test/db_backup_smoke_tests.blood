@@ -15,6 +15,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         std.sys.Stdio.write_out("hemocortex 0.0.1 backup=1 policy=1\n")?
         return 0
     }
+    if args == ["policy", "status", "expiry fixture"] {
+        if !std.sys.Env.vars().is_empty() { return 4 }
+        std.sys.Stdio.write_out("{\"status\":\"active\",\"receipts\":[],\"retention\":[],\"policy\":\"fixture-private\"}\n")?
+        return 0
+    }
     if std.sys.Env.var("HC_BACKUP_DEST_DAILY") != .Some("/backup store") ||
         std.sys.Env.var("HC_BACKUP_KEY_BACKUP_KEY") != .Some("/fixture-private/key") ||
         std.sys.Env.var("APP_SECRET") is .Some || std.sys.Env.var("VAMP_HC_MAINTAIN") is .Some { return 4 }
@@ -99,6 +104,9 @@ test "backup commands preserve maintenance arguments, isolated settings, strict 
         cmd.args = ["db", "backup", "status", "state"]
         let human = std.sys.Process.run_status(cmd)?
         assert human.status == .Code(0) && human.stdout.contains("status") && human.stdout.contains("ok") && human.stderr.is_empty()
+        cmd.args = ["db", "backup", "expiry", "expiry fixture"]
+        let safe = std.sys.Process.run_status(cmd)?
+        assert safe.status == .Code(0) && safe.stdout == "No retained Daily backups.\n" && safe.stderr.is_empty()
         cmd.args = ["db", "backup", "run", "busy"]
         let error = std.sys.Process.run_status(cmd)?
         assert error.status == .Code(1) && error.stdout.is_empty() && error.stderr.contains("VAMP_BACKUP_BUSY")

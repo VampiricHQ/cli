@@ -2,8 +2,15 @@ namespace vamp
 
 priv const CLI_ORIGIN: str = "http://127.0.0.1:4181"
 
+priv layer CloudTransportStub: CloudTransport needs { std.sys.Fs, std.sys.Env, http.Client } {
+    fn exchange(request: CloudRequest, file: str, session: CloudSession, mut poll: CloudPoll) -> Reply
+        fails { Diagnostic, std.sys.IoError } {
+        provide { std.sys.Clock.Fixed } { cloud_exchange(request, file, session, mut poll)? }
+    }
+}
+
 test "Cloud account commands explain how to sign in from a fresh home without creating files" {
-    provide { std.sys.MemFs, std.sys.Env.Test, http.Client.Stub(.{}) } {
+    provide { std.sys.MemFs, std.sys.Env.Test, http.Client.Stub(.{}), CloudTransportStub } {
         std.sys.Env.Test.set("XDG_CONFIG_HOME", "/fresh")
         for name in ["cloud whoami", "cloud status", "cloud logs", "cloud logout"] {
             let result = run_cloud(CloudRequest { name: name.clone() })

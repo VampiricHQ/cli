@@ -3,6 +3,7 @@ namespace vamp
 @derive(cli.Command)
 priv struct SchemaPullOptions {
     ca: Option<str>
+    managed: Option<str> = .None
     from_env: bool = false
     origin: Option<str>
     project: Option<u64>
@@ -13,10 +14,11 @@ priv struct SchemaPullOptions {
 priv fn schema_pull_command() -> Command {
     Command { handler: .SchemaPull, info: CommandInfo {
         path: "db schema pull", mutating: true,
-        usage: "vamp db schema pull (--from-env | --origin URL --project ID) [--check PATH | --output PATH] [--ca PATH]",
-        description: "Read schema v1 including hidden definitions using VAMP_SCHEMA_KEY. --from-env targets HEMOCORTEX_URL. --output creates a new private file. --check fails on drift. Both omit definitions from stdout.",
-        arguments: ["--from-env | --origin URL --project ID", "[--check PATH | --output PATH]", "[--ca PATH]"],
-        examples: ["vamp db schema pull --origin http://127.0.0.1:4181 --project 2 --check hemocortex.json",
+        usage: "vamp db schema pull (--from-env | --origin URL --project ID | --managed staging|production --project ID) [--check PATH | --output PATH] [--ca PATH]",
+        description: "Read schema v1 including hidden definitions using VAMP_SCHEMA_KEY. --from-env targets HEMOCORTEX_URL. --output creates a new private file. --check fails on drift. Both omit definitions from stdout. --managed uses the matching entered environment and its saved CA. Omit --ca.",
+        arguments: ["--from-env | --origin URL --project ID | --managed staging|production --project ID", "[--check PATH | --output PATH]", "[--ca PATH]"],
+        examples: ["vamp db schema pull --managed staging --project 2 --output current.json",
+                   "vamp db schema pull --origin http://127.0.0.1:4181 --project 2 --check hemocortex.json",
                    "vamp db schema pull --from-env --output hemocortex.json",
                    "vamp db schema pull --from-env --check hemocortex.json"],
     } }

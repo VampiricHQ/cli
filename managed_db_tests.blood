@@ -1,0 +1,253 @@
+namespace vamp
+
+priv const MANAGED_TEST_SCHEMA: str = r#"{"format":"hemocortex-schema","version":1,"tables":[{"name":"notes","kind":"text","columns":[]}]}"#
+
+priv fn managed_test_session() -> CloudSession {
+    let parent = managed_session()
+    parent.entered = .Some(entry_child())
+    parent
+}
+
+priv fn managed_test_show() -> CloudBackendReport {
+    let show = backend_cli_example("show", "current")
+    show.actor = 42
+    show.project = 7
+    show.url = "$CHILD_EDITOR/api/v1/7"
+    show.clients.push(.{ id: 9, name: "Mobile", origin: "https://app.field.test" })
+    show
+}
+
+priv fn managed_test_args(command: str, extra: [str], slot: str = "staging", project: str = "7", client: str = "9") -> Action {
+    let words: Vec<str> = ["db"]
+    for part in command.split(" ") { words.push(part.clone()) }
+    words.push("--managed")
+    words.push(slot.clone())
+    if !project.is_empty() { words.push("--project"); words.push(project.clone()) }
+    if command == "query" { words.push("--table"); words.push("posts") }
+    if (command == "connect" || command == "query" || command == "client verify") && !client.is_empty() {
+        words.push("--client"); words.push(client.clone())
+    }
+    for flag in extra { words.push(flag.clone()) }
+    words.push("--json")
+    dispatch(words).action
+}
+
+priv fn managed_test_error(action: Action, session: CloudSession, code: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, http.Client, std.r#test.Asserts } {
+    let reply = run_managed_db(action, session)
+    assert !reply.body.ok && reply.body.errors[0].code == code
+    entry_assert_private(reply)
+}
+
+test "managed syntax keeps the selected environment and the operation's existing options" {
+    for slot in ["production", "staging"] {
+        let .DbConnect(connect) = managed_test_args("connect", ["--setup", "nextjs", "--dry-run"], slot) else { fail std.NotFound {} }
+        assert connect.managed == .Some(slot.clone()) && connect.project == .Some(7) && connect.client == .Some(9)
+        assert connect.setup == .Some("nextjs") && connect.dry_run && connect.app_origin is .None
+        let .DbQuery(query) = managed_test_args("query", ["--count"], slot) else { fail std.NotFound {} }
+        assert query.managed == .Some(slot.clone()) && query.table == "posts" && query.count && query.client == .Some(9)
+        let .DbVerify(verify) = managed_test_args("client verify", ["--sdk", "rails"], slot) else { fail std.NotFound {} }
+        assert verify.managed == .Some(slot.clone()) && verify.sdk == .Some("rails") && verify.client == .Some(9)
+        let .SchemaMigrate(migrate) = managed_test_args("schema migrate", ["--output", "review.json"], slot) else { fail std.NotFound {} }
+        assert migrate.managed == .Some(slot.clone()) && migrate.output == .Some("review.json")
+        let .SchemaPush(schema) = managed_test_args("schema push", ["--file", "new.json", "--check"], slot) else { fail std.NotFound {} }
+        assert schema.managed == .Some(slot.clone()) && schema.check && schema.file == "new.json"
+        let .SchemaPull(defs) = managed_test_args("schema pull", ["--output", "defs.json"], slot) else { fail std.NotFound {} }
+        assert defs.managed == .Some(slot.clone()) && defs.output == .Some("defs.json")
+        let code = std.text.repeat("a", 64)
+        let .AccessPush(access) = managed_test_args("access push", ["--apply", code.clone(), "--confirm", "WIDEN 1 TABLE"], slot) else { fail std.NotFound {} }
+        assert access.managed == .Some(slot.clone()) && access.apply == .Some(code) && access.confirm == .Some("WIDEN 1 TABLE")
+        let .AccessPull(exported) = managed_test_args("access pull", ["--check", "policy.json"], slot) else { fail std.NotFound {} }
+        assert exported.managed == .Some(slot.clone()) && exported.check == .Some("policy.json")
+    }
+}
+
+test "managed commands refuse mixed destinations, missing IDs and overrides before any request" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess, http.Client.Stub(.{}) } {
+        let session = managed_test_session()
+        let flags = "VAMP_MANAGED_FLAGS"
+        for command in ["connect", "query", "client verify", "schema migrate", "schema push", "schema pull", "access push", "access pull"] {
+            managed_test_error(managed_test_args(command, ["--from-env"]), session, flags)
+            managed_test_error(managed_test_args(command, ["--origin", CHILD_EDITOR.clone()]), session, flags)
+            managed_test_error(managed_test_args(command, ["--ca", "private notice"]), session, flags)
+            managed_test_error(managed_test_args(command, [], "preview"), session, flags)
+            managed_test_error(managed_test_args(command, [], "staging", ""), session, flags)
+            if command == "connect" || command == "query" || command == "client verify" {
+                managed_test_error(managed_test_args(command, ["--app-origin", "https://app.field.test"]), session, flags)
+                managed_test_error(managed_test_args(command, [], "staging", "7", ""), session, flags)
+            } else {
+                assert managed_test_args(command, ["--client", "9"]) is .Print(_)
+                assert managed_test_args(command, ["--app-origin", "https://app.field.test"]) is .Print(_)
+            }
+        }
+        managed_test_error(managed_test_args("connect", ["--runtime", "private notice"]), session, flags)
+        managed_test_error(managed_test_args("connect", ["--directory", "private notice"]), session, flags)
+        managed_test_error(managed_test_args("client verify", ["--sandbox"]), session, flags)
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "managed targets must match the entered project and environment before accessing files or HTTP" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess, http.Client.Stub(.{}) } {
+        let session = managed_test_session()
+        let context = "VAMP_CLOUD_CONTEXT"
+        for command in ["connect", "query", "client verify", "schema migrate", "schema push", "schema pull", "access push", "access pull"] {
+            managed_test_error(managed_test_args(command, []), managed_session(), context)
+            managed_test_error(managed_test_args(command, [], "production"), session, context)
+            managed_test_error(managed_test_args(command, [], "staging", "8"), session, context)
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "expired child access, a mismatched editor and a revoked registration stop before database traffic" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess, http.Client.Stub(.{}) } {
+        let session = managed_test_session()
+        let child = entry_child()
+        http.ClientStubCtrl.on_get("/cli/v1/backends/7", 403, "private notice")
+        for command in ["connect", "schema push", "schema pull", "access push", "access pull"] {
+            managed_test_error(managed_test_args(command, []), session, "VAMP_CLOUD_DENIED")
+        }
+        http.ClientStubCtrl.clear_routes()
+        let wrong = managed_test_show()
+        wrong.actor = 11
+        http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends/7", 200, wrong)
+        managed_test_error(managed_test_args("connect", []), session, "VAMP_CLOUD_RESPONSE")
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends/7", 200, managed_test_show())
+        managed_test_error(managed_test_args("connect", ["--setup", "javascript"], "staging", "7", "45"), session, "VAMP_MANAGED_CLIENT")
+        assert !std.sys.Fs.exists("hemocortex.mjs")?
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 7
+        for call in calls {
+            assert call.url == "$CHILD_EDITOR/cli/v1/backends/7" && call.body is .Empty
+            assert call.headers.get("Authorization") == .Some("Bearer ${child.token}")
+        }
+    }
+}
+
+test "managed connect uses the registered client and sends no management grant to the app API" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess, http.Client.Stub(.{}) } {
+        let session = managed_test_session()
+        let child = entry_child()
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "https://ignored.test/api/v1/99")
+        std.sys.Env.Test.set("HEMOCORTEX_CLIENT_ID", "7")
+        std.sys.Env.Test.set("HEMOCORTEX_APP_ORIGIN", "http://localhost:3000")
+        std.sys.Env.Test.set("VAMP_SCHEMA_KEY", std.text.repeat("f", 64))
+        let receipt = DbConnection { project: 7, client: 9, origin: "https://app.field.test" }
+        http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends/7", 200, managed_test_show())
+        http.ClientStubCtrl.on_json(.Get, "/api/v1/7/connect", 200, receipt.clone())
+        let connected = run_managed_db(managed_test_args("connect", []), session)
+        assert connected.body.ok && connected.body.data.connection == .Some(receipt.clone())
+        assert connected.body.data.backend_context == .Some(backend_context(child, "entered"))
+        assert connected.body.data.summary.contains("HEMOCORTEX_URL=$CHILD_EDITOR/api/v1/7")
+        assert connected.body.data.summary.contains("HEMOCORTEX_APP_ORIGIN=https://app.field.test")
+        entry_assert_private(connected)
+        let schema = hc_schema.parse(MANAGED_TEST_SCHEMA) ?? fail std.NotFound {}
+        http.ClientStubCtrl.on_json(.Get, "/api/v1/7/schema", 200, ConnectedSchema { connection: receipt, schema })
+        std.sys.write_text("package.json", "{}")?
+        let draft = run_managed_db(managed_test_args("connect", ["--setup", "javascript", "--dry-run"]), session)
+        assert draft.body.ok && draft.body.data.backend_context == .Some(backend_context(child, "entered"))
+        assert !draft.body.data.changes.is_empty() && !std.sys.Fs.exists("hemocortex.mjs")?
+        entry_assert_private(draft)
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 4
+        assert calls[1].url == "$CHILD_EDITOR/api/v1/7/connect" && calls[3].url == "$CHILD_EDITOR/api/v1/7/schema"
+        for i in [0u64, 2u64] {
+            assert calls[i].url == "$CHILD_EDITOR/cli/v1/backends/7"
+            assert calls[i].headers.get("Authorization") == .Some("Bearer ${child.token}")
+            assert calls[i + 1].headers.get("Origin") == .Some("https://app.field.test")
+            assert calls[i + 1].headers.get("X-Client-Id") == .Some("9")
+            assert calls[i + 1].headers.get("Authorization") is .None
+        }
+    }
+}
+
+test "managed app verification compares every exported setting without using it as a target" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.SystemProcess, http.Client.Stub(.{}) } {
+        let root = std.sys.Fs.resolve(".")?
+        let temp = std.r#test.TempDir.new_in(root, "managed-check")?
+        defer temp.close_quiet()
+        let dir = temp.path().strip_prefix("$root/") ?? fail std.NotFound {}
+        let path = "$dir/review.json"
+        let session = managed_test_session()
+        let receipt = DbConnection { project: 7, client: 9, origin: "https://app.field.test" }
+        let schema = hc_schema.parse(MANAGED_TEST_SCHEMA) ?? fail std.NotFound {}
+        http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends/7", 200, managed_test_show())
+        http.ClientStubCtrl.on_json(.Get, "/api/v1/7/connect", 200, receipt.clone())
+        http.ClientStubCtrl.on_json(.Get, "/api/v1/7/schema", 200, ConnectedSchema { connection: receipt, schema })
+        let compare = managed_test_args("client verify", ["--check-env", "--output", path.clone()])
+        for (key, expected) in [("HEMOCORTEX_URL", "$CHILD_EDITOR/api/v1/7"),
+                                ("HEMOCORTEX_CLIENT_ID", "9"), ("HEMOCORTEX_APP_ORIGIN", "https://app.field.test")] {
+            for value in ["", "https://stale.test/api/v1/7"] {
+                std.sys.Env.Test.set(key, value)
+                let reply = run_managed_db(compare, session)
+                assert !reply.body.ok && reply.body.errors[0].code == "VAMP_ENV_DRIFT"
+                assert reply.body.errors[0].message.contains(key) && !std.json.encode(reply.body).contains("stale.test")
+                assert !std.sys.Fs.exists(path)?
+            }
+            std.sys.Env.Test.set(key, expected)
+        }
+        for call in http.ClientStubCtrl.requests() { assert call.url == "$CHILD_EDITOR/cli/v1/backends/7" }
+        let ok = run_managed_db(compare, session)
+        assert ok.body.ok && (ok.body.data.verification ?? fail std.NotFound {}).environment_checked
+        assert ok.body.data.summary.contains("Exported app settings match.")
+        let saved = hc_schema.parse(std.sys.Fs.read_text(path)?) ?? fail std.NotFound {}
+        assert saved.tables.len() == 1 && saved.tables[0].name == "notes"
+        assert http.ClientStubCtrl.request_count() == 9
+    }
+}
+
+test "managed schema and access transfers verify the child and use independent deployment grants" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess, http.Client.Stub(.{}) } {
+        let session = managed_test_session()
+        let child = entry_child()
+        let schema_key = std.text.repeat("f", 64)
+        let access_key_value = std.text.repeat("1", 64)
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "https://ignored.test/api/v1/99")
+        std.sys.Env.Test.set("VAMP_SCHEMA_KEY", schema_key)
+        std.sys.Env.Test.set("VAMP_ACCESS_KEY", access_key_value)
+        std.sys.write_text("hemocortex.json", MANAGED_TEST_SCHEMA)?
+        std.sys.write_text("hemocortex-access.json", ACCESS_FIXTURE)?
+        for family in ["schema", "access"] {
+            let schema = family == "schema"
+            let path = "/deploy/$family/7"
+            let file = if schema { "hemocortex.json" } else { "hemocortex-access.json" }
+            let document = if schema { MANAGED_TEST_SCHEMA } else { ACCESS_FIXTURE }
+            let headers = http.ClientHeaders.new()
+            headers.append(if schema { "X-Schema-Project" } else { "X-Access-Project" }, "7")?
+            http.ClientStubCtrl.on_json(.Get, "/cli/v1/backends/7", 200, managed_test_show())
+            http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, 200, headers, std.bytes.of_str(document)))
+            if schema {
+                http.ClientStubCtrl.on_json(.Post, path, 200, SchemaPushReport { project: 7, name: "Field Notes",
+                    state: "current", additions: [], conflicts: [], approval: "" })
+            } else {
+                http.ClientStubCtrl.on_json(.Post, path, 200, AccessPushReport { project: 7, name: "Field Notes",
+                    state: "current", approval: "", confirmation: "", clients: 2, changes: [] })
+            }
+            let pull = run_managed_db(managed_test_args("$family pull", ["--check", file]), session)
+            let push = run_managed_db(managed_test_args("$family push", ["--check"]), session)
+            for reply in [pull, push] {
+                assert reply.body.ok && reply.body.data.backend_context == .Some(backend_context(child, "entered"))
+                let text = std.json.encode(reply.body)
+                assert !text.contains(schema_key) && !text.contains(access_key_value)
+                assert !text.contains("trails") && !text.contains("notes")
+                entry_assert_private(reply)
+            }
+            let key = if schema { schema_key } else { access_key_value }
+            let calls = http.ClientStubCtrl.requests()
+            let start = calls.len() - 4
+            for i in [start, start + 2] {
+                assert calls[i].url == "$CHILD_EDITOR/cli/v1/backends/7"
+                assert calls[i].headers.get("Authorization") == .Some("Bearer ${child.token}")
+                assert calls[i + 1].url == "$CHILD_EDITOR$path"
+                assert calls[i + 1].headers.get("Authorization") == .Some("Bearer $key")
+            }
+            assert calls[start + 1].body is .Empty
+            let .Json { data } = calls[start + 3].body else { fail std.NotFound {} }
+            assert data == document
+            http.ClientStubCtrl.clear_routes()
+        }
+        assert http.ClientStubCtrl.request_count() == 8
+    }
+}

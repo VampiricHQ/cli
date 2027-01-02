@@ -238,6 +238,18 @@ priv struct Report {
     refusals: Vec<Refusal> = []
 }
 
+// query-v2 can refuse the workspace before producing any command report.
+// Read only the two tags, never the message with local paths or member names.
+@derive(std.Json)
+priv struct ToolRejection { route: str, error: str }
+
+priv fn workspace_refused(child: ChildReport, report: Report) -> bool {
+    if child.status == 0 || report.ok != .Some(false) || !report.diagnostics.is_empty() ||
+        report.picked is .Some || report.count is .Some || report.defs is .Some { return false }
+    let reason = std.json.decode<ToolRejection>(child.stdout) ?? return false
+    reason.route == "query-v2" && reason.error == "workspace_refused"
+}
+
 /// Read the pinned compiler's typed summaries. Never forward raw logs or source excerpts.
 priv fn adapt_report(app: Project, name: str, child: ChildReport, options: ReportOptions = .{}) -> Reply {
     let data = Data { child_status: .Some(child.status) }
@@ -246,8 +258,14 @@ priv fn adapt_report(app: Project, name: str, child: ChildReport, options: Repor
     let .Ok(report) = try std.json.decode<Report>(child.stdout) else { return fallback }
     let result = success(name, move data)
     let errors = FailureList { limit: options.limit ?? if options.verbose { 20 } else { 1 } }
-    if name == "test" && report.picked is .None && report.diagnostics.is_empty() { return fallback }
-    if name == "test" && report.picked is .Some(_) {
+    if workspace_refused(child, report) {
+        add_issue(mut errors, Diagnostic {
+            code: "VAMP_COMPILER", compiler_code: "workspace_refused", message: "Blood refused the workspace.",
+            hint: .Some("Check workspace.blood and make sure every member directory is inside the checkout and included in staged builds."),
+        }, "")
+    } else if name == "test" && report.picked is .None && report.diagnostics.is_empty() {
+        return fallback
+    } else if name == "test" && report.picked is .Some(_) {
         let count = report.picked ?? 0
         report.choices.sort_by { a, b => a.name.cmp(b.name) }
         result.body.data.count = .Some(count)

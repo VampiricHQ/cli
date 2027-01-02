@@ -1,0 +1,119 @@
+namespace vamp
+
+priv fn backend_service_sample() -> BackendServiceReport {
+    BackendServiceReport { project: 7, environment: std.text.repeat("d", 64), state: "running", port: 4182,
+        url: "http://127.0.0.1:4182/api/v1/7", editor: true, realtime: true, ttl_seconds: 300, expires_at: 1893456300 }
+}
+
+test "background backend commands validate service options and bounded positive TTL only at startup" {
+    for verb in ["start", "inspect", "stop"] {
+        let info = immediate(["cloud", "backend", verb.clone(), "--help", "--json"]).body.data.commands[0]
+        assert !info.requires_app && info.mutating == (verb != "inspect")
+        assert info.usage.contains("--ttl SECONDS") == (verb == "start")
+        assert immediate(["cloud", "backend", verb.clone(), "--runtime", "editor", "--project", "7"]).status is .Usage
+    }
+    for ttl in ["1", "604800"] {
+        let request = backend_runtime_fixture("start", ["--ttl", ttl.clone()])?
+        assert request.ttl == (ttl.parse_u64() ?? 0)
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["serve", "--ttl", "60"], ["inspect", "--ttl", "60"], ["stop", "--ttl", "60"], ["start", "--ttl"],
+        ["inspect", "--port", "0"], ["stop", "--editor"], ["stop", "--realtime", "off"], ["start", "--port", "65536"],
+        ["start", "--port", "0", "--port", "0"], ["start", "--editor", "--editor"], ["start", "--realtime", "on"],
+        ["start", "--ttl", "1", "--ttl", "2"], ["start", "--owner", "owner@private-fixture.test"],
+    ]
+    for ttl in ["0", "-1", "01", "+1", "1.0", "604801", "18446744073709551616", "private-fixture"] {
+        invalid.push(["start", "--ttl", ttl.clone()])
+    }
+    for args in invalid {
+        let words: Vec<str> = ["cloud", "backend", args[0].clone(), "--runtime", "editor", "--directory", "data", "--project", "7"]
+        for arg in args.slice(1, args.len()) { words.push(arg.clone()) }
+        let bad = immediate(words)
+        assert bad.status is .Usage && bad.body.errors[0].code == "VAMP_BACKEND_OPTIONS" && !render(bad).contains("private-fixture")
+    }
+}
+
+test "the runtime owns service startup and drain with an isolated environment and bounded execution" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-service")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cwd = "$root/studio"
+        std.sys.Fs.make_dir_all("$cwd/tools")?
+        std.sys.Fs.create_dir("$root/Field Notes")?
+        let exe = std.sys.Fs.resolve("/proc/self/exe")?
+        std.sys.Fs.symlink(exe, "$cwd/tools/editor")?
+        std.sys.Env.Test.set("VAMP_CLOUD_CODE", "private-fixture")
+        for verb in ["start", "inspect", "stop"] {
+            let cmd = backend_runtime_command(cwd, backend_runtime_fixture(verb, [])?)?
+            let args: Vec<str> = ["backend-$verb", "--directory", "$root/Field Notes", "--project", "7"]
+            if verb == "start" { args.push("--port"); args.push("0") }
+            assert cmd.program == exe && cmd.cwd == cwd && cmd.args == args
+            assert cmd.env == .Some([]) && cmd.timeout_ns == 40_000_000_000
+        }
+        let enabled = backend_runtime_fixture("start", ["--ttl", "300", "--realtime", "sse", "--editor", "--port", "4182"])?
+        let service = backend_runtime_command(cwd, enabled)?
+        assert service.args == ["backend-start", "--directory", "$root/Field Notes", "--project", "7",
+                                "--port", "4182", "--editor", "--realtime", "sse", "--ttl", "300"]
+        assert std.sys.Fs.list("$root/Field Notes")?.is_empty()
+    }
+}
+
+test "running backend reports bind port, loopback URL, flags, lifetime and environment to the operation" {
+    let start = backend_runtime_fixture("start", ["--editor", "--port", "4182", "--realtime", "sse", "--ttl", "300"])?
+    let inspect = backend_runtime_fixture("inspect", [])?
+    let stop = backend_runtime_fixture("stop", [])?
+    let report = backend_service_sample()
+    let raw = std.json.encode(report)
+    let reply = backend_service_reply(start, std.bytes.of_str(raw))?
+    assert reply.body.data.backend_service == .Some(report.clone()) && reply.body.command == "cloud backend start"
+    assert render(reply).contains(report.url) && render(reply).contains("1893456300")
+    assert backend_service_matches(inspect, report) && !backend_service_matches(stop, report)
+    for invalid in ["{}", raw.replace("running", "ready"), raw.replace("4182", "4183"), raw.replace("4182", "65536"),
+                    raw.replace("127.0.0.1", "localhost"), raw.replace("/7", "/9"), raw.replace("true", "false"),
+                    raw.replace("300,", "301,"), raw.replace("1893456300", "0"),
+                    raw.replace(report.environment, "invalid"), raw.replace("\"project\":7", "\"project\":8"),
+                    raw.replace("\"editor\":true", "\"editor\":true,\"owner\":\"private-fixture\"")] {
+        assert (try backend_service_reply(start, std.bytes.of_str(invalid))) is .Err(Diagnostic { code: "VAMP_BACKEND_RESPONSE", .. })
+    }
+    report.ttl_seconds = 604801
+    assert !backend_service_matches(inspect, report)
+    report.ttl_seconds = 0
+    assert !backend_service_matches(inspect, report)
+    report.expires_at = 0
+    report.editor = false
+    report.realtime = false
+    let normal = backend_runtime_fixture("start", [])?
+    assert backend_service_matches(normal, report)
+    for (port, origin) in [(1u16, "http://127.0.0.1:1"), (80u16, "http://127.0.0.1"), (65535u16, "http://127.0.0.1:65535")] {
+        report.port = port
+        report.url = "$origin/api/v1/7"
+        assert backend_service_matches(normal, report) && backend_service_matches(inspect, report)
+    }
+    report.port = 80
+    report.url = "http://127.0.0.1:80/api/v1/7"
+    assert !backend_service_matches(inspect, report)
+    report.port = 0
+    report.url = "http://127.0.0.1:0/api/v1/7"
+    assert !backend_service_matches(normal, report)
+}
+
+test "stopped backend reports are idempotent and reject any live endpoint or expiry" {
+    let report = BackendServiceReport { project: 7, environment: std.text.repeat("d", 64), state: "stopped",
+        port: 0, url: "", editor: false, realtime: false, ttl_seconds: 0, expires_at: 0 }
+    let inspect = backend_runtime_fixture("inspect", [])?
+    let stop = backend_runtime_fixture("stop", [])?
+    assert backend_service_matches(inspect, report) && backend_service_matches(stop, report)
+    assert !backend_service_matches(backend_runtime_fixture("start", [])?, report)
+    let raw = std.json.encode(report)
+    assert backend_service_reply(stop, std.bytes.of_str(raw))?.body.data.backend_service == .Some(report.clone())
+    for bad in [raw.replace("\"port\":0", "\"port\":1"), raw.replace("\"url\":\"\"", "\"url\":\"http://127.0.0.1\""),
+                raw.replace("\"editor\":false", "\"editor\":true"), raw.replace("\"realtime\":false", "\"realtime\":true"),
+                raw.replace("\"ttl_seconds\":0", "\"ttl_seconds\":1"), raw.replace("\"expires_at\":0", "\"expires_at\":1")] {
+        assert (try backend_service_reply(inspect, std.bytes.of_str(bad))) is .Err(_)
+        assert (try backend_service_reply(stop, std.bytes.of_str(bad))) is .Err(_)
+    }
+    assert render(backend_runtime_failed("cloud backend start", .Code(1))).contains("already running")
+    assert render(backend_runtime_failed("cloud backend stop", .Code(1))).contains("foreground serve")
+    assert backend_service_timeout().code == "VAMP_BACKEND_TIMEOUT"
+}

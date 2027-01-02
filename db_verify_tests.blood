@@ -21,6 +21,27 @@ test "client verification rejects incomplete, mixed and noncanonical destination
     }
 }
 
+test "checking exported settings requires an independent destination and exact client ID" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess, http.Client.Stub(.{}) } {
+        for flag in ["--sandbox", "--from-env"] {
+            let .DbVerify(args) = dispatch(["db", "client", "verify", flag.clone(), "--check-env"]).action else { fail std.NotFound {} }
+            let reply = run_db_verify(args)
+            assert !reply.body.ok && reply.body.errors[0].message.contains("--check-env")
+        }
+        let .DbVerify(args) = dispatch(["db", "client", "verify", "--origin", "https://backend.test",
+            "--project", "2", "--client", "7", "--app-origin", "https://notes.test", "--check-env"]).action else { fail std.NotFound {} }
+        let missing = run_db_verify(args)
+        assert !missing.body.ok && missing.body.errors[0].code == "VAMP_ENV_DRIFT"
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "https://backend.test/api/v1/2")
+        std.sys.Env.Test.set("HEMOCORTEX_CLIENT_ID", "07")
+        std.sys.Env.Test.set("HEMOCORTEX_APP_ORIGIN", "https://notes.test")
+        let drift = run_db_verify(args)
+        assert !drift.body.ok && drift.body.errors[0].code == "VAMP_ENV_DRIFT"
+        assert drift.body.errors[0].message.contains("HEMOCORTEX_CLIENT_ID")
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
 test "the notes fixture only accepts the companion's exact loopback sandbox registration" {
     let ready = r#"{"event":"ready","mode":"sandbox","url":"http://127.0.0.1:9811/api/v1/2","client":1,"origin":"http://localhost:3000","approve_test_users":true}"#
     let app = verified_sandbox_target(ready) ?? fail std.NotFound {}

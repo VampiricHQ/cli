@@ -1,0 +1,55 @@
+namespace vamp
+
+@derive(std.Json)
+priv struct ExpiryStub { id: str, key_ref: str = "fixture-private" }
+
+@derive(std.Json)
+priv struct ExpirySnapshot {
+    status: str = "active"
+    receipts: Vec<ExpiryStub> = []
+    retention: Vec<hc_schema.DailyRetention> = []
+}
+
+priv fn expiry_snapshot(size: u64) -> ExpirySnapshot {
+    let value = ExpirySnapshot {}
+    for i in 0u64..size {
+        let digest = std.enc.hex_32(std.crypto.sha256("daily-$i"))
+        let id = digest[0..32].clone()
+        value.receipts.push(ExpiryStub { id: id.clone() })
+        value.retention.push(hc_schema.DailyRetention { id, newer_copies: size - i - 1, additional_copies: i+1,
+            age_floor_at: .None, projected_expiry: .Some(7200 + i.to_i64()*86_400) })
+    }
+    move value
+}
+
+test "expiry reads a single full snapshot and formats consecutive Studio pages without receipts" {
+    let sample = expiry_snapshot(366)
+    let safe = daily_expiry(std.json.Value.parse(std.json.encode(sample))?) ?? fail std.NotFound {}
+    assert safe == sample.retention
+    let output = render_db_backup(std.json.Value.parse(std.json.encode(safe))?)
+    assert !output.contains("fixture-private") && !output.contains("key_ref")
+    let pages = output.lines()
+    assert pages.len() == 3
+    for i in 0u64..3u64 {
+        let start = i * 128
+        let end = if i == 2 { 366u64 } else { start + 128 }
+        assert hc_schema.parse_daily_retention(pages[i]) == .Some(sample.retention[start..end].to_vec())
+    }
+}
+
+test "expiry refuses inconsistent or private rows anywhere in the snapshot" {
+    let sample = expiry_snapshot(130)
+    let source = std.json.encode(sample)
+    for bad in [source.replace("active", "cancelled"), source.replace("active", "unknown"),
+        source.replace("retention", "prior"), source.replace("receipts", "prior"),
+        source.replace("age_floor_at", "private"), source.replace(sample.receipts[129].id, sample.receipts[0].id),
+        source.replace("\"additional_copies\":128", "\"additional_copies\":129")] {
+        assert daily_expiry(std.json.Value.parse(bad)?).is_none()
+    }
+    sample.retention[128].projected_expiry = .None
+    assert daily_expiry(std.json.Value.parse(std.json.encode(sample))?).is_none()
+    sample.retention[129].projected_expiry = .None
+    assert daily_expiry(std.json.Value.parse(std.json.encode(sample))?) == .Some(sample.retention.clone())
+    sample.receipts[129].id = sample.receipts[128].id.clone()
+    assert daily_expiry(std.json.Value.parse(std.json.encode(sample))?).is_none()
+}

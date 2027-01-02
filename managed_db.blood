@@ -1,0 +1,138 @@
+namespace vamp
+
+// Choosing a managed destination is always explicit. Require both the project
+// and slot on each invocation, even when a previous command selected one.
+priv struct ManagedDbSource {
+    command: str
+    slot: str
+    project: u64
+    client: Option<u64>
+    valid: bool
+}
+
+priv fn managed_db_flags(command: str, slot: Option<str>, project: Option<u64>, env: bool,
+                         origin: Option<str>, ca: Option<str>, client: Option<u64> = .None,
+                         mixed: bool = false) -> Option<ManagedDbSource> {
+    let name = slot ?? return .None
+    let id = project ?? 0
+    let registration = client ?? 1
+    let valid = managed_backend_slot(name) && !env && origin is .None && ca is .None && !mixed &&
+        id > 0 && id <= 9223372036854775807u64 && registration > 0 && registration <= 9223372036854775807u64
+    .Some(ManagedDbSource { command: command.clone(), slot: name.clone(), project: id, client, valid })
+}
+
+priv fn managed_db_source(action: Action) -> Option<ManagedDbSource> {
+    match action {
+        .DbConnect(o) => managed_db_flags("db connect", o.managed, o.project, o.from_env, o.origin, o.ca,
+            .Some(o.client ?? 0), o.runtime is .Some || o.directory is .Some || o.app_origin is .Some),
+        .DbVerify(o) => managed_db_flags("db client verify", o.managed, o.project, o.from_env, o.origin, o.ca,
+            .Some(o.client ?? 0), o.sandbox || o.app_origin is .Some),
+        .DbQuery(o) => managed_db_flags("db query", o.managed, o.project, o.from_env, o.origin, o.ca,
+            .Some(o.client ?? 0), o.app_origin is .Some),
+        .SchemaPush(o) => managed_db_flags("db schema push", o.managed, o.project, o.from_env, o.origin, o.ca),
+        .SchemaPull(o) => managed_db_flags("db schema pull", o.managed, o.project, o.from_env, o.origin, o.ca),
+        .SchemaMigrate(o) => managed_db_flags("db schema migrate", o.managed, o.project, o.from_env, o.origin, o.ca),
+        .AccessPush(o) => managed_db_flags("db access push", o.managed, o.project, o.from_env, o.origin, o.ca),
+        .AccessPull(o) => managed_db_flags("db access pull", o.managed, o.project, o.from_env, o.origin, o.ca),
+        _ => .None,
+    }
+}
+
+priv fn managed_flags_error(source: ManagedDbSource) -> Reply {
+    let client = if source.client is .Some { " --client ID" } else { "" }
+    usage_error(source.command, code: "VAMP_MANAGED_FLAGS",
+        message: "Use --managed staging|production --project ID$client without another destination, app origin or CA.",
+        next: "vamp help ${source.command}")
+}
+
+// Hold the same lock as enter and leave through the last request and file
+// write. Load trust from that one private snapshot before constructing HTTP.
+priv fn execute_managed_db(action: Action, source: ManagedDbSource) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } {
+    if !source.valid { return managed_flags_error(source) }
+    try {
+        let dir = cloud_profile_directory(false, true)?
+        let guard = std.sys.Fs.try_lock_path("$dir/cloud-backend.lock")? ?? fail cloud_storage()
+        defer guard.release()
+        let parent = cloud_session("$dir/cloud-backend.json", true)?
+        provide { tls.Unaudited, BackendSessionRoots(parent.ca_pem.clone()), http.LiteralLookup,
+                  http.ClientFetch(.{ allow_http: false, allow_private_ips: true }) } {
+            run_managed_db(action, parent)
+        }
+    } catch {
+        std.sys.IoError { .. } => failure(source.command, cloud_storage()),
+        issue => failure(source.command, issue),
+    }
+}
+
+priv fn run_managed_db(action: Action, parent: CloudSession) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, http.Client } {
+    let source = managed_db_source(action) ?? return failure("db", cloud_invalid())
+    if !source.valid { return managed_flags_error(source) }
+    let .Some(child) = parent.entered else {
+        return failure(source.command, cloud_problem("CONTEXT",
+            "First run vamp cloud backend enter --project ${source.project} --environment ${source.slot}."))
+    }
+    if child.project != source.project || child.environment != source.slot {
+        return failure(source.command, cloud_problem("CONTEXT",
+            "The entered project or environment differs. Check vamp cloud backend list or run vamp cloud backend leave."))
+    }
+    // Recheck the child session on every command. The child credential
+    // is used only for the child show request, never for data or deployment.
+    let request = CloudRequest { name: "cloud backend show", project: child.project, backend: .{ operation: "show" } }
+    let verified = try { entered_backend_command(request, parent, child)? } catch {
+        issue => return failure(source.command, issue),
+    }
+    let report = verified.body.data.backend ?? return failure(source.command, cloud_invalid())
+    let app: Option<str> = .None
+    if source.client is .Some(id) {
+        for registration in report.clients {
+            if registration.id == id { app = .Some(registration.origin.clone()) }
+        }
+        if app is .None {
+            return failure(source.command, Diagnostic { code: "VAMP_MANAGED_CLIENT",
+                message: "No active client #$id in ${source.slot} for project #${child.project}. Run vamp cloud backend show --project ${child.project}." })
+        }
+    }
+    let reply = managed_db_dispatch(action, child.origin, app)
+    if reply.body.ok {
+        reply.body.data.backend_context = .Some(backend_context(child, "entered"))
+        // Raw settings, generated code, queries and pull output must remain
+        // directly usable. Put a destination heading on interactive reviews.
+        if source.command == "db schema push" || source.command == "db schema migrate" || source.command == "db access push" {
+            reply.body.data.summary = "${verified.body.data.summary}\n${reply.body.data.summary}"
+        }
+    }
+    reply
+}
+
+priv fn managed_db_dispatch(action: Action, origin: str, app: Option<str>) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, http.Client } {
+    let target: Option<str> = .Some(origin.clone())
+    match action {
+        .DbConnect(o) => {
+            let args = o.clone()
+            args.origin = target
+            args.app_origin = app.clone()
+            run_db_connect(args)
+        },
+        .DbQuery(o) => {
+            let args = o.clone()
+            args.origin = target
+            args.app_origin = app.clone()
+            run_db_query(args)
+        },
+        .DbVerify(o) => {
+            let args = o.clone()
+            args.origin = target
+            args.app_origin = app.clone()
+            run_db_verify(args)
+        },
+        .SchemaPush(o) => { let args = o.clone(); args.origin = target; run_schema_push(args) },
+        .SchemaPull(o) => { let args = o.clone(); args.origin = target; run_schema_pull(args) },
+        .SchemaMigrate(o) => { let args = o.clone(); args.origin = target; run_schema_migrate(args) },
+        .AccessPush(o) => { let args = o.clone(); args.origin = target; run_access_push(args) },
+        .AccessPull(o) => { let args = o.clone(); args.origin = target; run_access_pull(args) },
+        _ => failure("db", cloud_invalid()),
+    }
+}

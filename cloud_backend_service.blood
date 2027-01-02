@@ -1,0 +1,65 @@
+namespace vamp
+
+priv const BACKEND_SERVICE_MAX_TTL: u64 = 604800
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct BackendServiceReport {
+    project: u64
+    environment: str
+    state: str
+    port: u16
+    url: str
+    editor: bool
+    realtime: bool
+    ttl_seconds: u64
+    expires_at: u64
+}
+
+priv fn backend_service_verb(operation: str) -> bool {
+    operation == "start" || operation == "inspect" || operation == "stop"
+}
+
+priv fn backend_service_timeout(operation: str = "inspect") -> Diagnostic {
+    if operation == "tls" {
+        return Diagnostic { code: "VAMP_BACKEND_TIMEOUT", message: "TLS setup exceeded 40 seconds. Check the destination before retrying." }
+    }
+    Diagnostic { code: "VAMP_BACKEND_TIMEOUT", message: "The backend runtime did not finish within 40 seconds.",
+        hint: .Some("Run vamp cloud backend inspect with the same directory and project ID before retrying.") }
+}
+
+priv fn backend_service_matches(request: BackendRuntimeRequest, report: BackendServiceReport) -> bool {
+    if report.project != request.project || !schema_hex(report.environment) { return false }
+    if report.state == "stopped" {
+        return (request.operation == "inspect" || request.operation == "stop") && report.port == 0 && report.url.is_empty() &&
+            !report.editor && !report.realtime && report.ttl_seconds == 0 && report.expires_at == 0
+    }
+    if report.state != "running" || report.port == 0 { return false }
+    let tls = if request.operation == "inspect" { report.url.starts_with("https://") } else { !request.tls_cert.is_empty() }
+    if report.url != backend_api_url(report.project, report.port, tls) { return false }
+    if report.ttl_seconds == 0 {
+        if report.expires_at != 0 { return false }
+    } else if report.ttl_seconds > BACKEND_SERVICE_MAX_TTL || report.expires_at <= report.ttl_seconds ||
+        report.expires_at > 9223372036854775807u64 { return false }
+    if request.operation == "inspect" { return true }
+    request.operation == "start" && (request.port == 0 || report.port == request.port) &&
+        report.editor == request.editor && report.realtime == (request.realtime == .Some("sse")) &&
+        report.ttl_seconds == request.ttl
+}
+
+priv fn backend_service_reply(request: BackendRuntimeRequest, raw: [u8]) -> Reply fails { Diagnostic } {
+    let report = std.json.decode_bytes<BackendServiceReport>(raw) ?? fail backend_runtime_invalid()
+    if !backend_service_matches(request, report) {
+        fail Diagnostic { code: "VAMP_BACKEND_RESPONSE", message: "The runtime returned an unexpected background service state.",
+            hint: .Some("Check the directory and project ID. Inspect the current service before retrying.") }
+    }
+    let summary = "Backend #${report.project} · ${report.state}\nEnvironment  ${report.environment}"
+    if report.state == "running" {
+        let editor = if report.editor { "on" } else { "off" }
+        let realtime = if report.realtime { "sse" } else { "off" }
+        summary.push("\nAPI  ${report.url}\nEditor $editor · Realtime $realtime")
+        if report.ttl_seconds == 0 { summary.push(" · No time limit") }
+        else { summary.push(" · Lifetime ${report.ttl_seconds}s · Expires at Unix time ${report.expires_at}") }
+    }
+    success("cloud backend ${request.operation}", Data { summary, backend_service: .Some(report) })
+}

@@ -222,6 +222,89 @@ test "only TLS-aware apps receive absolute paths and dev rechecks support and fi
     }
 }
 
+test "the backend store reaches only the non-watching HTTPS editor and stays out of arguments and output" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let app = context_app()
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.Fs.make_dir_all("/app/storage/databases")?
+        std.sys.write_text("/app/storage/databases/development.sqlite3", "fixture")?
+        std.sys.write_text("/app/config/boot.blood", "// vamp:server tls\n")?
+        std.sys.write_text("/app/cert", "fixture")?
+        std.sys.write_text("/app/key", "fixture")?
+        let .Server(request) = dispatch(["server", "--editor", "--tls-cert", "cert", "--tls-key", "key", "--json"]).action
+            else { fail std.NotFound {} }
+        let options = request.options
+        let plain = cli.parse<ServerOptions>(["--editor"])?
+        let api = cli.parse<ServerOptions>(["--tls-cert", "cert", "--tls-key", "key"])?
+        let original = server_command(app, options)?
+        let store = "/private/Backend pool"
+        std.sys.Env.Test.set("VAMP_BACKEND_STORE", store)
+        let editor = server_command(app, options)?
+        let expected = original.env.clone() ?? []
+        expected.push("VAMP_BACKEND_STORE=$store")
+        assert editor.env == .Some(expected) && editor.args == original.args
+        assert !std.json.encode(editor.args).contains(store)
+        assert !std.json.encode(server_exit("server", .Code(0)).body).contains(store)
+        assert !std.sys.Fs.exists(store)?
+        for other in [server_command(app, plain)?, server_command(app, api)?, server_command(app, options, true)?,
+                      tool_command("/app", "blood", ["--json", "build", "garden.main"]),
+                      settings_job(["jobs", "work", "--once"])?, rehearsal_process("/release", "bin/garden", ["server"], [])] {
+            assert !std.json.encode(other.env).contains("VAMP_BACKEND_STORE")
+        }
+        for invalid in ["", "/", "private/relative", "https://private", "/private/bad\npath"] {
+            std.sys.Env.Test.set("VAMP_BACKEND_STORE", invalid)
+            let .Err(issue) = try server_command(app, options) else { fail std.NotFound {} }
+            assert issue.code == "VAMP_BACKEND_STORE"
+            let result = failure("server", issue)
+            assert !std.json.encode(result.body).contains("private") && !render(result).contains("private")
+            assert server_command(app, options, true)?.env == original.env
+            assert server_command(app, plain)?.env == original.env
+        }
+    }
+}
+
+test "managed maintenance is a local executable forwarded privately to a store-enabled HTTPS editor only" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "checkpoint-editor")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let app = context_app()
+        app.root = root.clone()
+        app.workspace = root.clone()
+        std.sys.Fs.make_dir_all("$root/config")?
+        std.sys.Fs.make_dir_all("$root/storage/databases")?
+        std.sys.write_text("$root/storage/databases/development.sqlite3", "fixture")?
+        std.sys.write_text("$root/config/boot.blood", "// vamp:server tls\n")?
+        std.sys.write_text("$root/cert", "fixture")?
+        std.sys.write_text("$root/key", "fixture")?
+        let https = cli.parse<ServerOptions>(["--editor", "--tls-cert", "cert", "--tls-key", "key"])?
+        let baseline = server_command(app, https)?
+        let program = std.sys.Fs.resolve("/proc/self/exe")?
+        std.sys.Env.Test.set("VAMP_BACKEND_MAINTENANCE", program)
+        assert server_command(app, https)?.env == baseline.env
+        std.sys.Env.Test.set("VAMP_BACKEND_STORE", "$root/store")
+        let enabled = server_command(app, https)?
+        let expected = baseline.env.clone() ?? []
+        expected.push("VAMP_BACKEND_STORE=$root/store")
+        expected.push("VAMP_BACKEND_MAINTENANCE=$program")
+        assert enabled.env == .Some(expected) && enabled.args == baseline.args
+        assert !std.json.encode(enabled.args).contains(program)
+        let plain = cli.parse<ServerOptions>(["--editor"])?
+        let api = cli.parse<ServerOptions>(["--tls-cert", "cert", "--tls-key", "key"])?
+        for other in [server_command(app, plain)?, server_command(app, api)?, server_command(app, https, true)?,
+                      tool_command(root, "blood", ["build", "garden.main"])] {
+            assert !std.json.encode(other.env).contains("VAMP_BACKEND_MAINTENANCE")
+        }
+        for path in ["", "relative", "https://private", "$root/../private", "$root/private\nfile", "$root/missing", root.clone(), "$root/key"] {
+            std.sys.Env.Test.set("VAMP_BACKEND_MAINTENANCE", path)
+            let .Err(issue) = try server_command(app, https) else { fail std.NotFound {} }
+            assert issue.code == "VAMP_BACKEND_MAINTENANCE"
+            assert !std.json.encode(failure("server", issue).body).contains(root)
+            assert server_command(app, https, true)?.env == baseline.env
+        }
+    }
+}
+
 test "a dev snapshot tracks app code and assets but ignores output, locks and the database" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/tmp/bin")?

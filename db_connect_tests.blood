@@ -1,5 +1,91 @@
 namespace vamp
 
+test "db connect documents and parses background discovery with every setup option" {
+    let help = immediate(["help", "db", "connect"])
+    assert help.body.data.commands[0].usage.contains("--runtime PATH --directory DIR")
+    for kind in ["javascript", "nextjs", "rails"] {
+        let plan = dispatch(["db", "connect", "--runtime", "./editor", "--directory", "../Field Notes",
+            "--project", "7", "--client", "1", "--app-origin", "http://localhost:3000",
+            "--setup", kind.clone(), "--dry-run", "--json"])
+        let .DbConnect(flags) = plan.action else { fail std.NotFound {} }
+        assert plan.json && flags.setup == .Some(kind.clone()) && flags.dry_run
+        let inspect = connect_inspection(flags) ?? fail std.NotFound {}
+        assert inspect.runtime == "./editor" && inspect.directory == "../Field Notes" && inspect.project == 7
+        assert inspect.operation == "inspect" && inspect.app_origin.is_empty() && inspect.port == 0
+    }
+}
+
+test "db connect never inspects an ambiguous or incomplete local registration" {
+    let plan = dispatch(["db", "connect", "--runtime", "editor", "--directory", "data",
+        "--project", "7", "--client", "1", "--app-origin", "http://localhost:3000"])
+    let .DbConnect(args) = plan.action else { fail std.NotFound {} }
+    assert connect_inspection(args) is .Some
+    args.from_env = true
+    assert connect_inspection(args) is .None
+    args.from_env = false
+    args.origin = .Some("http://127.0.0.1:4181")
+    assert connect_inspection(args) is .None
+    args.origin = .None
+    args.ca = .Some("local.pem")
+    // Only the checked inspection report tells us whether this server uses HTTPS.
+    assert connect_inspection(args) is .Some
+    args.ca = .None
+    let paths: Vec<Option<str>> = [.None, .Some(""), .Some(" data"), .Some("--runtime")]
+    for bad in paths {
+        args.runtime = bad.clone()
+        assert connect_inspection(args) is .None
+        args.runtime = .Some("editor")
+        args.directory = bad.clone()
+        assert connect_inspection(args) is .None
+        args.directory = .Some("data")
+    }
+    let ids: Vec<Option<u64>> = [.None, .Some(0), .Some(9223372036854775808u64)]
+    for bad in ids {
+        args.client = bad
+        assert connect_inspection(args) is .None
+        args.client = .Some(1)
+        args.project = bad
+        assert connect_inspection(args) is .None
+        args.project = .Some(7)
+    }
+    let origins: Vec<Option<str>> = [.None, .Some("http://localhost:3000/"), .Some("http://app.test")]
+    for bad in origins {
+        args.app_origin = bad.clone()
+        assert connect_inspection(args) is .None
+    }
+}
+
+test "db connect uses only the inspected loopback origin and still verifies the client and types" {
+    let plan = dispatch(["db", "connect", "--runtime", "editor", "--directory", "data",
+        "--project", "7", "--client", "8", "--app-origin", "http://localhost:3000",
+        "--types", "ruby", "--check", "schema.rb"])
+    let .DbConnect(flags) = plan.action else { fail std.NotFound {} }
+    let inspect = connect_inspection(flags) ?? fail std.NotFound {}
+    assert flags.check == .Some("schema.rb")
+    let report = backend_service_sample()
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEMOCORTEX_URL", "https://wrong.test/api/v1/7")
+        std.sys.Env.Test.set("HEMOCORTEX_CLIENT_ID", "12")
+        std.sys.Env.Test.set("HEMOCORTEX_APP_ORIGIN", "https://wrong.test")
+        assert connect_target(flags) is .None
+        for (port, origin) in [(4182u16, "http://127.0.0.1:4182"), (80u16, "http://127.0.0.1")] {
+            report.port = port
+            report.url = "$origin/api/v1/7"
+            let reply = backend_service_reply(inspect, std.bytes.of_str(std.json.encode(report)))?
+            let target = connect_target(flags, reply.body.data.backend_service) ?? fail std.NotFound {}
+            assert target.origin == origin && target.types == .Some("ruby")
+            assert connect_settings(target) == "HEMOCORTEX_URL=$origin/api/v1/7\nHEMOCORTEX_CLIENT_ID=8\nHEMOCORTEX_APP_ORIGIN=http://localhost:3000"
+            let raw = r#"{"connection":{"project":7,"client":8,"origin":"http://localhost:3000"},"schema":{"format":"hemocortex-schema","version":1,"tables":[]}}"#
+            let result = confirmed_connection(target, raw)
+            assert result.body.ok && result.body.data.summary.contains("HemocortexSchema")
+            assert !std.json.encode(result.body).contains(report.environment)
+            assert !confirmed_connection(target, raw.replace("3000", "3001")).body.ok
+        }
+        report.state = "stopped"
+        assert connect_target(flags, .Some(report.clone())) is .None
+    }
+}
+
 test "db connect checks both origins and all registration fields before printing settings" {
     let help = immediate(["help", "db", "connect"])
     assert help.body.ok && help.body.data.commands[0].mutating

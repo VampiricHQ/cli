@@ -1,0 +1,69 @@
+namespace vamp
+
+// The HTTPS manager owns the checkpoint, including its storage location.
+// Only a completed verification can supply an ID to save independently.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct ManagedCheckpointReport {
+    actor: u64
+    project: u64
+    name: str
+    environment: str
+    revision: u64
+    state: str
+    status: str
+    serial: u64
+    checkpoint: str
+    approval: str
+}
+
+priv fn managed_checkpoint_matches(request: CloudRequest, session: CloudSession, report: ManagedCheckpointReport) -> bool {
+    if report.actor == 0 || report.actor != session.actor || report.project == 0 || report.project != request.project ||
+       report.environment != request.environment || !cloud_backend_name(report.name, 80) { return false }
+    if !request.checkpoint_status && request.backend.approval.is_empty() {
+        return report.state == "review" && report.status == "absent" && report.revision > 0 &&
+            report.serial == 0 && report.checkpoint.is_empty() && schema_hex(report.approval)
+    }
+    if !report.approval.is_empty() { return false }
+    if request.checkpoint_status {
+        if report.state != "current" { return false }
+        if report.status == "absent" {
+            return report.serial == 0 && report.revision == 0 && report.checkpoint.is_empty()
+        }
+    } else if report.state != "replayed" && !(report.state == "queued" && report.status == "pending") {
+        return false
+    }
+    if report.serial == 0 || report.revision == 0 { return false }
+    if report.status == "verified" { return schema_hex(report.checkpoint) }
+    (report.status == "pending" || report.status == "failed") && report.checkpoint.is_empty()
+}
+
+priv fn managed_checkpoint_reply(request: CloudRequest, session: CloudSession, raw: str) -> Reply fails { Diagnostic } {
+    let report = std.json.decode<ManagedCheckpointReport>(raw) ?? fail cloud_invalid()
+    if !managed_checkpoint_matches(request, session, report) { fail cloud_invalid() }
+    let encoded = std.json.encode(report)
+    if encoded.contains(session.token) || (!request.backend.approval.is_empty() && encoded.contains(request.backend.approval)) {
+        fail cloud_invalid()
+    }
+    let reply = success(request.name, Data { backend_checkpoint: .Some(report) })
+    if !request.checkpoint_status {
+        reply.body.next = ["vamp cloud backend checkpoint --project ${request.project} --environment ${request.environment} --status"]
+    }
+    reply
+}
+
+priv fn render_managed_checkpoint(report: ManagedCheckpointReport, next: [str]) -> str {
+    let text = "Backend #${report.project} ${std.json.encode(report.name)} · ${report.environment}\n"
+    if report.state == "review" {
+        text.push("Review a checkpoint of suspended revision ${report.revision}. To confirm, repeat the command with --apply ${report.approval}\n")
+    } else if report.status == "absent" {
+        text.push("No checkpoint recorded.\n")
+    } else {
+        if report.state == "queued" { text.push("Checkpoint queued. Check status with the command below.\n") }
+        if report.state == "replayed" { text.push("Already accepted. No new work was queued.\n") }
+        text.push("Checkpoint #${report.serial} · Revision ${report.revision} · ${report.status}\n")
+        if report.status == "verified" { text.push("Save this checkpoint ID separately  ${report.checkpoint}\n") }
+    }
+    for command in next { text.push("$command\n") }
+    text
+}

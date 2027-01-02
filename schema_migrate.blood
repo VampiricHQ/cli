@@ -3,6 +3,7 @@ namespace vamp
 @derive(cli.Command)
 priv struct SchemaMigrateOptions {
     ca: Option<str> = .None
+    managed: Option<str> = .None
     from_env: bool = false
     origin: Option<str> = .None
     project: Option<u64> = .None
@@ -32,10 +33,11 @@ priv struct SchemaMigrationReview {
 priv fn schema_migrate_command() -> Command {
     Command { handler: .SchemaMigrate, info: CommandInfo {
         path: "db schema migrate", mutating: true,
-        usage: "vamp db schema migrate (--from-env | --origin URL --project ID) [--file PATH] [--output PATH | --apply DIGEST [--receipt PATH]] [--ca PATH]",
-        description: "Compare schema v1 with a live backend. Generate permanent additions, then recheck and apply the approved plan. Requires VAMP_SCHEMA_KEY and, on Cloud, VAMP_SCHEMA_READ_KEY. Review privately because names may be hidden.",
-        arguments: ["--from-env | --origin URL --project ID", "[--file PATH]", "[--output PATH | --apply DIGEST [--receipt PATH]]", "[--ca PATH]"],
-        examples: ["vamp db schema migrate --from-env", "vamp db schema migrate --from-env --output additions.json"],
+        usage: "vamp db schema migrate (--from-env | --origin URL --project ID | --managed staging|production --project ID) [--file PATH] [--output PATH | --apply DIGEST [--receipt PATH]] [--ca PATH]",
+        description: "Compare schema v1 with a live backend. Generate permanent additions, then recheck and apply the approved plan. Requires VAMP_SCHEMA_KEY and, on Cloud, VAMP_SCHEMA_READ_KEY. Review privately because names may be hidden. --managed uses the matching entered environment and its saved CA. Omit --ca.",
+        arguments: ["--from-env | --origin URL --project ID | --managed staging|production --project ID", "[--file PATH]", "[--output PATH | --apply DIGEST [--receipt PATH]]", "[--ca PATH]"],
+        examples: ["vamp db schema migrate --managed staging --project 2",
+                   "vamp db schema migrate --from-env", "vamp db schema migrate --from-env --output additions.json"],
     } }
 }
 

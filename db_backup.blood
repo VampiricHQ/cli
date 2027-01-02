@@ -9,6 +9,7 @@ priv fn db_backup_commands() -> Vec<Command> {
         ("run", "STATE", "Capture an offline backup now.", "state"),
         ("tick", "STATE", "Check the schedule once and perform any due work.", "state"),
         ("status", "STATE", "Show backup receipts, projected expiry for each copy and IDs that could expire at the next capture.", "state"),
+        ("expiry", "STATE", "Copy only the Daily expiry forecast into Studio, one line at a time. Each line holds up to 128 copies, oldest first.", "state"),
         ("cancel", "STATE", "Stop scheduled captures, keep existing receipts and clear expiry projections.", "state"),
         ("cleanup", "STATE ID", "Finish interrupted expiry using the latest retained ID from status. Keep the schedule unchanged.", "state ID"),
         ("drill", "STATE ID", "Test a retained backup in isolation.", "state ID"),
@@ -19,7 +20,7 @@ priv fn db_backup_commands() -> Vec<Command> {
         examples.push(example.clone())
         commands.push(Command { handler: .DbBackup, info: CommandInfo {
             path: name.clone(), usage: "vamp $name $fields", arguments: fields.split(" "),
-            description: description.clone(), examples: [example], mutating: verb != "plan" && verb != "status",
+            description: description.clone(), examples: [example], mutating: verb != "plan" && verb != "status" && verb != "expiry",
         } })
     }
     commands.push(Command { handler: .DbBackup, info: CommandInfo {
@@ -66,6 +67,7 @@ priv fn cleanup_result(id: str, value: std.json.Value) -> bool {
 }
 
 priv fn render_db_backup(receipt: std.json.Value) -> str {
+    if receipt is .List { return render_daily_expiry(receipt) }
     let .Object { keys, values } = receipt else { return "" }
     let report = ""
     for i in 0..keys.len() {
@@ -154,13 +156,23 @@ priv fn run_db_backup(name: str, args: Vec<str>) -> Reply needs { std.sys.Fs, st
         return failure(name, Diagnostic { code: "VAMP_BACKUP_INCOMPATIBLE",
             message: "Select an hc_maintain build that reports policy=1 with --version." })
     }
-    let output = std.sys.run_bytes(db_backup_process(program, args), if cleanup { 4096 } else { 4_194_304 })
+    // Page selection stays in Vamp. Reading a forecast needs no key or destination aliases.
+    let expiry = args[1] == "expiry"
+    let cmd = if expiry { maintenance_invocation(program, ["policy", "status", args[2].clone()]) }
+        else { db_backup_process(program, args) }
+    let output = std.sys.run_bytes(cmd, if cleanup { 4096 } else { 4_194_304 })
         ?? return failure(name, missing)
     if output.spawn is .Some { return failure(name, missing) }
     let bad = Diagnostic { code: "VAMP_BACKUP_REPORT", message: "No complete backup receipt. Check status before retrying." }
     if output.truncated || output.timed_out { return failure(name, bad) }
     let .Code(status) = output.status else { return failure(name, bad) }
     if status != 0 { return db_backup_error(name, status, std.text.from_utf8_lossy(output.stderr)) }
+    if expiry {
+        let value = maintenance_document(output.stdout) ?? return failure(name, bad)
+        let result = daily_expiry(value) ?? return failure(name, bad)
+        let safe = std.json.Value.parse(std.json.encode(result)) ?? return failure(name, bad)
+        return success(name, Data { backup: .Some(safe) })
+    }
     if cleanup {
         let value = maintenance_document(output.stdout) ?? return failure(name, bad)
         if !cleanup_result(args[3], value) { return failure(name, bad) }

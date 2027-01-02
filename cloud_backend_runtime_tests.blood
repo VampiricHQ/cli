@@ -1,0 +1,217 @@
+namespace vamp
+
+priv fn backend_runtime_fixture(verb: str, extra: [str]) -> BackendRuntimeRequest fails { std.NotFound } {
+    let args: Vec<str> = ["cloud", "backend", verb.clone(), "--runtime", "./tools/editor", "--project", "7", "--directory", "../Field Notes"]
+    for item in extra { args.push(item.clone()) }
+    let .BackendRuntime(request) = dispatch(args).action else { fail std.NotFound {} }
+    request
+}
+
+test "local backend operations have independent options and no login, project app, key or default runtime" {
+    for verb in ["init", "status", "serve"] {
+        let help = immediate(["cloud", "backend", verb.clone(), "--help", "--json"])
+        let info = help.body.data.commands[0]
+        assert !info.requires_app && info.mutating == (verb != "status")
+        assert info.usage.contains("--runtime PATH --directory PATH --project ID")
+        assert info.usage.contains("--realtime sse|off") == (verb == "serve")
+        assert immediate(["cloud", "backend", verb.clone(), "--project", "7"]).status is .Usage
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["init"], ["init", "--owner", "owner@demo.test"], ["init", "--name", "Notes"],
+        ["init", "--name", "Notes", "--owner", "@demo.test"], ["init", "--name", "Notes", "--owner", "bad@@"],
+        ["init", "--name", "Notes", "--owner", "a b@app.test"], ["init", "--name", "Notes", "--owner", "a@"],
+        ["init", "--name", "Notes", "--owner", "${std.text.repeat("a", 114)}@b.test"],
+        ["init", "--name", "Notes", "--owner", "a@.test"], ["init", "--name", "Notes", "--owner", "a@example.com"],
+        ["init", "--name", "Notes", "--owner", " a@example.test"],
+        ["init", "--name", "invalid\nname", "--owner", "owner@demo.test"],
+        ["status", "--name", "Notes"], ["status", "--port", "0"], ["status", "--editor"], ["status", "--runtime", "/other"],
+        ["serve", "--editor", "--editor"], ["serve", "--port", "0", "--port", "1"], ["serve", "--port", "65536"],
+        ["serve", "--port", "01"], ["serve", "--project", "7"], ["serve", "--owner", "owner@demo.test"],
+        ["serve", "--directory", "other"], ["serve", "--key", "private-fixture"], ["serve", "--origin", "http://127.0.0.1:3000"],
+        ["serve", "--realtime"], ["serve", "--realtime", "on"], ["serve", "--realtime", "sse", "--realtime", "off"],
+        ["status", "--realtime", "off"], ["init", "--name", "Notes", "--owner", "owner@demo.test", "--realtime", "sse"],
+    ]
+    for args in invalid {
+        let words: Vec<str> = ["cloud", "backend", args[0].clone(), "--runtime", "editor", "--directory", "data", "--project", "7"]
+        for arg in args.slice(1, args.len()) { words.push(arg.clone()) }
+        let result = immediate(words)
+        assert result.status is .Usage && result.body.errors[0].code == "VAMP_BACKEND_OPTIONS"
+        assert !render(result).contains("private-fixture")
+    }
+    for id in ["0", "01", "9223372036854775808"] {
+        assert immediate(["cloud", "backend", "status", "--runtime", "editor", "--directory", "data", "--project", id.clone()]).status is .Usage
+    }
+}
+
+test "runtime paths resolve from the caller, the runtime alone creates storage and all commands have an empty environment" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-runtime")?
+        defer temp.close_quiet()
+        let base = temp.path()
+        let cwd = "$base/studio"
+        std.sys.Fs.make_dir_all("$cwd/tools")?
+        let binary = std.sys.Fs.resolve("/proc/self/exe")?
+        std.sys.Fs.symlink(binary, "$cwd/tools/editor")?
+        std.sys.Env.Test.set("VAMP_CLOUD_CODE", "private-fixture")
+        std.sys.Env.Test.set("HOME", base)
+        let init = backend_runtime_fixture("init", ["--owner", "Owner+CLI@Example.TEST", "--name", "Field Notes"])?
+        let cmd = backend_runtime_command(cwd, init)?
+        assert cmd.cwd == cwd && cmd.program == binary && cmd.env == .Some([])
+        assert cmd.args == ["backend-init", "--directory", "$base/Field Notes", "--project", "7", "--name", "Field Notes", "--owner", "owner+cli@example.test"]
+        assert !std.sys.Fs.exists("$base/Field Notes")?
+        let status = backend_runtime_fixture("status", [])?
+        assert (try backend_runtime_command(cwd, status)) is .Err(Diagnostic { code: "VAMP_BACKEND_DIRECTORY", .. })
+        std.sys.Fs.create_dir("$base/Field Notes")?
+        assert (try backend_runtime_command(cwd, init)) is .Err(Diagnostic { code: "VAMP_BACKEND_DIRECTORY", .. })
+        let inspect = backend_runtime_command(cwd, status)?
+        assert inspect.env == .Some([]) && inspect.args == ["backend-status", "--directory", "$base/Field Notes", "--project", "7"]
+        let api = backend_runtime_command(cwd, backend_runtime_fixture("serve", [])?)?
+        assert api.args == ["backend-serve", "--directory", "$base/Field Notes", "--project", "7", "--port", "0"]
+        for mode in ["sse", "off"] {
+            let stream = backend_runtime_command(cwd, backend_runtime_fixture("serve", ["--realtime", mode.clone()])?)?
+            assert stream.args == ["backend-serve", "--directory", "$base/Field Notes", "--project", "7", "--port", "0", "--realtime", mode.clone()]
+        }
+        let editor = backend_runtime_command(cwd, backend_runtime_fixture("serve", ["--editor", "--port", "43210"])?)?
+        assert editor.args == ["backend-serve", "--directory", "$base/Field Notes", "--project", "7", "--port", "43210", "--editor"]
+        assert editor.cwd == cwd && editor.timeout_ns == 0 && editor.env == .Some([])
+        let absent = status.clone()
+        absent.runtime = "missing"
+        assert (try backend_runtime_command(cwd, absent)) is .Err(Diagnostic { code: "VAMP_BACKEND_RUNTIME", .. })
+    }
+}
+
+test "init accepts independent exports and client registration and rejects incomplete or repeated options privately" {
+    let help = immediate(["cloud", "backend", "init", "--help", "--json"]).body.data.commands[0]
+    assert help.usage.contains("[--schema PATH [--access PATH]]") && help.usage.contains("[--client-name NAME --app-origin URL]")
+    let invalid: Vec<Vec<str>> = [
+        ["--access", "private-export"], ["--schema", ""], ["--schema", "a", "--schema", "b"],
+        ["--schema", "a", "--access", "b", "--access", "c"], ["--client-name", "Browser"],
+        ["--app-origin", "http://localhost:3000"], ["--client-name", "Browser", "--app-origin", "https://app.test"],
+        ["--client-name", "Browser", "--app-origin", "http://localhost:3000/"],
+        ["--client-name", std.text.repeat("a", 65), "--app-origin", "http://localhost:3000"],
+        ["--client-name", "Web", "--app-origin", "http://localhost:3000", "--client-name", "Web"],
+        ["--client-name", "Web", "--app-origin", "http://localhost:3000", "--app-origin", "http://localhost:3001"],
+    ]
+    for extra in invalid {
+        let words: Vec<str> = ["cloud", "backend", "init", "--runtime", "/private-runtime", "--directory", "private-data",
+            "--project", "7", "--name", "Field Notes", "--owner", "owner@private.test"]
+        for word in extra { words.push(word.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && !std.json.encode(reply.body).contains("private")
+    }
+    for verb in ["serve", "status"] {
+        for flag in ["--schema", "--access", "--client-name", "--app-origin"] {
+            assert immediate(["cloud", "backend", verb.clone(), "--runtime", "./editor", "--directory", "data",
+                              "--project", "7", flag.clone(), "private-fixture"]).status is .Usage
+        }
+    }
+}
+
+test "init forwards normalized input paths without reading files and never adds an unrequested client" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-init")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cwd = "$root/studio"
+        std.sys.Fs.make_dir_all("$cwd/tools")?
+        std.sys.Fs.symlink(std.sys.Fs.resolve("/proc/self/exe")?, "$cwd/tools/editor")?
+        let base: Vec<str> = ["--name", "Field Notes", "--owner", "owner@field.test"]
+        for files in [0u64, 1, 2] {
+            for client in [false, true] {
+                let args = base.clone()
+                let expected: Vec<str> = ["backend-init", "--directory", "$root/Field Notes", "--project", "7",
+                                          "--name", "Field Notes", "--owner", "owner@field.test"]
+                if files == 2 {
+                    args.push("--access")
+                    args.push("$root/private folder/./access.json")
+                }
+                if files > 0 {
+                    args.push("--schema")
+                    args.push("../private folder/../schema.json")
+                    expected.push("--schema")
+                    expected.push("$root/schema.json")
+                }
+                if files == 2 {
+                    expected.push("--access")
+                    expected.push("$root/private folder/access.json")
+                }
+                if client {
+                    for word in ["--client-name", "Web app", "--app-origin", "http://localhost:3000"] {
+                        args.push(word.clone())
+                        expected.push(word.clone())
+                    }
+                }
+                let request = backend_runtime_fixture("init", args)?
+                let cmd = backend_runtime_command(cwd, request)?
+                assert cmd.args == expected && cmd.env == .Some([])
+            }
+        }
+        assert std.sys.Fs.list(root)?.len() == 1
+    }
+}
+
+test "init binds the client count and limits imported data to table definitions" {
+    let client = backend_runtime_fixture("init", ["--name", "Field Notes", "--owner", "owner@private.test",
+        "--client-name", "Web", "--app-origin", "http://localhost:3000"])?
+    let imported = client.clone()
+    imported.schema = "private-export"
+    let report = BackendRuntimeReport { format: "vampiric-backend", version: 1, project: 7, name: "Field Notes",
+        environment: std.text.repeat("a", 64), state: "created", tables: 0, rows: 0, users: 0, clients: 1, files: 0, bytes: 0 }
+    assert backend_runtime_report(client, std.bytes.of_str(std.json.encode(report))) is .Some
+    report.tables = 2
+    assert backend_runtime_report(client, std.bytes.of_str(std.json.encode(report))) is .None
+    assert backend_runtime_report(imported, std.bytes.of_str(std.json.encode(report))) is .Some
+    let hint = backend_runtime_summary(imported, report)
+    assert hint.contains("--project 7 --client 1 --app-origin http://localhost:3000")
+    assert !hint.contains(imported.owner) && !hint.contains(imported.schema)
+    report.clients = 2
+    assert backend_runtime_report(imported, std.bytes.of_str(std.json.encode(report))) is .None
+    report.clients = 0
+    assert backend_runtime_report(imported, std.bytes.of_str(std.json.encode(report))) is .None
+    imported.client_name = ""
+    imported.app_origin = ""
+    assert backend_runtime_report(imported, std.bytes.of_str(std.json.encode(report))) is .Some
+    assert !backend_runtime_summary(imported, report).contains("vamp db connect")
+    report.rows = 1
+    assert backend_runtime_report(imported, std.bytes.of_str(std.json.encode(report))) is .None
+}
+
+test "one-off runtime reports bind the exact project and format and exclude private fields" {
+    let init = backend_runtime_fixture("init", ["--name", "Field Notes", "--owner", "owner@example.test"])?
+    let status = backend_runtime_fixture("status", [])?
+    let report = BackendRuntimeReport { format: "vampiric-backend", version: 1, project: 7, name: "Field Notes",
+        environment: std.text.repeat("a", 64), state: "created", tables: 0, rows: 0, users: 0, clients: 0, files: 0, bytes: 0 }
+    let raw = std.json.encode(report)
+    assert backend_runtime_report(init, std.bytes.of_str(raw)) == .Some(report.clone())
+    assert backend_runtime_report(status, std.bytes.of_str(raw)) is .None
+    for invalid in ["{}", raw.replace("vampiric-backend", "other"), raw.replace("Field Notes", "Other"),
+                    raw.replace("\"project\":7", "\"project\":8"), raw.replace("\"version\":1", "\"version\":2"),
+                    raw.replace("\"rows\":0", "\"rows\":1"), raw.replace(report.environment, "bad"),
+                    raw.replace("\"rows\":0", "\"rows\":0,\"owner\":\"owner@example.test\"")] {
+        assert backend_runtime_report(init, std.bytes.of_str(invalid)) is .None
+    }
+    report.state = "ready"
+    report.tables = 3
+    report.rows = 5
+    report.clients = 1
+    assert backend_runtime_report(status, std.bytes.of_str(std.json.encode(report))) == .Some(report.clone())
+    let failed = backend_runtime_failed("cloud backend status", .Code(2))
+    assert !failed.body.ok && failed.body.data.child_status == .Some(2)
+}
+
+test "runtime readiness binds the editor, URL, project and explicit port before forwarding public JSON" {
+    let serve = backend_runtime_fixture("serve", ["--editor", "--port", "43210"])?
+    let ready = BackendRuntimeReady { event: "ready", url: "http://127.0.0.1:43210/api/v1/7",
+        port: 43210, environment: std.text.repeat("e", 64), editor: true, project: 7 }
+    let line = std.json.encode(ready)
+    assert backend_runtime_ready(serve, std.bytes.of_str(line)) is .Some
+    assert backend_runtime_ready(backend_runtime_fixture("serve", ["--editor"])?, std.bytes.of_str(line)) is .Some
+    let streaming = backend_runtime_fixture("serve", ["--realtime", "sse", "--editor"])?
+    assert backend_runtime_ready(streaming, std.bytes.of_str(line)) is .Some
+    assert backend_runtime_ready(streaming, std.bytes.of_str(line.replace("\"editor\":true", "\"editor\":true,\"realtime\":\"sse\""))) is .None
+    for invalid in [line.replace("ready", "stopped"), line.replace("43210", "43211"), line.replace("true", "false"),
+                    line.replace("127.0.0.1", "app.test"), line.replace("/7", "/8"), line.replace("\"project\":7", "\"project\":8"),
+                    line.replace(ready.environment, "bad"), line.replace("\"port\":43210", "\"port\":43210,\"key\":\"private\"")] {
+        assert backend_runtime_ready(serve, std.bytes.of_str(invalid)) is .None
+    }
+}

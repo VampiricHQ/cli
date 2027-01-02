@@ -1,0 +1,41 @@
+namespace vamp
+
+test "typed workspace refusals explain the checkout without forwarding compiler details" {
+    let raw = r#"{"route":"query-v2","ok":false,"error":"workspace_refused","message":"private_member: is not a directory inside the checkout /private/path","key":"private_key"}"#
+    for command in ["build", "check", "lint", "test"] {
+        let child = ChildReport { status: 2, stdout: raw.clone() }
+        let result = adapt_report(diagnostics_app(), command, child, .{ verbose: true })
+        assert result.status is .Failed && !result.body.ok
+        assert result.body.data.child_status == .Some(2) && result.body.data.failed == .Some(1)
+        assert result.body.errors.len() == 1
+        let issue = result.body.errors[0]
+        assert issue.code == "VAMP_COMPILER" && issue.compiler_code == "workspace_refused"
+        assert issue.path is .None && result.body.next == ["blood check"]
+        for json in [false, true] {
+            result.json = json
+            let output = render(result)
+            assert output.contains("workspace.blood") && output.contains("member")
+            assert !output.contains("private") && !output.contains("is not a directory")
+        }
+    }
+}
+
+test "unknown tool errors stay opaque and ordinary diagnostic tags retain priority" {
+    for raw in [
+        r#"{"route":"query-v2","ok":false,"error":"unknown","message":"workspace_refused private"}"#,
+        r#"{"route":"other","ok":false,"error":"workspace_refused","message":"private"}"#,
+        r#"{"route":"query-v2","error":"workspace_refused","message":"private"}"#,
+        r#"{"route":"query-v2","ok":true,"error":"workspace_refused","message":"private"}"#,
+    ] {
+        let result = adapt_report(diagnostics_app(), "build", ChildReport { status: 2, stdout: raw.clone() })
+        assert result.body.errors[0].code == "VAMP_TOOL_OUTPUT"
+        assert !std.json.encode(result.body).contains("private")
+    }
+    let raw = r#"{"route":"query-v2","ok":false,"error":"workspace_refused"}"#
+    let inconsistent = adapt_report(diagnostics_app(), "build", ChildReport { status: 0, stdout: raw })
+    assert inconsistent.body.errors[0].code == "VAMP_TOOL_OUTPUT"
+    let tagged = r#"{"route":"query-v2","ok":false,"error":"workspace_refused","diagnostics":["[load] rejected duplicate_definition: private at journal/main.blood:3:2"]}"#
+    let failed = adapt_report(diagnostics_app(), "build", ChildReport { status: 2, stdout: tagged })
+    assert failed.body.errors[0].compiler_code == "duplicate_definition"
+    assert failed.body.errors[0].path == .Some("main.blood") && !render(failed).contains("private")
+}

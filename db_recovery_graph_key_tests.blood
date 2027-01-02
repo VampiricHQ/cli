@@ -1,0 +1,154 @@
+namespace vamp
+
+priv fn graph_key_fixture(ids: bool, keys: bool) -> RecoveryGraphReceipt fails { std.NotFound } {
+    let r = recovery_graph_fixture(ids)?
+    r.version = 2
+    r.change.key_receipt_table_created = .Some(keys)
+    if keys { r.output.tables += 1 }
+    r.change.rows.truncate(2)
+    r.change.rows[0].parents = [2]
+    r.change.rows[1] = RecoveryGraphRow { table: "editions", row: 0, replacement: 0,
+        source_revision: 3, revision: 1, fields: 3, parents: [],
+        key: .Some(RecoveryGraphKey { columns: 2, restore: true }) }
+    move r
+}
+
+priv fn sign_key_fixture(r: RecoveryGraphReceipt) -> RecoveryGraphReceipt {
+    let review = r.clone()
+    review.approval = std.enc.hex_32(std.crypto.sha256("hc-graph-recovery-2/${std.json.encode(r)}"))
+    move review
+}
+
+priv fn public_key_fixture(review: RecoveryGraphReceipt) -> RecoveryGraphPreview fails { std.NotFound } {
+    let p = graph_public(review)?
+    p.version = 5
+    p.review_id = std.enc.hex_32(std.crypto.sha256("hc-graph-preview-2/${review.approval}"))
+    move p
+}
+
+priv fn graph_key_plan(raw: str) -> bool {
+    let args = ["recovery", "graph-plan", "earlier", "current", "new", "access", "fixture-private"]
+    recovery_output("db recovery graph-plan", args, recovery_stdout(raw)).body.ok
+}
+
+test "mixed graph approvals account for both receipt tables and bind keyed restores through replay" {
+    for ids in [false,true] {
+        for keys in [false,true] {
+            let plan = graph_key_fixture(ids,keys)?
+            let review = sign_key_fixture(plan)
+            assert graph_key_plan(std.json.encode(review))
+            assert !graph_key_plan(std.json.encode(graph_signed(plan)))
+            let p = public_key_fixture(review)?
+            let raw = std.json.encode(p)
+            let args = ["recovery","graph-preview","fixture-private"]
+            let reply = recovery_output("db recovery graph-preview",args,recovery_stdout(raw))
+            assert reply.body.ok && render(reply) == "$raw\n"
+            reply.json = true
+            assert render(reply).contains("\"recovery\":$raw")
+            assert raw.contains("\"key\":{\"columns\":2,\"restore\":true}")
+            for secret in ["editions","draft_notes","fixture-private","approval","authority_digest",review.approval.clone()] {
+                assert !render(reply).contains(secret)
+            }
+            let apply = ["recovery","graph-apply","earlier","current","new","access","fixture-private",review.approval.clone()]
+            for status in ["prepared","replayed"] {
+                let receipt = plan.clone()
+                receipt.status = status.clone()
+                let valid = recovery_output("db recovery graph-apply",apply,recovery_stdout(std.json.encode(receipt)))
+                assert valid.body.ok && !render(valid).contains(review.approval)
+                receipt.change.rows[1].key = .Some(RecoveryGraphKey { columns: 1,restore: true })
+                assert !recovery_output("db recovery graph-apply",apply,recovery_stdout(std.json.encode(receipt))).body.ok
+            }
+        }
+    }
+}
+
+test "one natural key, retained composite parents and multiple rows of a single keyed table have distinct accounting" {
+    let single = graph_key_fixture(false,true)?
+    let _ = single.change.rows.remove(0)?
+    single.output.records -= 2
+    single.change.rows[0].key = .Some(RecoveryGraphKey { columns: 4, restore: true })
+    single.change.rows[0].fields = 63
+    let review = sign_key_fixture(single)
+    assert graph_key_plan(std.json.encode(review))
+    assert recovery_graph_preview(std.json.encode(public_key_fixture(review)?))
+    single.change.receipt_table_created = true
+    single.output.tables += 1
+    assert !graph_key_plan(std.json.encode(sign_key_fixture(single)))
+
+    let mixed = graph_key_fixture(true,false)?
+    mixed.change.rows[1].key = .Some(RecoveryGraphKey { columns: 2, restore: false })
+    mixed.change.rows[1].revision = 3
+    mixed.change.rows[1].fields = 0
+    mixed.output.records -= 2
+    assert graph_key_plan(std.json.encode(sign_key_fixture(mixed)))
+    mixed.change.key_receipt_table_created = .Some(true)
+    mixed.output.tables += 1
+    assert !graph_key_plan(std.json.encode(sign_key_fixture(mixed)))
+    let extra = mixed.change.rows[1].clone()
+    mixed.change.rows.push(extra)
+    mixed.change.rows[0].parents = [2,3]
+    mixed.change.rows[1].key = .Some(RecoveryGraphKey { columns: 2, restore: true })
+    mixed.change.rows[1].fields = 3
+    mixed.change.rows[1].revision = 1
+    mixed.output.records += 2
+    assert graph_key_plan(std.json.encode(sign_key_fixture(mixed)))
+    mixed.change.rows[2].key = .Some(RecoveryGraphKey { columns: 1, restore: false })
+    assert !graph_key_plan(std.json.encode(sign_key_fixture(mixed)))
+}
+
+test "natural key plans and previews refuse contradictory key summaries, extra values and invalid proof checks" {
+    let good = graph_key_fixture(true,true)?
+    for i in 0u64..15 {
+        let bad = good.clone()
+        match i {
+            0 => bad.change.rows[1].row = 7,
+            1 => bad.change.rows[1].replacement = 11,
+            2 => bad.change.rows[1].key = .Some(RecoveryGraphKey { columns: 0, restore: true }),
+            3 => bad.change.rows[1].key = .Some(RecoveryGraphKey { columns: 5, restore: true }),
+            4 => bad.change.rows[1].fields = 1,
+            5 => bad.change.rows[1].fields = 64,
+            6 => bad.change.rows[1].revision = 2,
+            7 => bad.change.rows[1].table = "draft_notes",
+            8 => bad.change.rows[1].parents = [1],
+            9 => bad.change.rows[1].key = .None,
+            10 => bad.change.rows[1].source_revision = 0,
+            11 => bad.checks[5] = "related_row",
+            12 => bad.checks[3] = "journal_ancestor",
+            13 => bad.change.key_receipt_table_created = .None,
+            _ => {
+                bad.change.rows[1].key = .Some(RecoveryGraphKey { columns: 2, restore: false })
+                bad.change.rows[1].fields = 0
+                bad.change.rows[1].revision = 4
+                bad.change.key_receipt_table_created = .Some(false)
+                bad.output.tables -= 1
+                bad.output.records -= 2
+            },
+        }
+        let signed = sign_key_fixture(bad)
+        assert !graph_key_plan(std.json.encode(signed))
+        assert !recovery_graph_preview(std.json.encode(public_key_fixture(signed)?))
+    }
+    for i in 0u64..4 {
+        let bad = good.clone()
+        match i {
+            0 => bad.version = 1,
+            1 => bad.output.tables -= 1,
+            2 => bad.output.tables += 1,
+            _ => bad.output.records -= 2,
+        }
+        assert !graph_key_plan(std.json.encode(sign_key_fixture(bad)))
+    }
+    let review = sign_key_fixture(good)
+    let raw = std.json.encode(public_key_fixture(review)?)
+    for bad in [raw.replace("\"version\":5","\"version\":4"),
+        raw.replace("\"key_receipt_table_created\":true","\"key_receipt_table_created\":null"),
+        raw.replace("\"parents\":[2]","\"parents\":[2],\"key\":null"),
+        raw.replace("\"columns\":2","\"columns\":2,\"source\":\"fixture-private\""),
+        raw.replace("\"restore\":true","\"restore\":true,\"restore\":true")] {
+        assert !recovery_graph_preview(bad)
+    }
+    let old = recovery_graph_fixture(true)?
+    old.change.key_receipt_table_created = .Some(false)
+    old.version = 2
+    assert !graph_key_plan(std.json.encode(sign_key_fixture(old)))
+}

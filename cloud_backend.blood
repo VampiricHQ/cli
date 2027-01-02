@@ -1,0 +1,198 @@
+namespace vamp
+
+// Only these fields travel in a provisioning request. The owning project
+// comes from the URL and the editor identity from the separate session.
+@derive(std.Json)
+priv struct BackendChange {
+    operation: str = ""
+    name: str = ""
+    client_name: str = ""
+    origin: str = ""
+    client: u64 = 0
+    approval: str = ""
+}
+
+priv fn cloud_backend_commands() -> Vec<Command> {
+    let commands: Vec<Command> = []
+    let specs: Vec<(str, Vec<str>, str, str)> = [
+        ("init", ["--runtime PATH", "--directory PATH", "--project ID", "--name NAME", "--owner EMAIL",
+                  "[--schema PATH [--access PATH]]", "[--client-name NAME --app-origin URL]"],
+            "Create a local backend with a fictional .test owner. Optionally import definitions or register client 1 on loopback. Keep owner.key private.",
+            " --runtime /opt/backend/editor --directory ../field-notes --project 7 --name 'Field Notes' --owner owner@example.test --schema hemocortex.json --client-name Web --app-origin http://localhost:3000 --json"),
+        ("status", ["--runtime PATH", "--directory PATH", "--project ID"],
+            "Read stored usage while the backend is stopped. For background service state use vamp cloud backend inspect.",
+            " --runtime /opt/backend/editor --directory ../field-notes --project 7 --json"),
+        ("tls", ["--runtime PATH", "--directory NEW_DIR"],
+            "Create a one-day TLS identity for 127.0.0.1 in a new private directory. Use ca.pem with --ca and keep key.pem private.",
+            " --runtime /opt/backend/editor --directory ../local-tls --json"),
+        ("serve", ["--runtime PATH", "--directory PATH", "--project ID", "[--port PORT]", "[--editor]", "[--realtime sse|off]", "[--tls-cert FILE --tls-key FILE]"],
+            "Serve one local backend on loopback. Pair --tls-cert and --tls-key for HTTPS. Server-sent events are off by default. Run from Cloud studio/ for --editor. With --json, readiness goes to stderr.",
+            " --runtime /opt/backend/editor --directory ../field-notes --project 7 --port 4181 --editor"),
+        ("start", ["--runtime PATH", "--directory PATH", "--project ID", "[--port PORT]", "[--editor]", "[--realtime sse|off]", "[--ttl SECONDS]", "[--tls-cert FILE --tls-key FILE]"],
+            "Start a background backend on loopback. Pair --tls-cert and --tls-key for HTTPS. Set --ttl from 1 to 604800 seconds to stop automatically or omit it for no time limit.",
+            " --runtime /opt/backend/editor --directory ../field-notes --project 7 --ttl 300 --json"),
+        ("inspect", ["--runtime PATH", "--directory PATH", "--project ID"],
+            "Check a background backend's state, loopback URL and expiry without starting a service.",
+            " --runtime /opt/backend/editor --directory ../field-notes --project 7 --json"),
+        ("stop", ["--runtime PATH", "--directory PATH", "--project ID"],
+            "Drain a background backend. Already stopped is a success. Stop foreground serve with Ctrl+C.",
+            " --runtime /opt/backend/editor --directory ../field-notes --project 7"),
+        ("backup", ["--runtime PATH", "--maintenance PATH", "--directory PATH", "--project ID", "--checkpoint NEW_PATH"],
+            "Back up a stopped local backend to a separate new directory. Save the returned checkpoint ID independently.",
+            " --runtime /opt/backend/editor --maintenance /opt/backend/hc_maintain --directory ../field-notes --project 7 --checkpoint ../field-backup"),
+        ("verify", ["--runtime PATH", "--maintenance PATH", "--project ID", "--checkpoint PATH", "--checkpoint-id ID", "--owner EMAIL"],
+            "Verify a local checkpoint offline with the independently saved ID and original .test owner. Reads only the checkpoint. Omit --directory.",
+            " --runtime /opt/backend/editor --maintenance /opt/backend/hc_maintain --project 7 --checkpoint ../field-backup --checkpoint-id SAVED_ID --owner owner@example.test --json"),
+        ("restore", ["--runtime PATH", "--maintenance PATH", "--directory NEW_PATH", "--project ID", "--checkpoint PATH", "--checkpoint-id ID", "--owner EMAIL"],
+            "Restore offline into a new directory with the saved checkpoint ID and original .test owner. A new owner.key is created.",
+            " --runtime /opt/backend/editor --maintenance /opt/backend/hc_maintain --directory ../restored --project 7 --checkpoint ../field-backup --checkpoint-id SAVED_ID --owner owner@example.test"),
+        ("login", ["--origin URL", "[--ca PATH]"], "Exchange a backend sign-in code from Account via VAMP_CLOUD_CODE. Use 127.0.0.1 with one public --ca certificate for HTTPS. The backend session keeps this trust until logout. Omit --ca for HTTP.",
+            " --origin https://127.0.0.1:4181 --ca public/ca.pem"),
+        ("logout", [], "Revoke and remove the backend session and any entered environment session. A warning and exit 1 indicate unconfirmed revocation.", ""),
+        ("list", ["[--after ID]"], "List up to 50 backends you own in the local Cloud editor.", " --json"),
+        ("show", ["--project ID"], "Show backend usage and app registrations, including commands to verify connections.", " --project 2"),
+        ("provision", ["--project ID", "--environment staging|production", "[--apply CODE]"],
+            "Review a new managed environment in the HTTPS editor. Repeat with --apply CODE to queue provisioning.",
+            " --project 2 --environment staging"),
+        ("environment", ["--project ID", "--environment staging|production"],
+            "Check a managed environment's status, revision and current API URL through the HTTPS editor.",
+            " --project 2 --environment staging --json"),
+        ("enter", ["--project ID", "--environment staging|production"],
+            "Switch to a ready environment using the HTTPS editor session. Manage its app clients until you run vamp cloud backend leave.",
+            " --project 2 --environment staging"),
+        ("leave", [], "Sign out of the entered environment and return to the saved management session.", ""),
+        ("suspend", ["--project ID", "--environment staging|production", "[--apply CODE]"],
+            "Review stopping a managed environment through the HTTPS editor. Repeat with --apply CODE to queue suspension.",
+            " --project 2 --environment staging"),
+        ("checkpoint", ["--project ID", "--environment staging|production", "[--status | --apply CODE]"],
+            "Review a checkpoint of a suspended environment from the HTTPS manager. Queue it with --apply CODE or read the latest result with --status.",
+            " --project 2 --environment staging"),
+        ("resume", ["--project ID", "--environment staging|production", "[--apply CODE]"],
+            "Review restarting a managed environment through the HTTPS editor. Repeat with --apply CODE to queue startup.",
+            " --project 2 --environment staging"),
+        ("create", ["--name NAME", "[--client-name NAME --app-origin URL]", "[--apply CODE]"],
+            "Review a new backend with an optional first app. Repeat with the returned --apply code to create it.",
+            " --name 'Field Notes' --client-name Web --app-origin http://localhost:3000"),
+        ("register", ["--project ID", "--client-name NAME", "--app-origin URL", "[--apply CODE]"],
+            "Review an exact loopback app origin or, over HTTPS management, an external HTTPS app origin. Repeat with --apply CODE to register it.",
+            " --project 2 --client-name Web --app-origin http://localhost:3000"),
+        ("revoke", ["--project ID", "--client ID", "[--apply CODE]"],
+            "Review removal of an app registration. Applying ends its sessions and pending sign-ins.",
+            " --project 2 --client 1"),
+    ]
+    for (verb, flags, description, example) in specs {
+        let name = "cloud backend $verb"
+        let usage = if flags.is_empty() { "vamp $name" } else { "vamp $name ${std.text.join(flags, " ")}" }
+        commands.push(.{ handler: .Cloud, info: .{ path: name.clone(), usage, description: description.clone(),
+            arguments: flags.clone(), examples: ["vamp $name$example"],
+            mutating: verb != "list" && verb != "show" && verb != "status" && verb != "verify" && verb != "inspect" && verb != "environment" } })
+    }
+    commands
+}
+
+priv fn cloud_backend_name(value: str, limit: u64) -> bool {
+    if value.is_empty() || value.len() > limit || value.trim() != value { return false }
+    for i in 0..value.len() {
+        if value.byte(i) < 32 || value.byte(i) == 127 { return false }
+    }
+    true
+}
+
+priv fn cloud_backend_id(value: str) -> Option<u64> {
+    let id = connect_id(value) ?? return .None
+    if id > 9223372036854775807u64 { return .None }
+    .Some(id)
+}
+
+priv fn parse_cloud_backend(name: str, args: [str]) -> Action {
+    let operation = name.strip_prefix("cloud backend ") ?? return cloud_options_error(name)
+    if operation == "init" || operation == "status" || operation == "tls" || operation == "serve" || backend_service_verb(operation) ||
+        operation == "backup" || operation == "verify" || operation == "restore" {
+        return parse_backend_runtime(operation, args)
+    }
+    let request = CloudRequest { name: name.clone() }
+    if operation == "login" {
+        let index = 0u64
+        while index < args.len() {
+            if index + 1 >= args.len() { return cloud_options_error(name) }
+            let flag = args[index]
+            let value = args[index + 1]
+            index += 2
+            if flag == "--origin" && request.origin.is_empty() && backend_editor_origin(value) {
+                request.origin = value.clone()
+            } else if flag == "--ca" && request.ca is .None {
+                request.ca = .Some(value.clone())
+            } else { return cloud_options_error(name) }
+        }
+        if request.origin.is_empty() || request.origin.starts_with("https://") != (request.ca is .Some) ||
+           !db_ca_valid(request.origin, request.ca) { return cloud_options_error(name) }
+        return .Cloud(request)
+    }
+    let create = operation == "create"
+    let register = operation == "register"
+    let revoke = operation == "revoke"
+    let managed = managed_backend_verb(operation)
+    let slot = managed || operation == "enter"
+    let project = operation == "show" || register || revoke || slot
+    let approval = create || register || revoke || (managed && operation != "environment")
+    let change = BackendChange { operation: operation.clone() }
+    let i = 0u64
+    while i < args.len() {
+        if operation == "checkpoint" && args[i] == "--status" {
+            if request.checkpoint_status || !change.approval.is_empty() { return cloud_options_error(name) }
+            request.checkpoint_status = true
+            i += 1
+            continue
+        }
+        if i + 1 >= args.len() { return cloud_options_error(name) }
+        let flag = args[i]
+        let value = args[i + 1]
+        i += 2
+        if flag == "--project" && project && request.project == 0 {
+            request.project = cloud_backend_id(value) ?? return cloud_options_error(name)
+        } else if flag == "--environment" && slot && request.environment.is_empty() && managed_backend_slot(value) {
+            request.environment = value.clone()
+        } else if flag == "--after" && operation == "list" && request.after == 0 {
+            request.after = cloud_backend_id(value) ?? return cloud_options_error(name)
+        } else if flag == "--client" && revoke && change.client == 0 {
+            change.client = cloud_backend_id(value) ?? return cloud_options_error(name)
+        } else if flag == "--name" && create && change.name.is_empty() && cloud_backend_name(value, 80) {
+            change.name = value.clone()
+        } else if flag == "--client-name" && (register || create) && change.client_name.is_empty() && cloud_backend_name(value, 64) {
+            change.client_name = value.clone()
+        } else if flag == "--app-origin" && (register || create) && change.origin.is_empty() && backend_app_origin(value, true) {
+            change.origin = value.clone()
+        } else if flag == "--apply" && approval && !request.checkpoint_status && change.approval.is_empty() && schema_hex(value) {
+            change.approval = value.clone()
+        } else { return cloud_options_error(name) }
+    }
+    if (project && request.project == 0) || (slot && request.environment.is_empty()) ||
+        (revoke && change.client == 0) || (create && change.name.is_empty()) ||
+        (register && change.client_name.is_empty()) || change.client_name.is_empty() != change.origin.is_empty() {
+        return cloud_options_error(name)
+    }
+    request.backend = change
+    .Cloud(request)
+}
+
+priv fn cloud_backend_execute(request: CloudRequest, session: CloudSession) -> Reply
+    needs { http.Client } fails { Diagnostic } {
+    let verb = request.backend.operation
+    if managed_backend_verb(verb) { return managed_backend_execute(request, session)? }
+    if !request.backend.origin.is_empty() && !backend_app_origin(request.backend.origin, session.origin.starts_with("https://")) {
+        fail cloud_problem("BACKEND", "Use a loopback app origin or sign in to the editor over HTTPS to register an external HTTPS app.")
+    }
+    let route = if request.after > 0 { "backends/page/${request.after}" }
+        else if request.project > 0 { "backends/${request.project}" } else { "backends" }
+    let raw = if verb == "list" || verb == "show" {
+        cloud_call(session.origin, session.token, .Get, route)?
+    } else {
+        cloud_call(session.origin, session.token, .Post, route, std.json.encode(request.backend))?
+    }
+    let report = std.json.decode<CloudBackendReport>(raw) ?? fail cloud_invalid()
+    if !cloud_backend_matches(request, session, report) || std.json.encode(report).contains(session.token) { fail cloud_invalid() }
+    let reply = success(request.name, Data { summary: "Local Cloud editor · ${session.origin}" })
+    reply.body.next = cloud_backend_next(session.origin, report)
+    reply.body.data.backend = .Some(report)
+    reply
+}

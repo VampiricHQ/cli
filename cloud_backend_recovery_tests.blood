@@ -1,0 +1,190 @@
+namespace vamp
+
+priv fn backend_verify_args() -> Vec<str> {
+    ["cloud", "backend", "verify", "--runtime", "./editor", "--maintenance", "./hc_maintain", "--project", "7",
+     "--checkpoint", "Field Notes copy", "--checkpoint-id", std.text.repeat("b", 64), "--owner", "Owner@field.test"]
+}
+
+test "read-only backend verification accepts only the two tools, project, checkpoint, saved ID and owner" {
+    let help = immediate(["cloud", "backend", "verify", "--help", "--json"])
+    let info = help.body.data.commands[0]
+    assert !info.requires_app && !info.mutating && !info.usage.contains("--directory")
+    let args = backend_verify_args()
+    for index in [3u64, 5u64, 7u64, 9u64, 11u64, 13u64] {
+        let missing: Vec<str> = []
+        for i in 0..args.len() {
+            if i != index && i != index + 1 { missing.push(args[i].clone()) }
+        }
+        assert immediate(missing).status is .Usage
+        let repeated = args.clone()
+        repeated.push(args[index].clone())
+        repeated.push(args[index + 1].clone())
+        assert immediate(repeated).status is .Usage
+    }
+    for flag in ["--directory", "--port", "--name", "--realtime"] {
+        let extra = args.clone()
+        extra.push(flag.clone())
+        extra.push("private-fixture")
+        let reply = immediate(extra)
+        assert reply.status is .Usage && !render(reply).contains("private-fixture")
+    }
+    for value in [std.text.repeat("a", 63), std.text.repeat("B", 64), "private-fixture"] {
+        let bad = args.clone()
+        bad[12] = value.clone()
+        let error = immediate(bad)
+        assert error.status is .Usage && !render(error).contains(value)
+    }
+}
+
+test "checkpoint verification resolves only the tools and existing checkpoint and supplies no journal or destination" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-verify")?
+        defer temp.close_quiet()
+        let cwd = temp.path()
+        let exe = std.sys.Fs.resolve("/proc/self/exe")?
+        std.sys.Fs.symlink(exe, "$cwd/editor")?
+        std.sys.Fs.symlink(exe, "$cwd/hc_maintain")?
+        let .BackendRuntime(request) = dispatch(backend_verify_args()).action else { fail std.NotFound {} }
+        assert request.directory.is_empty()
+        assert (try backend_runtime_command(cwd, request)) is .Err(Diagnostic { code: "VAMP_BACKEND_DIRECTORY", .. })
+        std.sys.Fs.create_dir("$cwd/Field Notes copy")?
+        let cmd = backend_runtime_command(cwd, request)?
+        assert cmd.program == exe && cmd.env == .Some([]) && cmd.cwd == cwd
+        assert cmd.args == ["backend-verify", "--project", "7", "--maintenance", exe.clone(), "--checkpoint",
+                            "$cwd/Field Notes copy", "--checkpoint-id", std.text.repeat("b", 64), "--owner", "owner@field.test"]
+        assert std.sys.Fs.list(cwd)?.len() == 3 && std.sys.Fs.list("$cwd/Field Notes copy")?.is_empty()
+    }
+}
+
+test "checkpoint verification validates the exact public identity and independently supplied ID before display" {
+    let .BackendRuntime(request) = dispatch(backend_verify_args()).action else { fail std.NotFound {} }
+    let report = BackendVerification { project: 7, environment: std.text.repeat("a", 64),
+                                       checkpoint: request.checkpoint_id.clone(), status: "verified" }
+    let raw = std.json.encode(report)
+    let reply = backend_verification_reply(request, std.bytes.of_str(raw))?
+    assert reply.body.data.backend_verification == .Some(report.clone()) && reply.body.data.backend_recovery is .None
+    assert reply.body.data.backend_runtime is .None && !std.json.encode(reply.body).contains(request.owner)
+    assert render(reply).contains(report.environment) && render(reply).contains(report.checkpoint)
+    for bad in ["{}", raw.replace("verified", "ready"), raw.replace("\"project\":7", "\"project\":8"),
+                raw.replace(report.environment, "wrong"), raw.replace(report.checkpoint, std.text.repeat("c", 64)),
+                raw.replace("\"project\":7", "\"project\":7,\"rows\":0"), raw.replace("\"project\":7", "\"project\":7,\"key\":\"private-fixture\"")] {
+        assert (try backend_verification_reply(request, std.bytes.of_str(bad))) is .Err(Diagnostic { code: "VAMP_BACKEND_RESPONSE", .. })
+    }
+}
+
+priv fn backend_recovery_fixture(restore: bool) -> BackendRuntimeRequest fails { std.NotFound } {
+    if restore {
+        return backend_runtime_fixture("restore", ["--maintenance", "tools/hc_maintain", "--checkpoint", "../Field Notes copy",
+            "--checkpoint-id", std.text.repeat("b", 64), "--owner", "Owner@field.test"])?
+    }
+    backend_runtime_fixture("backup", ["--maintenance", "tools/hc_maintain", "--checkpoint", "../Field Notes copy"])?
+}
+
+test "offline backup and restore require explicit executables and a separately supplied restore ID" {
+    for verb in ["backup", "restore"] {
+        let info = immediate(["cloud", "backend", verb.clone(), "--help", "--json"]).body.data.commands[0]
+        assert !info.requires_app && info.mutating && info.usage.contains("--maintenance PATH")
+        assert info.usage.contains("--checkpoint-id ID") == (verb == "restore")
+        assert info.usage.contains("--owner EMAIL") == (verb == "restore")
+    }
+    let id = std.text.repeat("b", 64)
+    let invalid: Vec<Vec<str>> = [
+        ["backup", "--checkpoint", "copy"], ["backup", "--maintenance", "tool"],
+        ["backup", "--checkpoint", "copy", "--maintenance", "tool", "--checkpoint-id", id.clone()],
+        ["backup", "--checkpoint", "copy", "--maintenance", "tool", "--owner", "owner@field.test"],
+        ["backup", "--checkpoint", "copy", "--maintenance", "tool", "--maintenance", "tool"],
+        ["backup", "--checkpoint", "copy", "--maintenance", "tool", "--checkpoint", "another"],
+        ["status", "--checkpoint", "copy"], ["serve", "--maintenance", "tool"], ["serve", "--checkpoint-id", id.clone()],
+        ["restore", "--checkpoint", "copy", "--owner", "owner@field.test", "--maintenance", "tool"],
+        ["restore", "--checkpoint", "copy", "--owner", "owner@field.test", "--checkpoint-id", id.clone()],
+        ["restore", "--checkpoint", "copy", "--maintenance", "tool", "--checkpoint-id", id.clone()],
+        ["restore", "--owner", "owner@field.test", "--maintenance", "tool", "--checkpoint-id", id.clone()],
+    ]
+    for value in ["private-fixture", std.text.repeat("a", 63), std.text.repeat("A", 64), std.text.repeat("g", 64)] {
+        invalid.push(["restore", "--checkpoint", "copy", "--maintenance", "tool", "--checkpoint-id", value.clone(), "--owner", "owner@field.test"])
+    }
+    for args in invalid {
+        let words: Vec<str> = ["cloud", "backend", args[0].clone(), "--runtime", "editor", "--directory", "data", "--project", "7"]
+        for arg in args.slice(1, args.len()) { words.push(arg.clone()) }
+        let reply = immediate(words)
+        assert reply.status is .Usage && reply.body.errors[0].code == "VAMP_BACKEND_OPTIONS"
+        assert !render(reply).contains("private-fixture")
+    }
+}
+
+test "offline runtime commands protect existing destinations and refuse aliases into the source" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "backend-recovery")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let cwd = "$root/studio"
+        std.sys.Fs.make_dir_all("$cwd/tools")?
+        let exe = std.sys.Fs.resolve("/proc/self/exe")?
+        std.sys.Fs.symlink(exe, "$cwd/tools/editor")?
+        std.sys.Fs.symlink(exe, "$cwd/tools/hc_maintain")?
+        let backup = backend_recovery_fixture(false)?
+        let restore = backend_recovery_fixture(true)?
+        restore.directory = "../Restored"
+        let data = "$root/Field Notes"
+        let checkpoint = "$root/Field Notes copy"
+        std.sys.Fs.create_dir(data)?
+        std.sys.Fs.symlink(data, "$root/alias")?
+        let cmd = backend_runtime_command(cwd, backup)?
+        assert cmd.env == .Some([]) && cmd.program == exe && cmd.cwd == cwd
+        assert cmd.args == ["backend-backup", "--directory", data.clone(), "--project", "7",
+                            "--maintenance", exe.clone(), "--checkpoint", checkpoint.clone()]
+        assert !std.sys.Fs.exists(checkpoint)?
+        let wrong = backup.clone()
+        wrong.maintenance = "missing"
+        assert (try backend_runtime_command(cwd, wrong)) is .Err(Diagnostic { code: "VAMP_BACKEND_RUNTIME", .. })
+        assert (try backend_runtime_command(cwd, restore)) is .Err(Diagnostic { code: "VAMP_BACKEND_DIRECTORY", .. })
+        for invalid in ["../Field Notes", "../Field Notes/backup", "../alias/backup", "../missing/backup", "../studio/tools/editor"] {
+            let unsafe = backup.clone()
+            unsafe.checkpoint = invalid.clone()
+            assert (try backend_runtime_command(cwd, unsafe)) is .Err(Diagnostic { code: "VAMP_BACKEND_DIRECTORY", .. })
+        }
+        std.sys.Fs.create_dir(checkpoint)?
+        assert (try backend_runtime_command(cwd, backup)) is .Err(Diagnostic { code: "VAMP_BACKEND_DIRECTORY", .. })
+        let recover = backend_runtime_command(cwd, restore)?
+        assert recover.args == ["backend-restore", "--directory", "$root/Restored", "--project", "7",
+            "--maintenance", exe.clone(), "--checkpoint", checkpoint.clone(), "--checkpoint-id", std.text.repeat("b", 64),
+            "--owner", "owner@field.test"]
+        assert recover.env == .Some([]) && !std.sys.Fs.exists("$root/Restored")?
+        for invalid in ["../Field Notes", "../Field Notes copy", "../Field Notes copy/recovered", "../missing/recovered"] {
+            let unsafe = restore.clone()
+            unsafe.directory = invalid.clone()
+            assert (try backend_runtime_command(cwd, unsafe)) is .Err(Diagnostic { code: "VAMP_BACKEND_DIRECTORY", .. })
+        }
+    }
+}
+
+test "offline reports require matching public identities, a new restored environment and cleared clients" {
+    let backup = backend_recovery_fixture(false)?
+    let restore = backend_recovery_fixture(true)?
+    let report = BackendRecoveryReport { checkpoint: restore.checkpoint_id.clone(), source: std.text.repeat("a", 64),
+        backend: .{ format: "vampiric-backend", version: 1, project: 7, name: "Field Notes", environment: std.text.repeat("a", 64),
+            state: "backed_up", tables: 2, rows: 9, users: 1, files: 1, bytes: 512, clients: 2 } }
+    let raw = std.json.encode(report)
+    let saved = backend_recovery_reply(backup, std.bytes.of_str(raw))?
+    assert saved.body.data.backend_recovery == .Some(report.clone())
+    assert render(saved).contains(report.checkpoint) && render(saved).contains("independently")
+    for invalid in ["{}", raw.replace("backed_up", "ready"), raw.replace(report.checkpoint, "short"),
+                    raw.replace("\"project\":7", "\"project\":8"), raw.replace("\"source\":", "\"owner\":\"private\",\"source\":"),
+                    raw.replace("\"rows\":9", "\"rows\":9,\"key\":\"private\""), raw.replace("vampiric-backend", "other")] {
+        assert (try backend_recovery_reply(backup, std.bytes.of_str(invalid))) is .Err(Diagnostic { code: "VAMP_BACKEND_RESPONSE", .. })
+    }
+    report.backend.environment = std.text.repeat("c", 64)
+    assert (try backend_recovery_reply(backup, std.bytes.of_str(std.json.encode(report)))) is .Err(_)
+    report.backend.state = "restored"
+    assert (try backend_recovery_reply(restore, std.bytes.of_str(std.json.encode(report)))) is .Err(_)
+    report.backend.clients = 0
+    let restored = backend_recovery_reply(restore, std.bytes.of_str(std.json.encode(report)))?
+    assert restored.body.data.backend_recovery == .Some(report.clone())
+    assert render(restored).contains("owner.key") && render(restored).contains("project grants")
+    assert !std.json.encode(restored.body).contains(restore.owner)
+    report.checkpoint = std.text.repeat("d", 64)
+    assert (try backend_recovery_reply(restore, std.bytes.of_str(std.json.encode(report)))) is .Err(_)
+    report.checkpoint = restore.checkpoint_id.clone()
+    report.backend.environment = report.source.clone()
+    assert (try backend_recovery_reply(restore, std.bytes.of_str(std.json.encode(report)))) is .Err(_)
+}

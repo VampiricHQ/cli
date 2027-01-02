@@ -1,8 +1,8 @@
 # Hemocortex schema reader
 
-This workspace member carries nine unmodified files from the [Hemocortex schema package](https://github.com/VampiricHQ/hemocortex) development tree, version 0.1.0, and a standalone worker report decoder from the same tree. Upstream owns the document and report formats. The CLI reads files, renders types, submits the original schema bytes for review and validates recorded lag, recovery drill and worker activity reports. The server owns permissions and applies changes. The CLI also checks and compares access files, generates app types and verifies access reviews before applying an approved change.
+This workspace member carries eleven unmodified files from the [Hemocortex schema package](https://github.com/VampiricHQ/hemocortex) development tree, version 0.1.0, and a standalone worker report decoder from the same tree. Upstream owns the document and report formats. The CLI reads files, renders types, submits the original schema bytes for review and validates Daily expiry, recorded lag, recovery drill and worker activity reports. The server owns permissions and applies changes. The CLI also checks and compares access files, generates app types and verifies access reviews before applying an approved change.
 
-Refresh the nine schema files together from the upstream `schema/` directory. Copy `jobs/activity_report.blood` separately. Its only local change is the first line, from `namespace hc_jobs` to `namespace hc_schema`. The original SHA-256 is `e2852ebc86c838eaf0adcdd58307ca345983bf3b1e6dee3eafefe7a66760bf11`. Verify the remaining lines match exactly. Copy the repository license and run `blood test --frozen --engine native hc_schema/ vamp/backend_schema_tests.blood vamp/db_protection_tests.blood vamp/db_worker_tests.blood` from the prepared CLI workspace. The distribution includes the upstream license.
+Refresh the eleven schema files together from the upstream `schema/` directory. Copy `jobs/activity_report.blood` separately. Its only local change is the first line, from `namespace hc_jobs` to `namespace hc_schema`. The original SHA-256 is `e2852ebc86c838eaf0adcdd58307ca345983bf3b1e6dee3eafefe7a66760bf11`. Verify the remaining lines match exactly. Copy the repository license and run `blood test --frozen --engine native hc_schema/ vamp/db_backup*tests.blood vamp/backend_schema_tests.blood vamp/db_protection_tests.blood vamp/db_worker_tests.blood` from the prepared CLI workspace. The distribution includes the upstream license.
 
 | File | SHA-256 |
 | --- | --- |
@@ -15,4 +15,6 @@ Refresh the nine schema files together from the upstream `schema/` directory. Co
 | recovery_report_tests.blood | `73a4118bb4a30d98d87072fbb081d5016edff469b7b30051599c590558c4e379` |
 | protection_lag.blood | `07759d2ad1d45168c8970abeea44321aa7a594bdaacab60f50bb5ffceb24107f` |
 | protection_lag_tests.blood | `6677f378f4080911cc7b10d20fe0e7680fa284620a86504e4a6de20e73eaf391` |
+| daily_retention.blood | `1d7f9caac8bf572319f4107dcd0b3006ae884974a7c011b3d4311c68e61da0e1` |
+| daily_retention_tests.blood | `a096c70294e87b88e676b98250ee5c07be5a76a51f0e48e9d730d31904364ab3` |
 | activity_report.blood | `804cdb8b68a6cf69736379cb53344ec607111a7bbe455276948b4dd2217da200` |

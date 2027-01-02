@@ -1,0 +1,143 @@
+namespace vamp
+
+priv const MANAGED_CHECKPOINT_PATH: str = "/cli/v1/backends/7/environments/staging/checkpoint"
+
+priv fn checkpoint_example(state: str, status: str) -> ManagedCheckpointReport {
+    ManagedCheckpointReport {
+        actor: 11, project: 7, name: "Field Notes", environment: "staging",
+        state: state.clone(), status: status.clone(),
+        revision: if state == "current" && status == "absent" { 0 } else { 4 },
+        serial: if status == "absent" { 0 } else { 2 },
+        checkpoint: if status == "verified" { std.text.repeat("c", 64) } else { "" },
+        approval: if state == "review" { std.text.repeat("a", 64) } else { "" },
+    }
+}
+
+priv fn checkpoint_status_request() -> CloudRequest fails { std.NotFound } {
+    backend_cli_request(["checkpoint", "--project", "7", "--environment", "staging", "--status"])?
+}
+
+test "checkpoint status is an exclusive flag and cannot change other backend operations" {
+    let help = immediate(["help", "cloud", "backend", "checkpoint"])
+    assert help.body.ok && render(help).contains("[--status | --apply CODE]")
+    let query = backend_cli_request(["checkpoint", "--status", "--project", "7", "--environment", "production"])?
+    assert query.checkpoint_status && query.environment == "production" && query.backend.approval.is_empty()
+    let code = std.text.repeat("a", 64)
+    let options: Vec<Vec<str>> = [["--status", "--status"], ["--status", "--apply", code.clone()],
+        ["--apply", code.clone(), "--status"], ["--status", "true"], ["--apply", std.text.repeat("A", 64)]]
+    for flags in options {
+        let args: Vec<str> = ["cloud", "backend", "checkpoint", "--project", "7", "--environment", "staging"]
+        args.append_cloned(flags)
+        let reply = immediate(args)
+        assert reply.status is .Usage && reply.body.errors[0].code == "VAMP_CLOUD_OPTIONS"
+        assert !std.json.encode(reply.body).contains(code)
+    }
+    for verb in ["environment", "suspend", "resume", "enter", "provision"] {
+        assert immediate(["cloud", "backend", verb.clone(), "--project", "7", "--environment", "staging", "--status"]).status is .Usage
+    }
+}
+
+test "checkpoint review and apply post only the approved operation to the parent HTTPS editor" {
+    provide { http.Client.Stub(.{}) } {
+        let session = managed_session()
+        let path = MANAGED_CHECKPOINT_PATH
+        let review = checkpoint_example("review", "absent")
+        let code = review.approval.clone()
+        http.ClientStubCtrl.on_json(.Post, path, 200, review.clone())
+        let first = cloud_backend_execute(managed_request("checkpoint")?, session)?
+        assert first.body.data.backend_checkpoint == .Some(review) && first.body.data.backend_environment is .None
+        assert render(first).contains("--apply $code") && render(first).contains("suspended revision 4")
+        assert first.body.next == ["vamp cloud backend checkpoint --project 7 --environment staging --status"]
+        let apply = managed_request("checkpoint", "staging", code)?
+        for (state, status) in [("queued", "pending"), ("replayed", "pending"), ("replayed", "verified"), ("replayed", "failed")] {
+            http.ClientStubCtrl.clear_routes()
+            let record = checkpoint_example(state, status)
+            http.ClientStubCtrl.on_json(.Post, path, 200, record.clone())
+            let reply = cloud_backend_execute(apply, session)?
+            assert reply.body.ok && reply.body.data.backend_checkpoint == .Some(record.clone())
+            assert reply.body.next == first.body.next && !std.json.encode(reply.body).contains(code)
+            assert render(reply).contains(status) && render(reply).contains("No new work") == (state == "replayed")
+            if status == "verified" { assert render(reply).contains(record.checkpoint) }
+        }
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 5
+        let apply_body = "{\"operation\":\"checkpoint\",\"approval\":\"$code\"}"
+        for i in 0..calls.len() {
+            let call = calls[i]
+            assert call.url == "${session.origin}$path" && call.headers.get("Authorization") == .Some("Bearer ${session.token}")
+            let .Json { data } = call.body else { fail std.NotFound {} }
+            if i == 0 { assert data == r#"{"operation":"checkpoint","approval":""}"# }
+            else { assert data == apply_body }
+        }
+    }
+}
+
+test "checkpoint status fetches a receipt only for a verified checkpoint" {
+    provide { http.Client.Stub(.{}) } {
+        let session = managed_session()
+        let request = checkpoint_status_request()?
+        let path = MANAGED_CHECKPOINT_PATH
+        for status in ["absent", "pending", "verified", "failed"] {
+            let report = checkpoint_example("current", status)
+            http.ClientStubCtrl.on_json(.Get, path, 200, report.clone())
+            let reply = cloud_backend_execute(request, session)?
+            assert reply.body.data.backend_checkpoint == .Some(report.clone()) && reply.body.next.is_empty()
+            assert !std.json.encode(reply.body).contains(session.token)
+            assert render(reply).contains("Save this checkpoint ID") == (status == "verified")
+            assert render(reply).contains("No checkpoint recorded") == (status == "absent")
+            http.ClientStubCtrl.clear_routes()
+        }
+        assert http.ClientStubCtrl.request_count() == 4
+        for call in http.ClientStubCtrl.requests() {
+            assert call.url == "${session.origin}$path" && call.body is .Empty
+            assert call.headers.get("Authorization") == .Some("Bearer ${session.token}")
+        }
+    }
+}
+
+test "checkpoint responses reject foreign projects, leaked fields and contradictory states" {
+    let session = managed_session()
+    let status = checkpoint_status_request()?
+    let review = managed_request("checkpoint")?
+    let apply = managed_request("checkpoint", "staging", std.text.repeat("a", 64))?
+    let verified = checkpoint_example("current", "verified")
+    let raw = std.json.encode(verified)
+    for bad in ["{}", raw.replace("}", ",\"directory\":\"/private\"}"), raw.replace("}", ",\"actor\":11}"),
+                raw.replace("\"project\":7", "\"project\":8"), raw.replace("\"actor\":11", "\"actor\":12"),
+                raw.replace("staging", "production"), raw.replace("Field Notes", ""), raw.replace("Field Notes", session.token),
+                raw.replace("\"revision\":4", "\"revision\":0"), raw.replace("\"serial\":2", "\"serial\":0"),
+                raw.replace("verified", "pending"), raw.replace("verified", "failed"), raw.replace("current", "replayed"),
+                raw.replace(verified.checkpoint, ""), raw.replace(verified.checkpoint, std.text.repeat("F", 64)),
+                raw.replace(verified.checkpoint, session.token), raw.replace("\"approval\":\"\"", "\"approval\":\"private\"")] {
+        assert (try managed_checkpoint_reply(status, session, bad)) is .Err(Diagnostic { code: "VAMP_CLOUD_RESPONSE", .. })
+    }
+    let draft = checkpoint_example("review", "absent")
+    assert !managed_checkpoint_matches(status, session, draft) && !managed_checkpoint_matches(apply, session, draft)
+    draft.revision = 0
+    assert !managed_checkpoint_matches(review, session, draft)
+    draft.revision = 4
+    draft.serial = 1
+    assert !managed_checkpoint_matches(review, session, draft)
+    draft.serial = 0
+    draft.approval = std.text.repeat("A", 64)
+    assert !managed_checkpoint_matches(review, session, draft)
+    let none = checkpoint_example("current", "absent")
+    none.revision = 4
+    assert !managed_checkpoint_matches(status, session, none)
+    for invalid in ["absent", "verified", "failed", "ready"] {
+        assert !managed_checkpoint_matches(apply, session, checkpoint_example("queued", invalid))
+    }
+    assert !managed_checkpoint_matches(apply, session, checkpoint_example("replayed", "suspended"))
+    assert !managed_checkpoint_matches(review, session, checkpoint_example("queued", "pending"))
+}
+
+test "a refused checkpoint reports an actionable conflict without forwarding private server details" {
+    provide { http.Client.Stub(.{}) } {
+        let session = managed_session()
+        let request = managed_request("checkpoint")?
+        http.ClientStubCtrl.on_post(MANAGED_CHECKPOINT_PATH, 409, "private-fixture")
+        let .Err(issue) = try cloud_backend_execute(request, session) else { fail std.NotFound {} }
+        assert issue.code == "VAMP_CLOUD_CONFLICT" && issue.message.contains("--status")
+        assert !issue.message.contains("private-fixture")
+    }
+}

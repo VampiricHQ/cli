@@ -53,6 +53,44 @@ test "release source is private and contains no development inputs" {
     }
 }
 
+test "release sources include declared workspace libraries without pulling in their siblings" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/stage")?
+        for dir in ["journal", "packages/writer", "packages/demo", "plugins/photos", "plugins/notes", "tmp"] {
+            std.sys.Fs.make_dir_all("/app/$dir/src")?
+            std.sys.write_text("/app/$dir/package.blood", "Package { name: \"example\" }")?
+            std.sys.write_text("/app/$dir/src/model.blood", "namespace example")?
+        }
+        std.sys.write_text("/app/package.blood", "Package { name: \"garden\" }")?
+        std.sys.write_text("/app/workspace.blood", """
+          Workspace {
+            members: [".", "journal", "packages/writer", "plugins/*"]
+            toolchain: "$VAMP_BLOOD"
+          }
+        """)?
+        std.sys.write_text("/app/packages/notes.blood", "namespace scratch")?
+        std.sys.write_text("/app/journal/draft.txt", "development only")?
+        stage_sources("/app", "/stage", "", false)?
+        for dir in ["journal", "packages/writer", "plugins/photos", "plugins/notes"] {
+            assert std.sys.Fs.exists("/stage/$dir/package.blood")?
+            assert std.sys.Fs.exists("/stage/$dir/src/model.blood")?
+        }
+        for path in ["packages/demo", "packages/notes.blood", "journal/draft.txt", "tmp"] {
+            assert !std.sys.Fs.exists("/stage/$path")?
+        }
+    }
+}
+
+test "an invalid workspace member stops release staging" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.Fs.make_dir_all("/stage")?
+        std.sys.write_text("/app/workspace.blood", "Workspace { members: [\".\", \"../other\"] }")?
+        let staged: Option<()> = try stage_sources("/app", "/stage", "", true)
+        assert staged is .None
+    }
+}
+
 test "packaging refuses a missing guard and a modified staged file" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/bin")?

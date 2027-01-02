@@ -62,6 +62,7 @@ test "daily retainDays protects a young verified copy beyond the next count-only
         let first = initial.get("approval")?.as_str() ?? fail std.NotFound {}
         let started = backup_call(cmd, ["apply", "policy.json", "example.hcx", "state", first])?
         assert started.get("retention")? == initial.get("retention")?
+        assert backup_call(cmd, ["expiry", "state"])? == started.get("retention")?
         let saved = backup_call(cmd, ["run", "state"])?
         let id = saved.get("id")?.as_str() ?? fail std.NotFound {}
         let status = backup_call(cmd, ["status", "state"])?
@@ -96,9 +97,17 @@ test "daily retainDays protects a young verified copy beyond the next count-only
         assert applied.get("policy")? == protected.get("policy")? && active.get("policy")? == protected.get("policy")?
         assert applied.get("retention")? == protected.get("retention")? && active.get("retention")? == protected.get("retention")?
         assert active.get("receipts")? == status.get("receipts")? && active.get("expires")? == protected.get("expires")?
+        assert backup_call(cmd, ["expiry", "state"])? == active.get("retention")?
+        let copy = cmd.clone()
+        copy.args = ["db", "backup", "expiry", "state"]
+        let page = std.sys.Process.run_status(copy)?
+        assert page.status == .Code(0) && page.stderr.is_empty()
+        assert page.stdout == "${std.json.encode(active.get("retention")?)}\n"
+        assert backup_call(cmd, ["status", "state"])? == active
         let stopped = backup_call(cmd, ["cancel", "state"])?
         let retained = stopped.get("retention")?.at(0)?
         assert retained.get("age_floor_at")?.as_u64() == .Some(floor) && retained.get("projected_expiry")? == .Null
+        assert backup_call(cmd, ["expiry", "state"])? == stopped.get("retention")?
         assert stopped.get("retention")? == backup_call(cmd, ["status", "state"])?.get("retention")?
         assert backup_call(cmd, ["restore", "state", id, "retained"])?.get("status")? == .Str("restored")
         assert std.sys.Fs.read("$root/retained/database.hcx")? == std.sys.Fs.read("$root/example.hcx")?

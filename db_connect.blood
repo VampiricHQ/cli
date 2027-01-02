@@ -3,8 +3,11 @@ namespace vamp
 @derive(cli.Command)
 priv struct DbConnectOptions {
     ca: Option<str>
+    managed: Option<str> = .None
     from_env: bool = false
     origin: Option<str>
+    runtime: Option<str> = .None
+    directory: Option<str> = .None
     project: Option<u64>
     client: Option<u64>
     app_origin: Option<str>
@@ -40,10 +43,12 @@ priv struct DbConnection {
 priv fn db_connect_command() -> Command {
     Command { handler: .DbConnect, info: CommandInfo {
         path: "db connect", mutating: true,
-        usage: "vamp db connect (--from-env | --origin URL --project ID --client ID --app-origin URL) [--setup nextjs|javascript|rails [--dry-run] | [--types typescript|ruby] [--check PATH | --output PATH]] [--ca PATH]",
-        description: "Verify registration and print settings or app types. --setup creates missing integration files. Preview with --dry-run. --from-env uses HEMOCORTEX_URL, HEMOCORTEX_CLIENT_ID and HEMOCORTEX_APP_ORIGIN and skips settings files. --output creates a new relative file. --check detects stale types.",
-        arguments: ["--from-env | --origin URL --project ID --client ID --app-origin URL", "[--setup nextjs|javascript|rails [--dry-run]]", "[--types typescript|ruby]", "[--check PATH | --output PATH]", "[--ca PATH]"],
-        examples: ["vamp db connect --origin http://127.0.0.1:4181 --project 2 --client 1 --app-origin http://localhost:3000",
+        usage: "vamp db connect (--from-env | (--origin URL | --runtime PATH --directory DIR) --project ID --client ID --app-origin URL | --managed staging|production --project ID --client ID) [--setup nextjs|javascript|rails [--dry-run] | [--types typescript|ruby] [--check PATH | --output PATH]] [--ca PATH]",
+        description: "Verify registration and print settings or app types. Use a trusted --runtime and --directory to find a running background backend. --ca requires HTTPS. --setup creates missing integration files. Preview with --dry-run. --from-env uses HEMOCORTEX_URL, HEMOCORTEX_CLIENT_ID and HEMOCORTEX_APP_ORIGIN and skips settings files. --output creates a new relative file. --check detects stale types. --managed uses the matching entered environment and its saved CA. Omit --ca and --app-origin.",
+        arguments: ["--from-env | (--origin URL | --runtime PATH --directory DIR) --project ID --client ID --app-origin URL | --managed staging|production --project ID --client ID", "[--setup nextjs|javascript|rails [--dry-run]]", "[--types typescript|ruby]", "[--check PATH | --output PATH]", "[--ca PATH]"],
+        examples: ["vamp db connect --managed staging --project 2 --client 1 --setup nextjs --dry-run",
+                   "vamp db connect --origin http://127.0.0.1:4181 --project 2 --client 1 --app-origin http://localhost:3000",
+                   "vamp db connect --runtime /opt/backend/editor --directory ../field-notes --project 7 --client 1 --app-origin http://localhost:3000 --setup nextjs --dry-run",
                    "vamp db connect --from-env --setup nextjs --dry-run",
                    "vamp db connect --from-env --types typescript --output database.ts",
                    "vamp db connect --from-env --types typescript --check database.ts"],
@@ -83,9 +88,38 @@ priv fn app_endpoint() -> Option<BackendEndpoint> needs { std.sys.Env } {
     .Some(BackendEndpoint { origin: parts.before, project })
 }
 
+// Only a complete app registration can trigger a runtime inspection. Reuse
+// the background command's path and project rules without passing app data.
+priv fn connect_inspection(args: DbConnectOptions) -> Option<BackendRuntimeRequest> {
+    if args.from_env || args.origin is .Some { return .None }
+    let client = args.client ?? return .None
+    if cloud_backend_id("$client") is .None || !connect_origin(args.app_origin ?? return .None) { return .None }
+    let project = args.project ?? return .None
+    let .BackendRuntime(request) = parse_backend_runtime("inspect", [
+        "--runtime", args.runtime.clone() ?? return .None, "--directory", args.directory.clone() ?? return .None,
+        "--project", "$project",
+    ]) else { return .None }
+    .Some(request)
+}
+
+priv fn connect_service(request: BackendRuntimeRequest) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Diagnostic, std.sys.IoError } {
+    let command = backend_runtime_command(std.sys.Fs.resolve(".")?, request)?
+    backend_runtime_once(request, command)?
+}
+
 // Resolve one complete registration. Never fill gaps in explicit arguments
 // from the environment of a different deployment.
-priv fn connect_target(args: DbConnectOptions) -> Option<DbConnectTarget> needs { std.sys.Env } {
+priv fn connect_target(args: DbConnectOptions, service: Option<BackendServiceReport> = .None) -> Option<DbConnectTarget> needs { std.sys.Env } {
+    if args.runtime is .Some || args.directory is .Some {
+        let report = service ?? return .None
+        // backend_runtime_once has checked the exact loopback URL and service identity.
+        if report.state != "running" || args.project != .Some(report.project) { return .None }
+        let origin = report.url.strip_suffix("/api/v1/${report.project}") ?? return .None
+        return .Some(DbConnectTarget { origin, project: report.project,
+            client: args.client ?? return .None, app_origin: args.app_origin.clone() ?? return .None,
+            types: args.types.clone() })
+    }
     if !args.from_env {
         return .Some(DbConnectTarget {
             origin: args.origin.clone() ?? return .None, project: args.project ?? return .None,
@@ -160,7 +194,7 @@ priv fn connect_output(move reply: Reply, output: Option<str>) -> Reply needs { 
     reply
 }
 
-priv fn run_db_connect(args: DbConnectOptions) -> Reply needs { http.Client, std.sys.Fs, std.sys.Env } {
+priv fn run_db_connect(args: DbConnectOptions) -> Reply needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Process } {
     if args.setup is .Some(kind) {
         if kind != "nextjs" && kind != "javascript" && kind != "rails" {
             return spec_error("db connect", "--setup", "Choose nextjs, javascript or rails")
@@ -175,7 +209,23 @@ priv fn run_db_connect(args: DbConnectOptions) -> Reply needs { http.Client, std
         if args.check is .Some { return spec_error("db connect", "--output", "Choose --output or --check") }
         if !safe_relative(path) { return spec_error("db connect", "--output", "Choose a relative filename inside the app") }
     }
-    let options = connect_target(args) ?? return connect_error("Use all four registration flags or --from-env alone with HEMOCORTEX_URL ending in /api/v1/ID, HEMOCORTEX_CLIENT_ID and HEMOCORTEX_APP_ORIGIN.")
+    let service: Option<BackendServiceReport> = .None
+    if args.runtime is .Some || args.directory is .Some {
+        let request = connect_inspection(args) ?? return connect_error("Supply --runtime, --directory, --project, --client and --app-origin together. Omit --origin and --from-env.")
+        let inspected = try { connect_service(request)? } catch {
+            std.sys.IoError { .. } => return connect_error("Could not run the selected local backend runtime."),
+            diagnostic => return failure("db connect", diagnostic),
+        }
+        service = inspected.body.data.backend_service
+        if service is .None {
+            return connect_error("Could not inspect this backend. Check the directory and project ID. For foreground serve, use --origin.")
+        }
+    }
+    let options = connect_target(args, service) ?? return connect_error(if service is .Some {
+        "Start the background backend with vamp cloud backend start, or use --origin for a foreground server."
+    } else {
+        "Use --origin, --project, --client and --app-origin together or --from-env alone with HEMOCORTEX_URL ending in /api/v1/ID, HEMOCORTEX_CLIENT_ID and HEMOCORTEX_APP_ORIGIN."
+    })
     if !db_ca_valid(options.origin, args.ca) { return connect_error("Use --ca PATH with an HTTPS backend.") }
     if !connect_origin(options.origin) || !connect_origin(options.app_origin) {
         return connect_error("Use a canonical HTTPS or loopback HTTP origin without a path or trailing slash.")
